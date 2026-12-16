@@ -1,9 +1,17 @@
-# boilerplait
+# lan-coders
 
-A project template with built-in conventions for AI coding agents.
+Manage the coding-agent machines of your LAN from one small gateway.
 
-- [`AGENTS.md`](AGENTS.md) — rules for agents (`CLAUDE.md` symlinks to it).
-- [`ROADMAP/`](ROADMAP/) — project plan by date, with Mermaid Gantt diagrams.
-- [`RECORD/`](RECORD/) — project memory (`.WIP` append-only, `.completed` read-only).
+A single Rust binary on a Raspberry Pi Zero 2 W serves a web UI to register machines
+(Mac mini, Linux mini PCs), wake them with Wake-on-LAN, and run Claude Code and
+Antigravity CLI sessions in tmux, isolated in containers, from the LAN or from anywhere
+through a sish-compatible tunnel such as [intergate](https://github.com/jgermade/intergate).
+
+**Status:** planning. There is no code yet.
+
+- [`STACK.md`](STACK.md): stack, commands, boundaries and security invariants.
+- [`ROADMAP/`](ROADMAP/): the plan; the latest dated directory is the current one.
+- [`RECORD/`](RECORD/): project memory (decisions, progress, findings).
+- [`AGENTS.md`](AGENTS.md): rules for agents (`CLAUDE.md` symlinks to it).
 
 All code and documentation in this repository are written in English.

@@ -1,0 +1,188 @@
+# lan-coders: milestones (2026-12-16)
+
+Details for each milestone in [`overview.md`](./overview.md). Each milestone ends with
+every command in [`STACK.md`](../../STACK.md) passing, and its record in `RECORD/`
+updated. Until M5, the server listens on `127.0.0.1` only.
+
+## M0: Scaffolding and static server
+
+- Cargo workspace with the `lan-coders` binary; `ui/` with Vite, TypeScript and jq79
+  (`jq79({ safeEval: true })`), and a placeholder page.
+- `build.rs` embeds `ui/dist`: a strong ETag (sha256 of the content) and `.br`/`.gz`
+  variants per file.
+- Static server:
+  - `/assets/*` (hashed names): `Cache-Control: public, max-age=31536000, immutable`.
+  - HTML and other unhashed files: `Cache-Control: no-cache` + `ETag`.
+  - `/api/*`: `Cache-Control: no-store`.
+  - `If-None-Match` per RFC 9110 (lists, `*`, weak comparison); a 304 has no body but
+    keeps `ETag` and `Cache-Control`.
+  - Encoding chosen from `Accept-Encoding` (br, then gzip, then identity), with
+    `Vary: Accept-Encoding` and one ETag per variant.
+  - `HEAD`; correct `Content-Type` and `Content-Length`; CSP and `nosniff` on HTML.
+  - SPA fallback to `index.html` for page routes; a missing `/assets/*` file is a 404.
+- CI: every command in STACK.md, on pull requests.
+- Cross-compiled `aarch64-unknown-linux-musl` build, started on the real Pi.
+
+**Done when** the tests cover 200 with ETag, 304 on revalidation, immutable assets,
+encoding negotiation, `HEAD` and the 404 for missing assets, and the binary serves the
+page on the Pi.
+
+## M1: Registry and Wake-on-LAN
+
+- SQLite schema with migrations; machine CRUD in the API and the UI.
+- Magic packet to the subnet broadcast and `255.255.255.255`, UDP port 9 (both
+  configurable).
+- Status probe: TCP connect to port 22, shown live in the UI.
+- MAC address suggested from the gateway's neighbor table after a probe.
+- Power methods as an abstraction: Wake-on-LAN now; a smart plug later if needed.
+
+**Done when** an N100 wakes from shutdown and a Mac mini from sleep, sent from the Pi
+on Wi-Fi, and the UI shows them coming online.
+
+## M2: SSH and capability detection
+
+- Gateway ed25519 key; the UI shows the public key and a one-line command to add it to
+  `authorized_keys`.
+- Host key pinning after the user confirms the fingerprint; a mismatch blocks the
+  machine.
+- Remote command helper with validation and shell quoting (STACK.md invariant 9).
+- Detection: OS, architecture, tmux, Docker contexts (`colima`, `kiri`), `container`,
+  agent CLIs, and their paths on macOS (Homebrew and friends are not on a
+  non-interactive SSH `PATH`).
+
+**Done when** both kinds of machine are enrolled, pinned and detected, and a changed host
+key is refused in a test.
+
+## M3: Web terminal and tmux sessions (host mode)
+
+- WebSocket ↔ SSH PTY bridge: resize, backpressure, reconnect.
+- xterm.js in a jq79 component.
+- tmux sessions: create, list, attach, kill; strict session names.
+- Settle `style-src` for xterm.js (STACK.md invariant 7).
+
+**Done when** a session survives closing and reopening the browser, and two browsers can
+attach to it.
+
+## M4: Agent profiles
+
+- Profiles as data: command template, working directory, environment, login hints.
+- Built-in profiles: Claude Code (`claude` with remote control) and Antigravity CLI
+  (`agy --remote-control`, or `agy remote-control start`). Exact flags checked against
+  the current CLIs.
+- First login in the web terminal (URL and one-time code).
+- Session state: running or exited, with exit status.
+
+**Done when** both agents start from the UI on a Mac and an N100 and can be controlled
+from their vendors' apps.
+
+## M5: Exposure modes and TOTP
+
+- LAN mode: listens on the LAN; TOTP mandatory.
+- Tunnel mode: built-in sish-compatible client on russh (`tcpip-forward` with
+  `<subdomain>:80`), reconnect with backoff, pinned host key of the tunnel server;
+  listens on `127.0.0.1`, or serves the SSH channels directly. TOTP optional.
+- TOTP: setup with a QR code in the terminal; global rate limit and lockout; no replay;
+  server time on the login page; `lan-coders totp reset`.
+- Devices: signed cookie, list and revoke in the UI.
+- Origin and Host checks; tunnel self-check warning when TOTP is off.
+- Optional TLS in LAN mode, if open question 5 says v0.1.
+
+**Done when** the UI and the terminal work through an intergate private subdomain, the
+warning shows when that subdomain is made public, and every invariant from 1 to 6 has
+tests.
+
+## M6: Installer and releases
+
+- `setup.sh` in POSIX sh: OS and architecture detection, download, `SHA256SUMS` check,
+  trial run before replacing anything, prompts read from `/dev/tty`, `-y`.
+- Actions: `install`, `update`, `reinstall`, `uninstall`, and `uninstall --purge`
+  (offers to remove the gateway's key from enrolled machines first).
+- `lan-coders setup` wizard: exposure mode, tunnel settings, TOTP setup.
+- Hardened systemd unit with its own user; data in `/var/lib/lan-coders`.
+- Release workflow: `linux-arm64` and `linux-amd64` archives, `SHA256SUMS`, build
+  provenance attestation; `setup.sh` published on GitHub Pages.
+
+**Done when** `curl -fsSL …/setup.sh | sh` installs v0.1.0 on a fresh Pi, and update,
+reinstall and uninstall work on it.
+
+## M7: Containers with Colima, accounts and workspaces
+
+- Runtime abstraction; `DockerCompatible` backend (`docker --context colima`, and the
+  engine chosen for Linux in open question 1).
+- Base image (git, tmux, Claude Code, Antigravity CLI), built on each machine for its
+  architecture.
+- Accounts as credential volumes; workspaces as long-lived containers with a workspace
+  volume and limits; sessions as tmux inside them.
+- Container hardening (STACK.md invariant 10). Containers become the default mode.
+
+**Done when** two accounts run agents side by side on one Mac, neither sees the other's
+files, and the hardening flags are checked in tests.
+
+## M8: Apple container backend
+
+- `AppleContainer` backend for the `container` CLI (macOS 26).
+- Same accounts, workspaces and sessions as M7; check that it works over
+  non-interactive SSH.
+
+**Done when** the M7 scenario passes with Apple container.
+
+## M9: Kiri backend
+
+- `docker --context kiri` through `DockerCompatible`.
+- Check how the 60-second idle sleep affects long-running agents; never use
+  `kiri share`, and warn when the machine has anything shared.
+
+**Done when** the M7 scenario passes with Kiri.
+
+## M10: Measure and harden
+
+- Benchmark script on the Mac mini M4: memory with 3–4 agents, `git clone`, a build;
+  Colima, Apple container and Kiri.
+- Container egress limits: internet yes, LAN no (Linux first).
+- Audit log of actions (who: device; what; when).
+
+**Done when** the measurements are in a record, the egress limits are tested, and v0.2.0
+is released.
+
+## Schedule
+
+```mermaid
+gantt
+    title lan-coders milestones (2026-12-16)
+    dateFormat YYYY-MM-DD
+    excludes weekends
+    section M0 Scaffolding
+    Workspace, UI skeleton, CI         :a1, 2026-12-17, 2d
+    Embedded static server and caching :a2, after a1, 2d
+    Cross-compile and run on the Pi    :a3, after a2, 1d
+    section M1 Machines
+    Schema and machine CRUD            :b1, after a3, 2d
+    Wake-on-LAN and status probe       :b2, after b1, 2d
+    section M2 SSH
+    Gateway key and enrollment         :c1, after b2, 2d
+    Host key pinning, remote commands  :c2, after c1, 2d
+    Capability detection               :c3, after c2, 1d
+    section M3 Terminal
+    WebSocket to SSH PTY bridge        :d1, after c3, 3d
+    xterm.js and tmux sessions         :d2, after d1, 3d
+    section M4 Agents
+    Agent profiles and first login     :e1, after d2, 3d
+    section M5 Exposure
+    TOTP, devices, Origin and Host     :f1, after e1, 3d
+    Tunnel client and self-check       :f2, after f1, 3d
+    section M6 Installer
+    setup.sh and wizard                :g1, after f2, 3d
+    systemd unit and release workflow  :g2, after g1, 2d
+    v0.1                               :milestone, v01, after g2, 0d
+    section M7 Colima
+    Runtime abstraction and image      :h1, after g2, 3d
+    Accounts, workspaces, sessions     :h2, after h1, 5d
+    section M8 Apple container
+    AppleContainer backend             :i1, after h2, 5d
+    section M9 Kiri
+    Kiri through DockerCompatible      :j1, after i1, 3d
+    section M10 Hardening
+    Benchmarks on the Mac mini M4      :k1, after j1, 2d
+    Egress limits and audit log        :k2, after k1, 3d
+    v0.2                               :milestone, v02, after k2, 0d
+```

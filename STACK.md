@@ -1,0 +1,182 @@
+# STACK.md
+
+Project-specific rules for **lan-coders**. Read [`AGENTS.md`](./AGENTS.md) first; where
+the two conflict, this file wins for anything project-specific.
+
+## What this project is
+
+lan-coders is a single Rust binary that runs on a small LAN gateway (a Raspberry Pi
+Zero 2 W) and serves a web UI to:
+
+- register LAN machines (macOS on Apple silicon, Linux on Intel N100) for SSH access;
+- power them on with Wake-on-LAN;
+- start, list, attach to and stop coding-agent sessions (Claude Code, Antigravity CLI)
+  in tmux, inside containers (the default) or directly on the host;
+- reach all of the above from the LAN, or from anywhere through a sish-compatible SSH
+  tunnel such as [intergate](https://github.com/jgermade/intergate).
+
+Target machines run no lan-coders daemon: everything happens over SSH (agentless).
+
+The current plan is in the latest [`ROADMAP/`](./ROADMAP/) directory; the design
+decisions behind it are in `RECORD/2026-12-16.project-design`.
+
+## Stack
+
+| Area | Choice |
+| --- | --- |
+| Server | Rust (stable, edition 2024), async on tokio |
+| HTTP and WebSocket | axum |
+| SSH (machines and tunnel client) | russh |
+| Storage | SQLite |
+| UI | Vite + TypeScript + [jq79](https://github.com/jgermade/jq79) (`jq79/vite` with `safeEval`) |
+| Web terminal | xterm.js |
+| Static assets | UI build embedded in the binary; ETags and `.br`/`.gz` variants made at build time |
+| Access control | TOTP (RFC 6238), then a signed device cookie |
+| Service | systemd |
+| Install | one-line `setup.sh` → verified release binary → wizard (`lan-coders setup`) |
+| Gateway build target | `aarch64-unknown-linux-musl` (Raspberry Pi OS Lite 64-bit) |
+
+### Container runtimes
+
+Implemented in this order, behind one runtime abstraction:
+
+1. **Colima** — `docker --context colima …` (backend `DockerCompatible`).
+2. **Apple container** — `container …`, macOS 26 or later (backend `AppleContainer`).
+3. **Kiri** ([libracoder/kiri](https://github.com/libracoder/kiri)) —
+   `docker --context kiri …` (backend `DockerCompatible`).
+
+Linux machines use the `DockerCompatible` backend too (which engine is an open question
+in the roadmap).
+
+### Dependencies
+
+**No dependency is approved yet.** Everything below is a proposal that needs explicit
+approval before it is added; anything not listed always needs asking.
+
+- Rust runtime: tokio, axum, russh, rusqlite (`bundled`), serde, serde_json, tracing,
+  tracing-subscriber, hmac, sha1 and sha2 (TOTP, cookie signing), getrandom, qrcode
+  (TOTP setup QR in the terminal).
+- Rust build (`build.rs`): sha2, brotli, flate2.
+- Rust, optional: ts-rs (TypeScript types generated from the API types); rustls and
+  rcgen (only if optional TLS in LAN mode stays in scope).
+- npm: vite, typescript, jq79, @xterm/xterm, vitest.
+- Tools that are not linked into the binary: cargo-zigbuild with zig (cross-compiling),
+  shellcheck.
+
+## Layout
+
+Planned; created in milestone M0.
+
+```
+Cargo.toml              # workspace
+crates/lan-coders/      # the binary: server, setup wizard, tunnel client
+  build.rs              # embeds ui/dist with ETags and precompressed variants
+  src/
+ui/                     # Vite + TypeScript + jq79
+setup.sh                # one-line installer, POSIX sh
+.github/workflows/      # CI and releases
+```
+
+## Commands
+
+Until M0 lands there is no code, and none of these commands can run yet. From then on,
+all of them must pass before a task is done (UI first: `build.rs` embeds `ui/dist`).
+
+```sh
+npm --prefix ui ci
+npm --prefix ui run build
+npm --prefix ui test
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+shellcheck setup.sh
+cargo zigbuild --release --target aarch64-unknown-linux-musl
+```
+
+Never compile on the Raspberry Pi Zero 2 W (512 MB of RAM): cross-compile and copy the
+binary.
+
+## Boundaries
+
+- **Agentless.** Never install a lan-coders daemon on target machines. lan-coders runs
+  commands there only over SSH, as a result of a user action or of the documented status
+  probe.
+- **Do not change target-machine system settings** (sudoers, firewall, power and
+  Wake-on-LAN settings, container runtime installation). Detect them, and document what
+  the user has to do.
+- **Agent credentials stay on their machine**, in per-account container volumes (or the
+  host's own configuration in host mode). The gateway never stores or relays them.
+- **No external resources at runtime.** The UI is served only from the embedded build:
+  no CDNs, remote fonts or third-party scripts.
+- **Never use runtime features that publish ports to the internet** (such as
+  `kiri share`): they would bypass every access control below.
+- Ask before adding dependencies, changing a security invariant, or changing the
+  installer's download URLs.
+
+## Security invariants
+
+lan-coders has no user accounts: whoever gets past its access control controls every
+registered machine. These invariants keep that safe. Every change must keep them, and
+each one needs tests.
+
+1. **Exposure modes.** The wizard sets exactly one:
+   - *LAN mode*: the server listens on the LAN, and TOTP is mandatory.
+   - *Tunnel mode*: the server listens on `127.0.0.1` only (or on no socket at all,
+     serving the tunnel's SSH channels directly). The tunnel server (such as intergate
+     with private access) is the main protection; TOTP is optional and recommended.
+2. **TOTP.**
+   - RFC 6238: SHA-1, 6 digits, 30-second steps, one step of tolerance either way.
+     Codes are compared in constant time.
+   - A time step that was accepted once is never accepted again (no replay).
+   - Failed attempts are limited **globally**, not per address: behind a tunnel every
+     request comes from `127.0.0.1`, and `X-Forwarded-For` can be forged. After 5
+     failures, the lockout doubles with each further failure, up to 1 hour. Failures
+     and lockouts are logged.
+   - The secret is generated on the gateway and stored with mode `0600`. The wizard
+     shows it as a QR code and an `otpauth://` URI, and enables it only after a valid
+     code is entered. `lan-coders totp reset` on the gateway is the recovery path.
+   - The gateway has no real-time clock: the login page shows the server's time, so a
+     clock that NTP has not set yet is easy to spot.
+3. **Device cookie.** A valid code sets a signed, `HttpOnly`, `SameSite=Strict` cookie
+   (`Secure` over HTTPS) that names a device record. Devices are listed in the UI and
+   can be revoked; revoking one takes effect on the next request, WebSockets included.
+   When TOTP is on, every API request and WebSocket upgrade needs a valid device;
+   static assets and the login endpoint do not.
+4. **Tunnel self-check.** In tunnel mode with TOTP off, the gateway requests its own
+   public URL without cookies at startup and periodically. If the request reaches
+   lan-coders, the tunnel is unprotected: the UI shows a persistent warning and the log
+   records it. It warns; it does not block.
+5. **Origin check.** Every request other than `GET` or `HEAD`, and every WebSocket
+   upgrade, is rejected unless `Origin` exactly matches a configured origin. Other
+   subdomains of the same tunnel server are same-site, so `SameSite` cookies alone do
+   not stop their pages.
+6. **Host check.** Requests whose `Host` is not a configured name are rejected (DNS
+   rebinding).
+7. **Content Security Policy.** HTML is served with `script-src 'self'` (no
+   `'unsafe-eval'`: jq79 runs with `safeEval`), `frame-ancestors 'none'` and
+   `X-Content-Type-Options: nosniff`. `style-src` is as strict as xterm.js allows
+   (settled in M3).
+8. **SSH.**
+   - The gateway's ed25519 key is generated on the gateway, stored with mode `0600`, and
+     never leaves it.
+   - Each machine's host key is pinned at registration, after the user confirms its
+     fingerprint. A mismatch refuses the connection until the user pins the key again.
+9. **Remote commands.** Values that come from users (names, paths, images) are checked
+   against strict patterns and quoted for the remote shell. They are never pasted into a
+   command string unchecked.
+10. **Containers.**
+    - Never mount a container runtime's socket.
+    - Run as a non-root user, with `--cap-drop=ALL` (adding back only what is
+      documented) and `--security-opt no-new-privileges`.
+    - Set memory, CPU and PID limits on every container.
+    - A container mounts only its own account volume and workspace.
+11. **No secrets in logs**: no TOTP secrets or codes, cookies, keys or agent tokens.
+
+## Git workflow
+
+- Commit messages in English, in the imperative, as Conventional Commits (`feat:`,
+  `fix:`, `docs:`, `chore:`, `test:`).
+- Small, focused commits, one task each.
+- Never commit `ui/dist/`, `target/` or anything in `.tmp/`.
+- Releases are built only by GitHub Actions: an archive per target, `SHA256SUMS`, and a
+  build provenance attestation. Never publish binaries built by hand.
