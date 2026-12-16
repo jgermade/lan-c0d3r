@@ -32,6 +32,7 @@ decisions behind it are in `RECORD/2026-12-16.project-design`.
 | Web terminal | xterm.js |
 | Static assets | UI build embedded in the binary; ETags and `.br`/`.gz` variants made at build time |
 | Access control | TOTP (RFC 6238), then a signed device cookie |
+| TLS on the LAN listener | rustls, with a self-signed ECDSA certificate made at install |
 | Service | systemd |
 | Install | one-line `setup.sh` → verified release binary → service; first-run setup and every setting (tunnel included) in the web UI |
 | Gateway build target | `aarch64-unknown-linux-musl` (Raspberry Pi OS Lite 64-bit) |
@@ -40,13 +41,12 @@ decisions behind it are in `RECORD/2026-12-16.project-design`.
 
 Implemented in this order, behind one runtime abstraction:
 
-1. **Colima** — `docker --context colima …` (backend `DockerCompatible`).
-2. **Apple container** — `container …`, macOS 26 or later (backend `AppleContainer`).
-3. **Kiri** ([libracoder/kiri](https://github.com/libracoder/kiri)) —
-   `docker --context kiri …` (backend `DockerCompatible`).
-
-Linux machines use the `DockerCompatible` backend too (which engine is an open question
-in the roadmap).
+1. **Colima** on every machine, Macs and N100s — `docker --context colima …` (backend
+   `DockerCompatible`). The only runtime in the MVP.
+2. **Apple container** on the Macs — `container …`, macOS 26 or later (backend
+   `AppleContainer`).
+3. **Kiri** ([libracoder/kiri](https://github.com/libracoder/kiri)) on the Macs and the
+   N100s — `docker --context kiri …` (backend `DockerCompatible`).
 
 ### Dependencies
 
@@ -55,10 +55,10 @@ approval before it is added; anything not listed always needs asking.
 
 - Rust runtime: tokio, axum, russh, rusqlite (`bundled`), serde, serde_json, tracing,
   tracing-subscriber, hmac, sha1 and sha2 (TOTP, cookie signing), getrandom, qrcode
-  (TOTP enrollment QR, rendered as SVG on the server).
+  (TOTP enrollment QR, rendered as SVG on the server), rustls, tokio-rustls and rcgen
+  (HTTPS on the LAN listener).
 - Rust build (`build.rs`): sha2, brotli, flate2.
-- Rust, optional: ts-rs (TypeScript types generated from the API types); rustls and
-  rcgen (only if optional TLS on the LAN listener stays in scope).
+- Rust, optional: ts-rs (TypeScript types generated from the API types).
 - npm: vite, typescript, jq79, @xterm/xterm, vitest.
 - Tools that are not linked into the binary: cargo-zigbuild with zig (cross-compiling),
   shellcheck.
@@ -120,8 +120,9 @@ registered machine. These invariants keep that safe. Every change must keep them
 each one needs tests.
 
 1. **Listeners.**
-   - *LAN*: always on (port configurable), and TOTP is always required on it. It is
-     also the way back in when the tunnel fails.
+   - *LAN*: always on (port configurable), HTTPS only, and TOTP is always required on
+     it. Its certificate is self-signed (ECDSA), made at install, and its fingerprint
+     is printed with the setup link. It is also the way back in when the tunnel fails.
    - *Tunnel*: optional, set up from the web UI. The tunnel's SSH channels are served
      directly, without a local socket, so the server knows that a request came through
      the tunnel without trusting any header. TOTP is required over the tunnel by
@@ -148,8 +149,8 @@ each one needs tests.
 4. **A fresh code for sensitive changes.** Tunnel settings, turning TOTP off for the
    tunnel, resetting TOTP and revoking devices need a code entered at that moment, not
    only a valid device cookie.
-5. **Device cookie.** A valid code sets a signed, `HttpOnly`, `SameSite=Strict` cookie
-   (`Secure` over HTTPS) that names a device record. Devices are listed in the UI and
+5. **Device cookie.** A valid code sets a signed, `HttpOnly`, `Secure`,
+   `SameSite=Strict` cookie that names a device record. Devices are listed in the UI and
    can be revoked; revoking one takes effect on the next request, WebSockets included.
    Wherever TOTP applies, every API request and WebSocket upgrade needs a valid device;
    static assets and the login endpoint do not.

@@ -34,7 +34,11 @@ page on the Pi.
   configurable).
 - Status probe: TCP connect to port 22, shown live in the UI.
 - MAC address suggested from the gateway's neighbor table after a probe.
-- Power methods as an abstraction: Wake-on-LAN now; a smart plug later if needed.
+- Power methods as an abstraction; Wake-on-LAN is the only one needed (Macs from sleep,
+  N100s from shutdown).
+- Setup guide for the machines: Wake-on-LAN on the Macs (`pmset womp 1`, `autorestart
+  1`, never shut down) and the N100s (firmware, ErP off, NIC setting persisted), DHCP
+  reservations, Remote Login.
 
 **Done when** an N100 wakes from shutdown and a Mac mini from sleep, sent from the Pi
 on Wi-Fi, and the UI shows them coming online.
@@ -46,9 +50,11 @@ on Wi-Fi, and the UI shows them coming online.
 - Host key pinning after the user confirms the fingerprint; a mismatch blocks the
   machine.
 - Remote command helper with validation and shell quoting (STACK.md invariant 11).
-- Detection: OS, architecture, tmux, Docker contexts (`colima`, `kiri`), `container`,
-  agent CLIs, and their paths on macOS (Homebrew and friends are not on a
-  non-interactive SSH `PATH`).
+- Detection: OS, architecture, tmux, Colima and its Docker context, agent CLIs, and
+  their paths on macOS (Homebrew is not on a non-interactive SSH `PATH`).
+- Check that `colima start` works over SSH on a Mac with no GUI login (after a reboot).
+- Sleep action over SSH (`pmset sleepnow` on macOS; `systemctl suspend` on Linux where
+  the user's sudoers allows it).
 
 **Done when** both kinds of machine are enrolled, pinned and detected, and a changed host
 key is refused in a test.
@@ -71,6 +77,8 @@ attach to it.
   the current CLIs.
 - First login in the web terminal (URL and one-time code).
 - Session state: running or exited, with exit status.
+- Keep-awake: while a machine has active sessions, lan-coders holds `caffeinate -s`
+  (macOS) or `systemd-inhibit` (Linux) over SSH, so it does not sleep under an agent.
 
 **Done when** both agents start from the UI on a Mac and an N100 and can be controlled
 from their vendors' apps.
@@ -94,7 +102,8 @@ from their vendors' apps.
     authorized, connected);
   - reconnect with backoff;
   - TOTP over the tunnel on by default; self-check warning when it is turned off.
-- Optional TLS on the LAN listener, if open question 5 says v0.1.
+- HTTPS on the LAN listener: a self-signed ECDSA certificate made at install; the
+  installer prints its fingerprint with the setup link.
 
 **Done when** a fresh install is set up from a phone on the LAN, the tunnel is then set
 up from the UI and works through an intergate private subdomain (terminal included), the
@@ -114,21 +123,23 @@ in STACK.md have tests.
 - Release workflow: `linux-arm64` and `linux-amd64` archives, `SHA256SUMS`, build
   provenance attestation; `setup.sh` published on GitHub Pages.
 
-**Done when** `curl -fsSL …/setup.sh | sh` installs v0.1.0 on a fresh Pi and prints a
-working setup link, and update, reinstall and uninstall work on it.
+**Done when** `curl -fsSL …/setup.sh | sh` installs a pre-release on a fresh Pi and
+prints a working setup link, and update, reinstall and uninstall work on it.
 
-## M7: Containers with Colima, accounts and workspaces
+## M7: Containers with Colima, accounts and workspaces (MVP)
 
-- Runtime abstraction; `DockerCompatible` backend (`docker --context colima`, and the
-  engine chosen for Linux in open question 1).
+- Runtime abstraction; `DockerCompatible` backend through `docker --context colima`, on
+  the Macs and the N100s (on Linux, Colima runs a QEMU/KVM VM).
+- lan-coders starts Colima on demand over SSH when it is not running.
 - Base image (git, tmux, Claude Code, Antigravity CLI), built on each machine for its
   architecture.
 - Accounts as credential volumes; workspaces as long-lived containers with a workspace
   volume and limits; sessions as tmux inside them.
 - Container hardening (STACK.md invariant 12). Containers become the default mode.
 
-**Done when** two accounts run agents side by side on one Mac, neither sees the other's
-files, and the hardening flags are checked in tests.
+**Done when** two accounts run agents side by side on a Mac and on an N100, neither sees
+the other's files, the hardening flags are checked in tests, and v0.1.0 (the MVP) is
+released.
 
 ## M8: Apple container backend
 
@@ -140,7 +151,7 @@ files, and the hardening flags are checked in tests.
 
 ## M9: Kiri backend
 
-- `docker --context kiri` through `DockerCompatible`.
+- `docker --context kiri` through `DockerCompatible`, on the Macs and the N100s.
 - Check how the 60-second idle sleep affects long-running agents; never use
   `kiri share`, and warn when the machine has anything shared.
 
@@ -150,7 +161,7 @@ files, and the hardening flags are checked in tests.
 
 - Benchmark script on the Mac mini M4: memory with 3–4 agents, `git clone`, a build;
   Colima, Apple container and Kiri.
-- Container egress limits: internet yes, LAN no (Linux first).
+- Container egress limits: internet yes, LAN no (in the Colima VM first).
 - Audit log of actions (who: device; what; when).
 
 **Done when** the measurements are in a record, the egress limits are tested, and v0.2.0
@@ -185,10 +196,10 @@ gantt
     section M6 Installer
     setup.sh and systemd unit          :g1, after f2, 2d
     Release workflow and Pages         :g2, after g1, 2d
-    v0.1                               :milestone, v01, after g2, 0d
     section M7 Colima
     Runtime abstraction and image      :h1, after g2, 3d
     Accounts, workspaces, sessions     :h2, after h1, 5d
+    v0.1 MVP                           :milestone, v01, after h2, 0d
     section M8 Apple container
     AppleContainer backend             :i1, after h2, 5d
     section M9 Kiri

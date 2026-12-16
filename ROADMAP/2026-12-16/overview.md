@@ -21,8 +21,8 @@ Zero 2 W:
 | Machine | Role | Notes |
 | --- | --- | --- |
 | Raspberry Pi Zero 2 W | Gateway: runs lan-coders | 4× Cortex-A53, 512 MB RAM, Wi-Fi, no real-time clock. Raspberry Pi OS Lite 64-bit. |
-| Mac mini M4 (one or more) | Agent host | macOS. Wakes by magic packet from sleep only, not from shutdown. |
-| Intel N100 mini PC (one or more) | Agent host | Linux. Wake-on-LAN from shutdown, if the firmware and NIC allow it. |
+| Mac mini M4 (one or more) | Agent host | macOS 26. Kept asleep, never shut down: a magic packet wakes it from sleep only. Colima. |
+| Intel N100 mini PC (one or more) | Agent host | Linux. Wake-on-LAN from shutdown, if the firmware and NIC allow it. Colima (QEMU/KVM VM). |
 
 All machines share one L2 network. Agent hosts are wired (Wake-on-LAN needs Ethernet).
 
@@ -34,11 +34,11 @@ flowchart LR
         B1["Browser, anywhere"] -->|HTTPS| G["intergate or sish<br/>(private subdomain)"]
     end
     subgraph LAN
-        B2["Browser on the LAN"] -->|"HTTP(S) + TOTP"| P
+        B2["Browser on the LAN"] -->|"HTTPS + TOTP"| P
         G <-.->|"SSH tunnel, opened by the Pi"| P
         P["lan-coders<br/>Raspberry Pi Zero 2 W"]
-        P -->|"Wake-on-LAN, SSH"| M["Mac mini M4<br/>Colima, Apple container, Kiri"]
-        P -->|"Wake-on-LAN, SSH"| N["N100, Linux<br/>Docker-compatible engine"]
+        P -->|"Wake-on-LAN, SSH"| M["Mac mini M4<br/>Colima; later Apple container, Kiri"]
+        P -->|"Wake-on-LAN, SSH"| N["N100, Linux<br/>Colima; later Kiri"]
         M --> CM["container per account and workspace<br/>tmux: claude / agy"]
         N --> CN["container per account and workspace<br/>tmux: claude / agy"]
     end
@@ -74,9 +74,10 @@ flowchart LR
 | Agentless (SSH only) | Nothing to deploy or update on targets. |
 | Containers by default, host mode kept | Isolate agents from the host and run several accounts on one host; host mode for native toolchains such as Xcode. |
 | tmux inside the container | The session lives in the isolated environment, and survives a closed browser. |
-| Runtimes: Colima, then Apple container, then Kiri | User's order. Colima and Kiri share the Docker-compatible backend; Apple container has its own. |
+| Runtimes: Colima on every machine for the MVP; then Apple container (Macs), then Kiri (Macs and N100) | User's choice and order. One runtime everywhere keeps the MVP small. Colima and Kiri share the Docker-compatible backend; Apple container has its own. |
 | UI: Vite + TypeScript + jq79 with `safeEval` | Small bundle; strict CSP without `'unsafe-eval'`. |
 | Embedded static server with ETags, 304, immutable hashed assets, precompressed `.br`/`.gz` | Fast reloads, and no compression work on the Pi's CPU. |
+| HTTPS on the LAN listener, with a self-signed certificate made at install | A device cookie gives full control of every machine, and the setup link carries a token: neither should travel in plain text. Also gives the page a secure context (clipboard). Daily use can go through the tunnel, which has a real certificate. |
 | No user accounts; TOTP instead | It replaces the pairing link that was proposed first: a new device only needs the authenticator app. |
 | `setup.sh` only installs; setup happens in the web UI | The installer asks almost nothing and prints a single-use setup link. TOTP is enrolled in the browser, and the tunnel is set up from the UI over the LAN, with live status. |
 | The LAN listener is always on, with TOTP | It is the way in before there is a tunnel, and the way back in when the tunnel fails. |
@@ -87,12 +88,13 @@ flowchart LR
 
 ## Scope
 
-In scope for v0.1 (M0–M6): machines, Wake-on-LAN, SSH, web terminal, tmux sessions in
-host mode, agent profiles, LAN access with TOTP, the tunnel set up from the web,
-installer and releases.
+**MVP, v0.1 (M0–M7):** machines, Wake-on-LAN, SSH, web terminal, tmux sessions, agent
+profiles, LAN access with TOTP, the tunnel set up from the web, installer and releases,
+and containers by default with Colima on the Macs and the N100s (accounts and
+workspaces).
 
-In scope for v0.2 (M7–M10): containers by default with Colima, then Apple container
-and Kiri, accounts and workspaces, measurements, container egress limits.
+**v0.2 (M8–M10):** Apple container on the Macs, Kiri on the Macs and the N100s,
+measurements, container egress limits.
 
 Not in scope: user accounts or roles; installing anything on targets; Windows targets;
 storing agent credentials on the gateway; a hosted service.
@@ -117,9 +119,9 @@ gantt
     section Access and install
     M5 Access with TOTP, LAN, tunnel   :m5, after m4, 7d
     M6 Installer and releases          :m6, after m5, 4d
-    v0.1                               :milestone, v01, after m6, 0d
     section Containers
     M7 Colima, accounts, workspaces    :m7, after m6, 8d
+    v0.1 MVP                           :milestone, v01, after m7, 0d
     M8 Apple container backend         :m8, after m7, 5d
     M9 Kiri backend                    :m9, after m8, 3d
     section Hardening
@@ -129,8 +131,9 @@ gantt
 
 ## External dependencies
 
-- A deployed intergate (or sish) server with a domain, for the tunnel.
-- macOS 26 on the Macs, for the Apple container backend.
+- An intergate server for the tunnel: the user's own gate is already deployed.
+- macOS 26 on the Macs (already there): needed by Apple container, and lets FileVault
+  be unlocked over SSH after a restart.
 - Colima, Apple container or Kiri, and the agent CLIs, installed by the user on each
   target. lan-coders detects them and does not install them.
 - Accounts for Claude Code and Antigravity.
@@ -139,25 +142,26 @@ gantt
 
 | Risk | Mitigation |
 | --- | --- |
-| Macs don't wake from shutdown by magic packet | Keep them asleep with "Wake for network access" on; a smart-plug power method if needed (open question 2). |
+| Macs don't wake from shutdown by magic packet | Kept asleep, never shut down (`pmset womp 1`); `autorestart 1` after a power cut; FileVault unlocked over SSH by hand after a restart. Setup guide in M1. |
+| A Mac goes to sleep while an agent is working | lan-coders keeps the machine awake while it has active sessions (`caffeinate` on macOS, `systemd-inhibit` on Linux), in M4. |
+| After a reboot, Colima has to start without a GUI login on the Macs | Verify early (M2); lan-coders starts the runtime on demand over SSH. |
 | N100 loses Wake-on-LAN after shutdown (ErP, NIC settings not persisted) | Setup checklist in the docs; verify on the real machines in M1. |
 | Magic packets from the Pi on Wi-Fi don't reach wired hosts | Send to the subnet broadcast and `255.255.255.255`; test on the real LAN in M1. |
 | The Pi's CPU and memory | Cross-compiled release binary, precompressed assets, bounded number of SSH sessions. |
 | No user accounts: a tunnel left public, or brute force on TOTP | Self-check warning; global TOTP rate limit with lockout; Origin and Host checks. |
 | Locked out after a bad tunnel change | The LAN listener stays on; `lan-coders totp reset` and `setup-url` on the gateway. |
-| The LAN listener is plain HTTP: codes and cookies travel unencrypted on the LAN | Codes are single-use; optional TLS (open question 5). |
+| The LAN certificate is self-signed: browsers warn on each new device | Fingerprint printed by the installer to check it once; daily use can go through the tunnel, which has a real certificate. |
 | No real-time clock on the Pi: TOTP fails before NTP sets the clock | Show server time on the login page; one step of tolerance; document NTP. |
 | Container runtimes misbehave over non-interactive SSH (PATH, keychain, launchd) | Capability detection in M2; documented fixes per runtime. |
 | Apple container is young, has its own CLI and no Compose | Own backend, after Colima; measured in M10. |
 | Kiri is pre-1.0, its VM sleeps after 60 s idle, and `kiri share` publishes ports | Verify idle behavior in M9; never use `kiri share` (STACK.md boundary). |
 | Agent CLIs change their remote-control flags | Agent profiles are data, editable without a release. |
-| Containers can still reach the LAN | Egress limits in M10, Linux first. |
+| Containers can still reach the LAN | Egress limits in M10, in the Colima VM first. |
 
 ## Open questions
 
-1. N100: Docker Engine or Kiri on Linux?
-2. Macs: kept asleep, or shut down? (Shut down needs a smart-plug power method.)
-3. Are the Macs on macOS 26 (needed by Apple container)?
-4. Is intergate already deployed with a domain?
-5. Optional TLS (self-signed) on the LAN listener: v0.1 or later? It matters more now that
-   the LAN listener is always on.
+All design questions were answered on 2026-12-16 (see the record): Colima on the
+N100s now and Kiri later; Macs kept asleep and woken by magic packet; Macs on macOS 26;
+intergate already deployed; HTTPS with a self-signed certificate on the LAN listener.
+
+Still pending: approval of the dependency list in `STACK.md`, needed to start M0.
