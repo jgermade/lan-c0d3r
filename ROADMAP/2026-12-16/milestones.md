@@ -37,18 +37,21 @@ page on the Pi.
 - Power methods as an abstraction; Wake-on-LAN is the only one needed (Macs from sleep,
   N100s from shutdown).
 - Setup guide for the machines: Wake-on-LAN on the Macs (`pmset womp 1`, `autorestart
-  1`, never shut down) and the N100s (firmware, ErP off, NIC setting persisted), DHCP
-  reservations, Remote Login.
+  1`, never shut down) and the N100s (firmware, ErP off, NIC setting persisted); DHCP
+  reservations for every machine and the gateway; a dedicated non-admin user; Remote
+  Login on the Macs, keeping SSH password authentication (needed to unlock FileVault),
+  and `openssh-server` on the N100s.
 
 **Done when** an N100 wakes from shutdown and a Mac mini from sleep, sent from the Pi
 on Wi-Fi, and the UI shows them coming online.
 
 ## M2: SSH and capability detection
 
-- Gateway ed25519 key; the UI shows the public key and a one-line command to add it to
-  `authorized_keys`.
-- Host key pinning after the user confirms the fingerprint; a mismatch blocks the
-  machine.
+- A key pair per machine, made at registration. The UI shows a one-line command, with
+  a copy button, that adds its `from=…,restrict,pty` line to `authorized_keys`.
+- Host key pinning after the user confirms the fingerprint (the UI shows the command
+  that prints it on the machine); a mismatch blocks the machine.
+- Key rotation, and removal of lan-coders' own line when a machine is removed.
 - Remote command helper with validation and shell quoting (STACK.md invariant 11).
 - Detection: OS, architecture, tmux, Colima and its Docker context, agent CLIs, and
   their paths on macOS (Homebrew is not on a non-interactive SSH `PATH`).
@@ -56,8 +59,9 @@ on Wi-Fi, and the UI shows them coming online.
 - Sleep action over SSH (`pmset sleepnow` on macOS; `systemctl suspend` on Linux where
   the user's sudoers allows it).
 
-**Done when** both kinds of machine are enrolled, pinned and detected, and a changed host
-key is refused in a test.
+**Done when** both kinds of machine are enrolled, pinned and detected; a changed host key
+is refused in a test; and after a rotation only the new line is left in
+`authorized_keys`.
 
 ## M3: Web terminal and tmux sessions (host mode)
 
@@ -97,9 +101,13 @@ from their vendors' apps.
 - Tunnel, set up from the web UI:
   - built-in sish-compatible client on russh (`tcpip-forward` with `<subdomain>:80`),
     serving its SSH channels directly;
-  - the UI shows the tunnel's public key to add on the tunnel server, asks to confirm
-    the server's host key, and shows the connection state live (connecting, key not
-    authorized, connected);
+  - its own key pair: the UI shows the public key to add to the subdomain in the
+    tunnel server's dashboard, and the connection state live (connecting, waiting for
+    the key to be authorized, connected);
+  - for intergate, the SSH endpoint and host key come from the dashboard's
+    `/client.json` over HTTPS; for other sish servers, `host:port` and a fingerprint the
+    user confirms;
+  - key rotation: the new key is checked before the UI asks to remove the old one;
   - reconnect with backoff;
   - TOTP over the tunnel on by default; self-check warning when it is turned off.
 - HTTPS on the LAN listener: a self-signed ECDSA certificate made at install; the
@@ -115,7 +123,7 @@ in STACK.md have tests.
 - `setup.sh` in POSIX sh: OS and architecture detection, download, `SHA256SUMS` check,
   trial run before replacing anything, prompts read from `/dev/tty`, `-y`.
 - Actions: `install`, `update`, `reinstall`, `uninstall`, and `uninstall --purge`
-  (offers to remove the gateway's key from enrolled machines first). Without an action
+  (offers to remove lan-coders' line from every machine's `authorized_keys` first). Without an action
   it installs, or offers the others when lan-coders is already installed.
 - `install` asks almost nothing: it creates the service user and a hardened systemd
   unit, keeps data in `/var/lib/lan-coders`, starts the service and prints the setup

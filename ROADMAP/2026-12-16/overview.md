@@ -59,12 +59,13 @@ flowchart LR
 
 | Entity | What it is |
 | --- | --- |
-| Machine | A target host: address, MAC, SSH user, pinned host key, OS and architecture, power method, detected runtimes and agent CLIs. |
+| Machine | A target host: address, MAC, SSH user, its own key pair, pinned host key, OS and architecture, power method, detected runtimes and agent CLIs. |
 | Account | An agent identity (for example `claude-work`) on one machine: a volume holding that account's credentials. |
 | Workspace | A long-lived container on a machine: one account, one workspace volume (the repository), resource limits, an image. |
 | Agent profile | Data, not code: how to start an agent (command template, remote-control flags, login hints). |
 | Session | A tmux session inside a workspace (or on the host in host mode) running one agent profile. |
 | Device | A browser that passed TOTP: signed cookie, last use, revocable. |
+| Tunnel | The tunnel server and subdomain, its own key pair, the server's pinned host key, and whether TOTP applies over it. |
 
 ## Key decisions
 
@@ -84,6 +85,10 @@ flowchart LR
 | Tunnel: TOTP on by default, can be turned off for the tunnel only | Behind intergate's private access a second code may be unwanted. With TOTP off and the tunnel found open, the UI warns but does not block (user's decision). |
 | A fresh TOTP code for sensitive changes | Changing the tunnel, turning TOTP off or resetting it needs more than a stolen cookie. |
 | Built-in sish-compatible tunnel client (russh) | Works with intergate and with sish; no autossh or other client to install. |
+| One SSH key pair per destination: each machine, and the tunnel | Revoke or rotate one without touching the others. The user pastes the public key; lan-coders never handles passwords. |
+| `authorized_keys` lines with `from="<gateway>",restrict,pty` | A copied key is useless from another address, and cannot forward the agent, ports or X11. |
+| A dedicated non-admin user on each machine | Colima and the agents never run as the user's own account, with its keys and keychain. |
+| The tunnel's host key from intergate's `/client.json` | Trust comes from the dashboard's real certificate; no fingerprint to compare. |
 | One-line `setup.sh`, like Homebrew's and intergate's | Install, update, reinstall and uninstall, verifying every download. |
 
 ## Scope
@@ -150,6 +155,7 @@ gantt
 | The Pi's CPU and memory | Cross-compiled release binary, precompressed assets, bounded number of SSH sessions. |
 | No user accounts: a tunnel left public, or brute force on TOTP | Self-check warning; global TOTP rate limit with lockout; Origin and Host checks. |
 | Locked out after a bad tunnel change | The LAN listener stays on; `lan-coders totp reset` and `setup-url` on the gateway. |
+| The gateway's address changes and `from=` rejects every key | DHCP reservation for the gateway too; rotation issues new lines. |
 | The LAN certificate is self-signed: browsers warn on each new device | Fingerprint printed by the installer to check it once; daily use can go through the tunnel, which has a real certificate. |
 | No real-time clock on the Pi: TOTP fails before NTP sets the clock | Show server time on the login page; one step of tolerance; document NTP. |
 | Container runtimes misbehave over non-interactive SSH (PATH, keychain, launchd) | Capability detection in M2; documented fixes per runtime. |

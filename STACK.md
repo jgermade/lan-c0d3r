@@ -26,7 +26,7 @@ decisions behind it are in `RECORD/2026-12-16.project-design`.
 | --- | --- |
 | Server | Rust (stable, edition 2024), async on tokio |
 | HTTP and WebSocket | axum |
-| SSH (machines and tunnel client) | russh |
+| SSH (machines and tunnel client) | russh; one ed25519 key pair per machine and one per tunnel |
 | Storage | SQLite |
 | UI | Vite + TypeScript + [jq79](https://github.com/jgermade/jq79) (`jq79/vite` with `safeEval`) |
 | Web terminal | xterm.js |
@@ -56,7 +56,8 @@ approval before it is added; anything not listed always needs asking.
 - Rust runtime: tokio, axum, russh, rusqlite (`bundled`), serde, serde_json, tracing,
   tracing-subscriber, hmac, sha1 and sha2 (TOTP, cookie signing), getrandom, qrcode
   (TOTP enrollment QR, rendered as SVG on the server), rustls, tokio-rustls and rcgen
-  (HTTPS on the LAN listener).
+  (HTTPS on the LAN listener), reqwest with rustls and no default features (HTTPS
+  requests: intergate's `/client.json` and the tunnel self-check).
 - Rust build (`build.rs`): sha2, brotli, flate2.
 - Rust, optional: ts-rs (TypeScript types generated from the API types).
 - npm: vite, typescript, jq79, @xterm/xterm, vitest.
@@ -103,7 +104,9 @@ binary.
   probe.
 - **Do not change target-machine system settings** (sudoers, firewall, power and
   Wake-on-LAN settings, container runtime installation). Detect them, and document what
-  the user has to do.
+  the user has to do. The one file lan-coders edits on a target is `~/.ssh/authorized_keys`,
+  and only its own lines (to rotate or remove its key), found by their exact comment.
+  The user adds the first line by hand.
 - **Agent credentials stay on their machine**, in per-account container volumes (or the
   host's own configuration in host mode). The gateway never stores or relays them.
 - **No external resources at runtime.** The UI is served only from the embedded build:
@@ -168,11 +171,23 @@ each one needs tests.
    `'unsafe-eval'`: jq79 runs with `safeEval`), `frame-ancestors 'none'` and
    `X-Content-Type-Options: nosniff`. `style-src` is as strict as xterm.js allows
    (settled in M3).
-10. **SSH.**
-   - The gateway's ed25519 key is generated on the gateway, stored with mode `0600`, and
-     never leaves it.
-   - Each machine's host key is pinned at registration, after the user confirms its
-     fingerprint. A mismatch refuses the connection until the user pins the key again.
+10. **SSH keys and host keys.**
+    - One ed25519 key pair per machine and one per tunnel, generated on the gateway,
+      stored with mode `0600`. Private keys never leave the gateway; the UI shows only
+      public keys.
+    - The `authorized_keys` line offered for a machine is
+      `from="<gateway address>",restrict,pty <public key> lan-coders:<gateway id>:<machine id>`:
+      usable only from the gateway, with no agent, port or X11 forwarding.
+    - Rotation adds the new line, checks that it works, then removes the old line with
+      the old key. Removing a machine offers to remove its line.
+    - Each machine's host key is pinned at registration, after the user confirms its
+      fingerprint.
+    - The tunnel server's host key comes from intergate's `/client.json`, fetched over
+      HTTPS with a verified certificate; for other sish servers the user confirms its
+      fingerprint.
+    - A host key that does not match refuses the connection until the user pins it
+      again.
+    - lan-coders never asks for, sends or stores the passwords of target machines.
 11. **Remote commands.** Values that come from users (names, paths, images) are checked
    against strict patterns and quoted for the remote shell. They are never pasted into a
    command string unchecked.
