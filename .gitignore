@@ -1,2 +1,7 @@
 # Scratch space (see AGENTS.md)
 .tmp/
+
+# Build output
+/target/
+ui/node_modules/
+ui/dist/

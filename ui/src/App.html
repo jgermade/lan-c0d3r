@@ -1,0 +1,45 @@
+<script :setup="{ loadHealth }">
+  let status = "checking"
+  let version = ""
+
+  loadHealth()
+    .then((health) => {
+      status = health.status
+      version = health.version
+    })
+    .catch(() => {
+      status = "unreachable"
+    })
+</script>
+
+<section class="app">
+  <h1>lan-coders</h1>
+  <p class="status">
+    Server: <strong :class="status">{{ status }}</strong>
+    <span :if="version" class="version">v{{ version }}</span>
+  </p>
+</section>
+
+<style scoped>
+  .app {
+    font-family: system-ui, sans-serif;
+    max-width: 40rem;
+    margin: 4rem auto;
+    padding: 0 1rem;
+    color: #1f2937;
+  }
+  h1 {
+    font-size: 1.75rem;
+    margin: 0 0 1rem;
+  }
+  .ok {
+    color: #15803d;
+  }
+  .unreachable {
+    color: #b91c1c;
+  }
+  .version {
+    color: #6b7280;
+    margin-left: 0.5rem;
+  }
+</style>

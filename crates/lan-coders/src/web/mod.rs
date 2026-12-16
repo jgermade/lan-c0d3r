@@ -1,0 +1,56 @@
+//! The HTTP server: the API under `/api`, the embedded UI everywhere else.
+
+pub mod api;
+#[allow(dead_code)] // its constants are also used by build.rs
+pub mod asset_meta;
+pub mod assets;
+pub mod static_files;
+
+use std::time::Instant;
+
+use axum::Router;
+use axum::extract::Request;
+use axum::http::{HeaderMap, Method, Uri};
+use axum::middleware::{self, Next};
+use axum::response::Response;
+use tokio::net::TcpListener;
+
+pub use assets::Assets;
+
+/// The whole application.
+pub fn router(assets: Assets) -> Router {
+    Router::new()
+        .nest("/api", api::router())
+        .fallback(
+            move |method: Method, uri: Uri, headers: HeaderMap| async move {
+                static_files::serve(&assets, &method, uri.path(), &headers)
+            },
+        )
+        .layer(middleware::from_fn(log_request))
+}
+
+/// Serves `router` on `listener` until `shutdown` completes.
+pub async fn serve(
+    listener: TcpListener,
+    router: Router,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    axum::serve(listener, router)
+        .with_graceful_shutdown(shutdown)
+        .await
+}
+
+async fn log_request(request: Request, next: Next) -> Response {
+    let method = request.method().clone();
+    let path = request.uri().path().to_owned();
+    let started = Instant::now();
+    let response = next.run(request).await;
+    tracing::debug!(
+        %method,
+        path,
+        status = response.status().as_u16(),
+        elapsed_us = started.elapsed().as_micros() as u64,
+        "request"
+    );
+    response
+}

@@ -1,0 +1,14 @@
+[workspace]
+resolver = "3"
+members = ["crates/lan-coders"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.85"
+
+[profile.release]
+# The gateway is a Raspberry Pi Zero 2 W: a small binary matters more than
+# build time.
+lto = true
+codegen-units = 1
+strip = true

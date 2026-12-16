@@ -66,22 +66,24 @@ approval before it is added; anything not listed always needs asking.
 
 ## Layout
 
-Planned; created in milestone M0.
-
 ```
-Cargo.toml              # workspace
-crates/lan-coders/      # the binary: server, tunnel client, CLI (setup-url, totp reset)
-  build.rs              # embeds ui/dist with ETags and precompressed variants
-  src/
-ui/                     # Vite + TypeScript + jq79
-setup.sh                # one-line installer, POSIX sh
-.github/workflows/      # CI and releases
+Cargo.toml                  # workspace; release profile tuned for size
+crates/lan-coders/          # library + the `lan-coders` binary
+  build.rs                  # embeds ui/dist: ETags and precompressed variants
+  src/cli.rs                # command-line arguments
+  src/web/                  # HTTP server: API, embedded UI, caching
+  tests/                    # end-to-end tests over TCP
+ui/                         # Vite + TypeScript + jq79
+  src/                      # components (.html) and TypeScript
+  public/                   # copied as is (favicon); served with no-cache
+.github/workflows/ci.yml    # every command below, on pull requests and main
+setup.sh                    # one-line installer, POSIX sh (M6)
 ```
 
 ## Commands
 
-Until M0 lands there is no code, and none of these commands can run yet. From then on,
-all of them must pass before a task is done (UI first: `build.rs` embeds `ui/dist`).
+All of them must pass before a task is done. Run the UI first: `build.rs` embeds
+`ui/dist`.
 
 ```sh
 npm --prefix ui ci
@@ -90,9 +92,19 @@ npm --prefix ui test
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-shellcheck setup.sh
+shellcheck setup.sh          # once setup.sh exists (M6)
 cargo zigbuild --release --target aarch64-unknown-linux-musl
 ```
+
+- Without a UI build, `build.rs` embeds a placeholder page and warns, so Rust-only
+  work still builds. With `LAN_CODERS_REQUIRE_UI=1` (set in CI and for releases) it
+  fails instead. `LAN_CODERS_UI_DIST` points it at another build directory.
+- Cross-compiling tools, once per machine: `rustup target add
+  aarch64-unknown-linux-musl`, `pip install ziglang`, `cargo install cargo-zigbuild
+  --locked`.
+- Run it: `cargo run -- serve` (or the built binary), then open
+  `http://127.0.0.1:8080`. `LAN_CODERS_LOG=debug` logs every request. For UI work,
+  `npm --prefix ui run dev` proxies `/api` to that server.
 
 Never compile on the Raspberry Pi Zero 2 W (512 MB of RAM): cross-compile and copy the
 binary.
