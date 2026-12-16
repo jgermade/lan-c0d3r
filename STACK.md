@@ -33,7 +33,7 @@ decisions behind it are in `RECORD/2026-12-16.project-design`.
 | Static assets | UI build embedded in the binary; ETags and `.br`/`.gz` variants made at build time |
 | Access control | TOTP (RFC 6238), then a signed device cookie |
 | Service | systemd |
-| Install | one-line `setup.sh` → verified release binary → wizard (`lan-coders setup`) |
+| Install | one-line `setup.sh` → verified release binary → service; first-run setup and every setting (tunnel included) in the web UI |
 | Gateway build target | `aarch64-unknown-linux-musl` (Raspberry Pi OS Lite 64-bit) |
 
 ### Container runtimes
@@ -55,10 +55,10 @@ approval before it is added; anything not listed always needs asking.
 
 - Rust runtime: tokio, axum, russh, rusqlite (`bundled`), serde, serde_json, tracing,
   tracing-subscriber, hmac, sha1 and sha2 (TOTP, cookie signing), getrandom, qrcode
-  (TOTP setup QR in the terminal).
+  (TOTP enrollment QR, rendered as SVG on the server).
 - Rust build (`build.rs`): sha2, brotli, flate2.
 - Rust, optional: ts-rs (TypeScript types generated from the API types); rustls and
-  rcgen (only if optional TLS in LAN mode stays in scope).
+  rcgen (only if optional TLS on the LAN listener stays in scope).
 - npm: vite, typescript, jq79, @xterm/xterm, vitest.
 - Tools that are not linked into the binary: cargo-zigbuild with zig (cross-compiling),
   shellcheck.
@@ -69,7 +69,7 @@ Planned; created in milestone M0.
 
 ```
 Cargo.toml              # workspace
-crates/lan-coders/      # the binary: server, setup wizard, tunnel client
+crates/lan-coders/      # the binary: server, tunnel client, CLI (setup-url, totp reset)
   build.rs              # embeds ui/dist with ETags and precompressed variants
   src/
 ui/                     # Vite + TypeScript + jq79
@@ -119,12 +119,20 @@ lan-coders has no user accounts: whoever gets past its access control controls e
 registered machine. These invariants keep that safe. Every change must keep them, and
 each one needs tests.
 
-1. **Exposure modes.** The wizard sets exactly one:
-   - *LAN mode*: the server listens on the LAN, and TOTP is mandatory.
-   - *Tunnel mode*: the server listens on `127.0.0.1` only (or on no socket at all,
-     serving the tunnel's SSH channels directly). The tunnel server (such as intergate
-     with private access) is the main protection; TOTP is optional and recommended.
-2. **TOTP.**
+1. **Listeners.**
+   - *LAN*: always on (port configurable), and TOTP is always required on it. It is
+     also the way back in when the tunnel fails.
+   - *Tunnel*: optional, set up from the web UI. The tunnel's SSH channels are served
+     directly, without a local socket, so the server knows that a request came through
+     the tunnel without trusting any header. TOTP is required over the tunnel by
+     default; it can be turned off for the tunnel only, when the tunnel server protects
+     it (such as intergate with private access).
+2. **First-run setup.** Until TOTP is enrolled, the server serves nothing but the setup
+   page, and only to the browser that opens the single-use setup link printed by the
+   installer. `lan-coders setup-url` prints a new link and invalidates the previous
+   one. The page shows the secret as a QR code and an `otpauth://` URI, and enrollment
+   completes only after a valid code is entered.
+3. **TOTP.**
    - RFC 6238: SHA-1, 6 digits, 30-second steps, one step of tolerance either way.
      Codes are compared in constant time.
    - A time step that was accepted once is never accepted again (no replay).
@@ -132,45 +140,48 @@ each one needs tests.
      request comes from `127.0.0.1`, and `X-Forwarded-For` can be forged. After 5
      failures, the lockout doubles with each further failure, up to 1 hour. Failures
      and lockouts are logged.
-   - The secret is generated on the gateway and stored with mode `0600`. The wizard
-     shows it as a QR code and an `otpauth://` URI, and enables it only after a valid
-     code is entered. `lan-coders totp reset` on the gateway is the recovery path.
+   - The secret is generated on the gateway and stored with mode `0600`.
+   - Recovery: `lan-coders totp reset` on the gateway removes the secret and every
+     device, and goes back to first-run setup.
    - The gateway has no real-time clock: the login page shows the server's time, so a
      clock that NTP has not set yet is easy to spot.
-3. **Device cookie.** A valid code sets a signed, `HttpOnly`, `SameSite=Strict` cookie
+4. **A fresh code for sensitive changes.** Tunnel settings, turning TOTP off for the
+   tunnel, resetting TOTP and revoking devices need a code entered at that moment, not
+   only a valid device cookie.
+5. **Device cookie.** A valid code sets a signed, `HttpOnly`, `SameSite=Strict` cookie
    (`Secure` over HTTPS) that names a device record. Devices are listed in the UI and
    can be revoked; revoking one takes effect on the next request, WebSockets included.
-   When TOTP is on, every API request and WebSocket upgrade needs a valid device;
+   Wherever TOTP applies, every API request and WebSocket upgrade needs a valid device;
    static assets and the login endpoint do not.
-4. **Tunnel self-check.** In tunnel mode with TOTP off, the gateway requests its own
+6. **Tunnel self-check.** When TOTP is off for the tunnel, the gateway requests its own
    public URL without cookies at startup and periodically. If the request reaches
    lan-coders, the tunnel is unprotected: the UI shows a persistent warning and the log
    records it. It warns; it does not block.
-5. **Origin check.** Every request other than `GET` or `HEAD`, and every WebSocket
+7. **Origin check.** Every request other than `GET` or `HEAD`, and every WebSocket
    upgrade, is rejected unless `Origin` exactly matches a configured origin. Other
    subdomains of the same tunnel server are same-site, so `SameSite` cookies alone do
    not stop their pages.
-6. **Host check.** Requests whose `Host` is not a configured name are rejected (DNS
+8. **Host check.** Requests whose `Host` is not a configured name are rejected (DNS
    rebinding).
-7. **Content Security Policy.** HTML is served with `script-src 'self'` (no
+9. **Content Security Policy.** HTML is served with `script-src 'self'` (no
    `'unsafe-eval'`: jq79 runs with `safeEval`), `frame-ancestors 'none'` and
    `X-Content-Type-Options: nosniff`. `style-src` is as strict as xterm.js allows
    (settled in M3).
-8. **SSH.**
+10. **SSH.**
    - The gateway's ed25519 key is generated on the gateway, stored with mode `0600`, and
      never leaves it.
    - Each machine's host key is pinned at registration, after the user confirms its
      fingerprint. A mismatch refuses the connection until the user pins the key again.
-9. **Remote commands.** Values that come from users (names, paths, images) are checked
+11. **Remote commands.** Values that come from users (names, paths, images) are checked
    against strict patterns and quoted for the remote shell. They are never pasted into a
    command string unchecked.
-10. **Containers.**
+12. **Containers.**
     - Never mount a container runtime's socket.
     - Run as a non-root user, with `--cap-drop=ALL` (adding back only what is
       documented) and `--security-opt no-new-privileges`.
     - Set memory, CPU and PID limits on every container.
     - A container mounts only its own account volume and workspace.
-11. **No secrets in logs**: no TOTP secrets or codes, cookies, keys or agent tokens.
+13. **No secrets in logs**: no TOTP secrets or codes, cookies, keys or agent tokens.
 
 ## Git workflow
 

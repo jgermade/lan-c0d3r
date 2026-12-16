@@ -45,7 +45,7 @@ flowchart LR
 ```
 
 - **One binary on the gateway:** embedded UI, REST and WebSocket API, SQLite, Wake-on-LAN,
-  SSH client, sish-compatible tunnel client, setup wizard.
+  SSH client, sish-compatible tunnel client, first-run setup page.
 - **Agentless targets:** they only need SSH, tmux, a container runtime and the agent
   CLIs.
 - **Sessions:** a long-lived container per (account, workspace) runs tmux; each session
@@ -77,15 +77,19 @@ flowchart LR
 | Runtimes: Colima, then Apple container, then Kiri | User's order. Colima and Kiri share the Docker-compatible backend; Apple container has its own. |
 | UI: Vite + TypeScript + jq79 with `safeEval` | Small bundle; strict CSP without `'unsafe-eval'`. |
 | Embedded static server with ETags, 304, immutable hashed assets, precompressed `.br`/`.gz` | Fast reloads, and no compression work on the Pi's CPU. |
-| No user accounts; TOTP instead | Mandatory in LAN mode, optional in tunnel mode. It replaces the pairing link that was proposed first: a new device only needs the authenticator app. |
-| Tunnel mode: warn, don't block, when the tunnel is open and TOTP is off | User's decision: intergate's private access is the protection there. |
+| No user accounts; TOTP instead | It replaces the pairing link that was proposed first: a new device only needs the authenticator app. |
+| `setup.sh` only installs; setup happens in the web UI | The installer asks almost nothing and prints a single-use setup link. TOTP is enrolled in the browser, and the tunnel is set up from the UI over the LAN, with live status. |
+| The LAN listener is always on, with TOTP | It is the way in before there is a tunnel, and the way back in when the tunnel fails. |
+| Tunnel: TOTP on by default, can be turned off for the tunnel only | Behind intergate's private access a second code may be unwanted. With TOTP off and the tunnel found open, the UI warns but does not block (user's decision). |
+| A fresh TOTP code for sensitive changes | Changing the tunnel, turning TOTP off or resetting it needs more than a stolen cookie. |
 | Built-in sish-compatible tunnel client (russh) | Works with intergate and with sish; no autossh or other client to install. |
-| One-line `setup.sh` + wizard in the binary | Install, update, reinstall and uninstall like intergate's installer; the wizard is testable Rust. |
+| One-line `setup.sh`, like Homebrew's and intergate's | Install, update, reinstall and uninstall, verifying every download. |
 
 ## Scope
 
 In scope for v0.1 (M0–M6): machines, Wake-on-LAN, SSH, web terminal, tmux sessions in
-host mode, agent profiles, both exposure modes with TOTP, installer and releases.
+host mode, agent profiles, LAN access with TOTP, the tunnel set up from the web,
+installer and releases.
 
 In scope for v0.2 (M7–M10): containers by default with Colima, then Apple container
 and Kiri, accounts and workspaces, measurements, container egress limits.
@@ -111,8 +115,8 @@ gantt
     M3 Web terminal and tmux           :m3, after m2, 6d
     M4 Agent profiles                  :m4, after m3, 3d
     section Access and install
-    M5 Exposure modes and TOTP         :m5, after m4, 6d
-    M6 Installer and releases          :m6, after m5, 5d
+    M5 Access with TOTP, LAN, tunnel   :m5, after m4, 7d
+    M6 Installer and releases          :m6, after m5, 4d
     v0.1                               :milestone, v01, after m6, 0d
     section Containers
     M7 Colima, accounts, workspaces    :m7, after m6, 8d
@@ -125,7 +129,7 @@ gantt
 
 ## External dependencies
 
-- A deployed intergate (or sish) server with a domain, for tunnel mode.
+- A deployed intergate (or sish) server with a domain, for the tunnel.
 - macOS 26 on the Macs, for the Apple container backend.
 - Colima, Apple container or Kiri, and the agent CLIs, installed by the user on each
   target. lan-coders detects them and does not install them.
@@ -140,6 +144,8 @@ gantt
 | Magic packets from the Pi on Wi-Fi don't reach wired hosts | Send to the subnet broadcast and `255.255.255.255`; test on the real LAN in M1. |
 | The Pi's CPU and memory | Cross-compiled release binary, precompressed assets, bounded number of SSH sessions. |
 | No user accounts: a tunnel left public, or brute force on TOTP | Self-check warning; global TOTP rate limit with lockout; Origin and Host checks. |
+| Locked out after a bad tunnel change | The LAN listener stays on; `lan-coders totp reset` and `setup-url` on the gateway. |
+| The LAN listener is plain HTTP: codes and cookies travel unencrypted on the LAN | Codes are single-use; optional TLS (open question 5). |
 | No real-time clock on the Pi: TOTP fails before NTP sets the clock | Show server time on the login page; one step of tolerance; document NTP. |
 | Container runtimes misbehave over non-interactive SSH (PATH, keychain, launchd) | Capability detection in M2; documented fixes per runtime. |
 | Apple container is young, has its own CLI and no Compose | Own backend, after Colima; measured in M10. |
@@ -153,4 +159,5 @@ gantt
 2. Macs: kept asleep, or shut down? (Shut down needs a smart-plug power method.)
 3. Are the Macs on macOS 26 (needed by Apple container)?
 4. Is intergate already deployed with a domain?
-5. Optional TLS (self-signed) in LAN mode: v0.1 or later?
+5. Optional TLS (self-signed) on the LAN listener: v0.1 or later? It matters more now that
+   the LAN listener is always on.

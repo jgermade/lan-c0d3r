@@ -45,7 +45,7 @@ on Wi-Fi, and the UI shows them coming online.
   `authorized_keys`.
 - Host key pinning after the user confirms the fingerprint; a mismatch blocks the
   machine.
-- Remote command helper with validation and shell quoting (STACK.md invariant 9).
+- Remote command helper with validation and shell quoting (STACK.md invariant 11).
 - Detection: OS, architecture, tmux, Docker contexts (`colima`, `kiri`), `container`,
   agent CLIs, and their paths on macOS (Homebrew and friends are not on a
   non-interactive SSH `PATH`).
@@ -58,7 +58,7 @@ key is refused in a test.
 - WebSocket ↔ SSH PTY bridge: resize, backpressure, reconnect.
 - xterm.js in a jq79 component.
 - tmux sessions: create, list, attach, kill; strict session names.
-- Settle `style-src` for xterm.js (STACK.md invariant 7).
+- Settle `style-src` for xterm.js (STACK.md invariant 9).
 
 **Done when** a session survives closing and reopening the browser, and two browsers can
 attach to it.
@@ -75,35 +75,47 @@ attach to it.
 **Done when** both agents start from the UI on a Mac and an N100 and can be controlled
 from their vendors' apps.
 
-## M5: Exposure modes and TOTP
+## M5: Access: TOTP, LAN and tunnel
 
-- LAN mode: listens on the LAN; TOTP mandatory.
-- Tunnel mode: built-in sish-compatible client on russh (`tcpip-forward` with
-  `<subdomain>:80`), reconnect with backoff, pinned host key of the tunnel server;
-  listens on `127.0.0.1`, or serves the SSH channels directly. TOTP optional.
-- TOTP: setup with a QR code in the terminal; global rate limit and lockout; no replay;
-  server time on the login page; `lan-coders totp reset`.
-- Devices: signed cookie, list and revoke in the UI.
-- Origin and Host checks; tunnel self-check warning when TOTP is off.
-- Optional TLS in LAN mode, if open question 5 says v0.1.
+- LAN listener, always on.
+- First-run setup: until TOTP is enrolled, only the setup page, behind a single-use
+  link; `lan-coders setup-url` prints a new one.
+- TOTP: enrollment in the browser (QR code as SVG and `otpauth://` URI, confirmed with
+  a code); global rate limit and lockout; no replay; server time on the login page;
+  `lan-coders totp reset`.
+- Devices: signed cookie, list and revoke in the UI. A fresh code for sensitive
+  changes.
+- Origin and Host checks.
+- Tunnel, set up from the web UI:
+  - built-in sish-compatible client on russh (`tcpip-forward` with `<subdomain>:80`),
+    serving its SSH channels directly;
+  - the UI shows the tunnel's public key to add on the tunnel server, asks to confirm
+    the server's host key, and shows the connection state live (connecting, key not
+    authorized, connected);
+  - reconnect with backoff;
+  - TOTP over the tunnel on by default; self-check warning when it is turned off.
+- Optional TLS on the LAN listener, if open question 5 says v0.1.
 
-**Done when** the UI and the terminal work through an intergate private subdomain, the
-warning shows when that subdomain is made public, and every invariant from 1 to 6 has
-tests.
+**Done when** a fresh install is set up from a phone on the LAN, the tunnel is then set
+up from the UI and works through an intergate private subdomain (terminal included), the
+warning shows when that subdomain is made public with TOTP off, and invariants 1 to 8
+in STACK.md have tests.
 
 ## M6: Installer and releases
 
 - `setup.sh` in POSIX sh: OS and architecture detection, download, `SHA256SUMS` check,
   trial run before replacing anything, prompts read from `/dev/tty`, `-y`.
 - Actions: `install`, `update`, `reinstall`, `uninstall`, and `uninstall --purge`
-  (offers to remove the gateway's key from enrolled machines first).
-- `lan-coders setup` wizard: exposure mode, tunnel settings, TOTP setup.
-- Hardened systemd unit with its own user; data in `/var/lib/lan-coders`.
+  (offers to remove the gateway's key from enrolled machines first). Without an action
+  it installs, or offers the others when lan-coders is already installed.
+- `install` asks almost nothing: it creates the service user and a hardened systemd
+  unit, keeps data in `/var/lib/lan-coders`, starts the service and prints the setup
+  link (with `<hostname>.local` and the IP address).
 - Release workflow: `linux-arm64` and `linux-amd64` archives, `SHA256SUMS`, build
   provenance attestation; `setup.sh` published on GitHub Pages.
 
-**Done when** `curl -fsSL …/setup.sh | sh` installs v0.1.0 on a fresh Pi, and update,
-reinstall and uninstall work on it.
+**Done when** `curl -fsSL …/setup.sh | sh` installs v0.1.0 on a fresh Pi and prints a
+working setup link, and update, reinstall and uninstall work on it.
 
 ## M7: Containers with Colima, accounts and workspaces
 
@@ -113,7 +125,7 @@ reinstall and uninstall work on it.
   architecture.
 - Accounts as credential volumes; workspaces as long-lived containers with a workspace
   volume and limits; sessions as tmux inside them.
-- Container hardening (STACK.md invariant 10). Containers become the default mode.
+- Container hardening (STACK.md invariant 12). Containers become the default mode.
 
 **Done when** two accounts run agents side by side on one Mac, neither sees the other's
 files, and the hardening flags are checked in tests.
@@ -167,12 +179,12 @@ gantt
     xterm.js and tmux sessions         :d2, after d1, 3d
     section M4 Agents
     Agent profiles and first login     :e1, after d2, 3d
-    section M5 Exposure
-    TOTP, devices, Origin and Host     :f1, after e1, 3d
-    Tunnel client and self-check       :f2, after f1, 3d
+    section M5 Access
+    First-run setup, TOTP, devices     :f1, after e1, 4d
+    Tunnel set up from the web UI      :f2, after f1, 3d
     section M6 Installer
-    setup.sh and wizard                :g1, after f2, 3d
-    systemd unit and release workflow  :g2, after g1, 2d
+    setup.sh and systemd unit          :g1, after f2, 2d
+    Release workflow and Pages         :g2, after g1, 2d
     v0.1                               :milestone, v01, after g2, 0d
     section M7 Colima
     Runtime abstraction and image      :h1, after g2, 3d
