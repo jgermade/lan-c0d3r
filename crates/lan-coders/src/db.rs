@@ -1,0 +1,216 @@
+//! SQLite storage: one file in the data directory, migrated on open.
+//!
+//! rusqlite is synchronous: every query runs on tokio's blocking pool, holding
+//! the connection's mutex only while it runs.
+
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use rusqlite::Connection;
+
+/// Schema migrations, in order. `PRAGMA user_version` records how many have
+/// been applied. Never edit one that has shipped: add a new one.
+const MIGRATIONS: &[&str] = &[
+    // 1: machines (M1).
+    "CREATE TABLE machines (
+        id           INTEGER PRIMARY KEY,
+        name         TEXT    NOT NULL UNIQUE,
+        host         TEXT    NOT NULL,
+        ssh_port     INTEGER NOT NULL DEFAULT 22,
+        ssh_user     TEXT    NOT NULL,
+        mac          TEXT,
+        power_method TEXT    NOT NULL DEFAULT 'wol',
+        wol_target   TEXT,
+        wol_port     INTEGER,
+        created_at   INTEGER NOT NULL,
+        updated_at   INTEGER NOT NULL
+    ) STRICT;",
+];
+
+#[derive(Clone)]
+pub struct Db {
+    connection: Arc<Mutex<Connection>>,
+}
+
+#[derive(Debug)]
+pub enum DbError {
+    Sqlite(rusqlite::Error),
+    Io(std::io::Error),
+    /// The file was migrated by a newer build.
+    NewerSchema {
+        found: i64,
+        supported: i64,
+    },
+}
+
+impl std::fmt::Display for DbError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DbError::Sqlite(error) => write!(f, "database: {error}"),
+            DbError::Io(error) => write!(f, "database file: {error}"),
+            DbError::NewerSchema { found, supported } => write!(
+                f,
+                "the database is at schema version {found}, newer than this build \
+                 ({supported}): run a newer lan-coders"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for DbError {}
+
+impl From<rusqlite::Error> for DbError {
+    fn from(error: rusqlite::Error) -> Self {
+        DbError::Sqlite(error)
+    }
+}
+
+impl Db {
+    /// Opens (or creates) `lan-coders.db` in `data_dir`, creating the
+    /// directory with mode 0700, and migrates it.
+    pub fn open(data_dir: &Path) -> Result<Self, DbError> {
+        create_private_dir(data_dir).map_err(DbError::Io)?;
+        let path = data_dir.join("lan-coders.db");
+        let connection = Connection::open(&path)?;
+        restrict_file(&path).map_err(DbError::Io)?;
+        connection.pragma_update(None, "journal_mode", "WAL")?;
+        Self::init(connection)
+    }
+
+    /// A private in-memory database, for tests.
+    pub fn open_in_memory() -> Result<Self, DbError> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(mut connection: Connection) -> Result<Self, DbError> {
+        connection.pragma_update(None, "foreign_keys", true)?;
+        connection.busy_timeout(std::time::Duration::from_secs(5))?;
+        migrate(&mut connection)?;
+        Ok(Self {
+            connection: Arc::new(Mutex::new(connection)),
+        })
+    }
+
+    /// Runs `f` with the connection on the blocking pool.
+    pub async fn call<T, E>(
+        &self,
+        f: impl FnOnce(&mut Connection) -> Result<T, E> + Send + 'static,
+    ) -> Result<T, E>
+    where
+        T: Send + 'static,
+        E: From<DbError> + Send + 'static,
+    {
+        let connection = Arc::clone(&self.connection);
+        tokio::task::spawn_blocking(move || {
+            let mut connection = connection
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            f(&mut connection)
+        })
+        .await
+        .expect("database task panicked")
+    }
+
+    /// The schema version, for tests and diagnostics.
+    pub async fn schema_version(&self) -> Result<i64, DbError> {
+        self.call(|connection| Ok(schema_version(connection)?))
+            .await
+    }
+}
+
+/// The number of migrations this build knows.
+pub fn latest_version() -> i64 {
+    MIGRATIONS.len() as i64
+}
+
+fn schema_version(connection: &Connection) -> rusqlite::Result<i64> {
+    connection.query_row("PRAGMA user_version", [], |row| row.get(0))
+}
+
+fn migrate(connection: &mut Connection) -> Result<(), DbError> {
+    let current = schema_version(connection)?;
+    if current > latest_version() {
+        return Err(DbError::NewerSchema {
+            found: current,
+            supported: latest_version(),
+        });
+    }
+    for (index, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
+        let transaction = connection.transaction()?;
+        transaction.execute_batch(sql)?;
+        transaction.pragma_update(None, "user_version", index as i64 + 1)?;
+        transaction.commit()?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    if !dir.exists() {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+    }
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+}
+
+#[cfg(not(unix))]
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)
+}
+
+#[cfg(unix)]
+fn restrict_file(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+}
+
+#[cfg(not(unix))]
+fn restrict_file(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_new_database_is_fully_migrated() {
+        let db = Db::open_in_memory().unwrap();
+        assert_eq!(db.schema_version().await.unwrap(), latest_version());
+    }
+
+    #[test]
+    fn migrating_twice_changes_nothing() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        migrate(&mut connection).unwrap();
+        migrate(&mut connection).unwrap();
+        assert_eq!(schema_version(&connection).unwrap(), latest_version());
+    }
+
+    #[test]
+    fn refuses_a_database_from_a_newer_build() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection
+            .pragma_update(None, "user_version", latest_version() + 1)
+            .unwrap();
+        let error = migrate(&mut connection).unwrap_err().to_string();
+        assert!(error.contains("newer than this build"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn files_on_disk_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("lan-coders-db-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let data_dir = dir.join("data");
+        Db::open(&data_dir).unwrap();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&data_dir), 0o700);
+        assert_eq!(mode(&data_dir.join("lan-coders.db")), 0o600);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

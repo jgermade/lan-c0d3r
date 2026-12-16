@@ -1,0 +1,339 @@
+<script :setup="{ api }">
+  const MachineForm = await import("./MachineForm.html")
+  const { inputWith, macHint, sshTarget, statusDetail, statusView, wakeBlocker } = await import("./machines")
+
+  let machines = []
+  let loaded = false
+  let loadError = ""
+  // null, "new", or the machine being edited.
+  let editing = null
+  let notice = ""
+  let noticeIsError = false
+  // Machine id -> the action in flight.
+  let busy = {}
+  let now = Date.now() / 1000
+
+  const say = (message, isError = false) => {
+    notice = message
+    noticeIsError = isError
+  }
+
+  const refresh = () =>
+    api
+      .listMachines()
+      .then((list) => {
+        machines = list
+        loaded = true
+        loadError = ""
+        now = Date.now() / 1000
+      })
+      .catch((error) => {
+        loadError = error.message
+      })
+
+  // Polls while the page is on screen: listing is also what tells the server
+  // someone is looking, so a hidden tab lets the prober go quiet.
+  const poller = (() => {
+    let timer = null
+    let running = false
+    const tick = async () => {
+      if (!document.hidden) await refresh()
+      if (!running) return
+      const waking = machines.some((machine) => machine.status.waking)
+      timer = setTimeout(tick, waking ? 2000 : 5000)
+    }
+    const onVisible = () => {
+      if (!document.hidden && running) {
+        clearTimeout(timer)
+        tick()
+      }
+    }
+    return {
+      start: () => {
+        running = true
+        document.addEventListener("visibilitychange", onVisible)
+        clearTimeout(timer)
+        tick()
+      },
+      stop: () => {
+        running = false
+        document.removeEventListener("visibilitychange", onVisible)
+        clearTimeout(timer)
+      },
+    }
+  })()
+  $attached(() => poller.start())
+  $detached(() => poller.stop())
+
+  const track = async (machine, action, work) => {
+    busy = { ...busy, [machine.id]: action }
+    try {
+      await work()
+    } catch (error) {
+      say(`${machine.name}: ${error.message}`, true)
+    } finally {
+      const { [machine.id]: _, ...rest } = busy
+      busy = rest
+    }
+  }
+
+  const replace = (updated) => {
+    machines = machines.map((machine) => (machine.id === updated.id ? updated : machine))
+  }
+
+  const wake = (machine) =>
+    track(machine, "wake", async () => {
+      const report = await api.wakeMachine(machine.id)
+      const failed = report.failed.length
+        ? ` (failed: ${report.failed.map((failure) => `${failure.target}: ${failure.error}`).join("; ")})`
+        : ""
+      say(`Magic packet sent to ${report.sent_to.join(", ")}${failed}. Waiting for ${machine.name}…`)
+      await refresh()
+    })
+
+  const check = (machine) =>
+    track(machine, "check", async () => {
+      replace(await api.checkMachine(machine.id))
+    })
+
+  const useMac = (machine, mac) =>
+    track(machine, "save", async () => {
+      replace(await api.updateMachine(machine.id, inputWith(machine, { mac })))
+      say(`${machine.name}: MAC address set to ${mac}.`)
+    })
+
+  const remove = (machine) => {
+    if (!window.confirm(`Delete ${machine.name}? This only removes it from lan-coders.`)) return
+    return track(machine, "delete", async () => {
+      await api.deleteMachine(machine.id)
+      if (editing && editing !== "new" && editing.id === machine.id) editing = null
+      say(`${machine.name} deleted.`)
+      await refresh()
+    })
+  }
+
+  // Closing the form first makes a fresh one, filled from this machine.
+  const open = async (target) => {
+    editing = null
+    notice = ""
+    await $tick()
+    editing = target
+    window.scrollTo({ top: 0, behavior: "smooth" })
+  }
+
+  const saved = (machine) => {
+    const isNew = editing === "new"
+    editing = null
+    say(isNew ? `${machine.name} added.` : `${machine.name} saved.`)
+    refresh()
+  }
+</script>
+
+<section>
+  <div class="toolbar">
+    <h2>Machines</h2>
+    <button :if="!editing" type="button" class="primary" @click="open('new')">Add machine</button>
+  </div>
+
+  <MachineForm
+    :if="editing"
+    :api
+    :machine="editing === 'new' ? null : editing"
+    @saved="saved($event.detail)"
+    @cancel="editing = null"
+  />
+
+  <p :if="notice" class="notice" :class.error="noticeIsError" role="status">{{ notice }}</p>
+  <p :if="loadError" class="notice error" role="alert">Could not load the machines: {{ loadError }}</p>
+
+  <p :if="loaded && !machines.length && !editing" class="empty">
+    No machines yet. Prepare each one first (see docs/machine-setup.md), then add it here.
+  </p>
+
+  <ul class="machines">
+    <li :each="machine in machines" :key="machine.id" class="machine">
+      <div class="head">
+        <strong class="name">{{ machine.name }}</strong>
+        <span class="pill" :class="statusView(machine.status).tone">{{ statusView(machine.status).label }}</span>
+      </div>
+      <div class="target">{{ sshTarget(machine) }}</div>
+      <div class="meta">
+        <span :if="machine.mac">MAC {{ machine.mac }}</span>
+        <span :else class="missing">no MAC address</span>
+        <span>· {{ machine.power_method === "wol" ? "Wake-on-LAN" : "powered on by hand" }}</span>
+      </div>
+      <div :if="statusDetail(machine.status, now)" class="detail">{{ statusDetail(machine.status, now) }}</div>
+
+      <p :if="macHint(machine)?.kind === 'suggest'" class="hint">
+        The gateway sees this machine as <code>{{ macHint(machine).mac }}</code>.
+        <button type="button" class="link" :disabled="!!busy[machine.id]" @click="useMac(machine, macHint(machine).mac)">
+          Use this MAC address
+        </button>
+      </p>
+      <p :elseif="macHint(machine)?.kind === 'mismatch'" class="hint warn">
+        The gateway sees <code>{{ macHint(machine).mac }}</code> at this address, not the registered MAC:
+        a typo, another network card, or a sleep proxy answering for a sleeping Mac.
+      </p>
+
+      <div class="actions">
+        <button
+          type="button"
+          class="primary"
+          :disabled="!!busy[machine.id] || !!wakeBlocker(machine)"
+          :title="wakeBlocker(machine) || 'Send a Wake-on-LAN magic packet'"
+          @click="wake(machine)"
+        >
+          {{ busy[machine.id] === "wake" ? "Waking…" : "Wake" }}
+        </button>
+        <button type="button" :disabled="!!busy[machine.id]" @click="check(machine)">
+          {{ busy[machine.id] === "check" ? "Checking…" : "Check now" }}
+        </button>
+        <button type="button" :disabled="!!busy[machine.id]" @click="open(machine)">Edit</button>
+        <button type="button" class="danger" :disabled="!!busy[machine.id]" @click="remove(machine)">Delete</button>
+      </div>
+    </li>
+  </ul>
+</section>
+
+<style scoped>
+  .toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-bottom: 1rem;
+  }
+  h2 {
+    font-size: 1.125rem;
+    margin: 0;
+  }
+  .machines {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 0.75rem;
+  }
+  .machine {
+    border: 1px solid #e5e7eb;
+    border-radius: 0.5rem;
+    padding: 0.875rem 1rem;
+    background: #fff;
+  }
+  .head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+  }
+  .name {
+    font-size: 1rem;
+  }
+  .target {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.875rem;
+    margin-top: 0.25rem;
+  }
+  .meta,
+  .detail {
+    color: #6b7280;
+    font-size: 0.8125rem;
+    margin-top: 0.25rem;
+    overflow-wrap: anywhere;
+  }
+  .missing {
+    color: #b45309;
+  }
+  .pill {
+    font-size: 0.75rem;
+    font-weight: 600;
+    padding: 0.125rem 0.5rem;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+  .ok {
+    background: #dcfce7;
+    color: #166534;
+  }
+  .warn {
+    background: #fef3c7;
+    color: #92400e;
+  }
+  .off {
+    background: #f3f4f6;
+    color: #4b5563;
+  }
+  .busy {
+    background: #dbeafe;
+    color: #1e40af;
+  }
+  .muted {
+    background: #f9fafb;
+    color: #6b7280;
+  }
+  .hint {
+    font-size: 0.8125rem;
+    margin: 0.5rem 0 0;
+    padding: 0.5rem 0.625rem;
+    border-radius: 0.375rem;
+    background: #eff6ff;
+    color: #1e3a8a;
+  }
+  .hint.warn {
+    background: #fffbeb;
+    color: #92400e;
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-top: 0.75rem;
+  }
+  button {
+    font: inherit;
+    font-size: 0.875rem;
+    padding: 0.375rem 0.75rem;
+    border: 1px solid #d1d5db;
+    border-radius: 0.375rem;
+    background: #fff;
+    color: #1f2937;
+    cursor: pointer;
+  }
+  button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  button.primary {
+    background: #1d4ed8;
+    border-color: #1d4ed8;
+    color: #fff;
+  }
+  button.danger {
+    color: #b91c1c;
+  }
+  button.link {
+    border: none;
+    background: none;
+    padding: 0;
+    color: #1d4ed8;
+    text-decoration: underline;
+  }
+  .notice {
+    font-size: 0.875rem;
+    padding: 0.5rem 0.75rem;
+    border-radius: 0.375rem;
+    background: #f0fdf4;
+    color: #166534;
+    overflow-wrap: anywhere;
+  }
+  .notice.error {
+    background: #fef2f2;
+    color: #991b1b;
+  }
+  .empty {
+    color: #6b7280;
+  }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+</style>

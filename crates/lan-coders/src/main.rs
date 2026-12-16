@@ -1,12 +1,17 @@
+use std::net::SocketAddr;
+use std::path::Path;
 use std::process::ExitCode;
 
 use lan_coders::cli::{self, Command};
+use lan_coders::db::Db;
+use lan_coders::power::WolSender;
+use lan_coders::probe::{self, StatusBoard};
 use lan_coders::web;
 use tokio::net::TcpListener;
 use tracing::Level;
 
 fn main() -> ExitCode {
-    let command = match cli::parse(std::env::args().skip(1)) {
+    let command = match cli::parse(std::env::args().skip(1), |name| std::env::var(name).ok()) {
         Ok(command) => command,
         Err(error) => {
             eprintln!("lan-coders: {error}\n\n{}", cli::USAGE);
@@ -16,13 +21,13 @@ fn main() -> ExitCode {
     match command {
         Command::Help => println!("{}", cli::USAGE),
         Command::Version => println!("lan-coders {}", lan_coders::VERSION),
-        Command::Serve { listen } => {
+        Command::Serve { listen, data_dir } => {
             init_logging();
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()
                 .expect("tokio runtime");
-            if let Err(error) = runtime.block_on(serve(listen)) {
+            if let Err(error) = runtime.block_on(serve(listen, &data_dir)) {
                 tracing::error!(%error, "server stopped");
                 return ExitCode::FAILURE;
             }
@@ -31,7 +36,16 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-async fn serve(listen: std::net::SocketAddr) -> std::io::Result<()> {
+async fn serve(listen: SocketAddr, data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let db = Db::open(data_dir)?;
+    tracing::info!(path = %data_dir.display(), "database open");
+    let state = web::AppState {
+        db: db.clone(),
+        status: StatusBoard::default(),
+        wol: WolSender::Udp,
+    };
+    tokio::spawn(probe::run(db, state.status.clone()));
+
     let assets = web::Assets::embedded();
     let listener = TcpListener::bind(listen).await?;
     tracing::info!(
@@ -40,7 +54,8 @@ async fn serve(listen: std::net::SocketAddr) -> std::io::Result<()> {
         version = lan_coders::VERSION,
         "listening"
     );
-    web::serve(listener, web::router(assets), shutdown_signal()).await?;
+    let router = web::router(assets, state, web::AccessPolicy::loopback());
+    web::serve(listener, router, shutdown_signal()).await?;
     tracing::info!("stopped");
     Ok(())
 }

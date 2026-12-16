@@ -4,6 +4,7 @@ pub mod api;
 #[allow(dead_code)] // its constants are also used by build.rs
 pub mod asset_meta;
 pub mod assets;
+pub mod guard;
 pub mod static_files;
 
 use std::time::Instant;
@@ -15,17 +16,20 @@ use axum::middleware::{self, Next};
 use axum::response::Response;
 use tokio::net::TcpListener;
 
+pub use api::AppState;
 pub use assets::Assets;
+pub use guard::AccessPolicy;
 
-/// The whole application.
-pub fn router(assets: Assets) -> Router {
+/// The whole application. Every request passes the access policy first.
+pub fn router(assets: Assets, state: AppState, policy: AccessPolicy) -> Router {
     Router::new()
-        .nest("/api", api::router())
+        .nest("/api", api::router(state))
         .fallback(
             move |method: Method, uri: Uri, headers: HeaderMap| async move {
                 static_files::serve(&assets, &method, uri.path(), &headers)
             },
         )
+        .layer(middleware::from_fn_with_state(policy, guard::middleware))
         .layer(middleware::from_fn(log_request))
 }
 

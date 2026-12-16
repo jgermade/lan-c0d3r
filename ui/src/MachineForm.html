@@ -1,0 +1,276 @@
+<script :setup="{ api, machine = null }">
+  const { emptyForm, formFromMachine, inputFromForm } = await import("./machines")
+
+  let form = machine ? formFromMachine(machine) : emptyForm()
+  // Field name -> message, from the browser's checks or the server's.
+  let errors = {}
+  let formError = ""
+  let saving = false
+  // Open the advanced section only if it holds something.
+  const advancedOpen = !!(machine && (machine.wol_target || machine.wol_port))
+
+  const set = (name) => (event) => {
+    form[name] = event.target.value
+    if (errors[name]) {
+      const { [name]: _, ...rest } = errors
+      errors = rest
+    }
+  }
+
+  const save = async () => {
+    errors = {}
+    formError = ""
+    const result = inputFromForm(form)
+    if ("error" in result) {
+      errors = { [result.error.field]: result.error.message }
+      return
+    }
+    saving = true
+    try {
+      const saved = machine
+        ? await api.updateMachine(machine.id, result.input)
+        : await api.createMachine(result.input)
+      $emit("saved", saved)
+    } catch (error) {
+      if (error.field && error.field in form) {
+        errors = { [error.field]: error.message }
+      } else {
+        formError = error.message
+      }
+    } finally {
+      saving = false
+    }
+  }
+
+  await $mounted()
+  $self("input")?.focus()
+</script>
+
+<form class="machine-form" novalidate @submit.prevent="save">
+  <h3>{{ machine ? `Edit ${machine.name}` : "Add a machine" }}</h3>
+
+  <div class="grid">
+    <label>
+      <span>Name</span>
+      <input
+        name="name"
+        autocomplete="off"
+        spellcheck="false"
+        placeholder="mac-mini-1"
+        :value="form.name"
+        :class.invalid="errors.name"
+        :aria-invalid="!!errors.name"
+        @input="set('name')"
+      />
+      <small :if="errors.name" class="error">{{ errors.name }}</small>
+      <small :else>Lowercase letters, digits and hyphens.</small>
+    </label>
+
+    <label>
+      <span>Address</span>
+      <input
+        name="host"
+        autocomplete="off"
+        spellcheck="false"
+        placeholder="192.168.1.20"
+        :value="form.host"
+        :class.invalid="errors.host"
+        :aria-invalid="!!errors.host"
+        @input="set('host')"
+      />
+      <small :if="errors.host" class="error">{{ errors.host }}</small>
+      <small :else>An IP address reserved in the router's DHCP.</small>
+    </label>
+
+    <label>
+      <span>SSH user</span>
+      <input
+        name="ssh_user"
+        autocomplete="off"
+        spellcheck="false"
+        placeholder="coder"
+        :value="form.ssh_user"
+        :class.invalid="errors.ssh_user"
+        :aria-invalid="!!errors.ssh_user"
+        @input="set('ssh_user')"
+      />
+      <small :if="errors.ssh_user" class="error">{{ errors.ssh_user }}</small>
+      <small :else>The machine's dedicated, non-admin user.</small>
+    </label>
+
+    <label>
+      <span>SSH port</span>
+      <input
+        name="ssh_port"
+        inputmode="numeric"
+        autocomplete="off"
+        :value="form.ssh_port"
+        :class.invalid="errors.ssh_port"
+        :aria-invalid="!!errors.ssh_port"
+        @input="set('ssh_port')"
+      />
+      <small :if="errors.ssh_port" class="error">{{ errors.ssh_port }}</small>
+    </label>
+
+    <label>
+      <span>Power on with</span>
+      <select name="power_method" :value="form.power_method" @change="set('power_method')">
+        <option value="wol">Wake-on-LAN</option>
+        <option value="none">Nothing (power on by hand)</option>
+      </select>
+      <small :if="errors.power_method" class="error">{{ errors.power_method }}</small>
+    </label>
+
+    <label>
+      <span>MAC address</span>
+      <input
+        name="mac"
+        autocomplete="off"
+        spellcheck="false"
+        placeholder="aa:bb:cc:dd:ee:ff"
+        :value="form.mac"
+        :class.invalid="errors.mac"
+        :aria-invalid="!!errors.mac"
+        @input="set('mac')"
+      />
+      <small :if="errors.mac" class="error">{{ errors.mac }}</small>
+      <small :else>Of its wired network card. Leave it empty to have it suggested once the machine is seen.</small>
+    </label>
+  </div>
+
+  <details :open="advancedOpen">
+    <summary>Wake-on-LAN delivery</summary>
+    <p class="note">
+      By default the magic packet goes to the broadcast address of the machine's subnet and to
+      255.255.255.255, on UDP port 9. Change it only if your network needs it.
+    </p>
+    <div class="grid">
+      <label>
+        <span>Send to</span>
+        <input
+          name="wol_target"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="192.168.1.255"
+          :value="form.wol_target"
+          :class.invalid="errors.wol_target"
+          :aria-invalid="!!errors.wol_target"
+          @input="set('wol_target')"
+        />
+        <small :if="errors.wol_target" class="error">{{ errors.wol_target }}</small>
+      </label>
+      <label>
+        <span>UDP port</span>
+        <input
+          name="wol_port"
+          inputmode="numeric"
+          autocomplete="off"
+          placeholder="9"
+          :value="form.wol_port"
+          :class.invalid="errors.wol_port"
+          :aria-invalid="!!errors.wol_port"
+          @input="set('wol_port')"
+        />
+        <small :if="errors.wol_port" class="error">{{ errors.wol_port }}</small>
+      </label>
+    </div>
+  </details>
+
+  <p :if="formError" class="form-error" role="alert">{{ formError }}</p>
+
+  <div class="buttons">
+    <button type="submit" class="primary" :disabled="saving">
+      {{ saving ? "Saving…" : machine ? "Save changes" : "Add machine" }}
+    </button>
+    <button type="button" :disabled="saving" @click="$emit('cancel')">Cancel</button>
+  </div>
+</form>
+
+<style scoped>
+  .machine-form {
+    border: 1px solid #c7d2fe;
+    background: #f8faff;
+    border-radius: 0.5rem;
+    padding: 1rem;
+    margin-bottom: 1rem;
+  }
+  h3 {
+    font-size: 1rem;
+    margin: 0 0 0.75rem;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+    gap: 0.75rem 1rem;
+  }
+  label {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    font-size: 0.875rem;
+  }
+  label > span {
+    font-weight: 600;
+  }
+  input,
+  select {
+    font: inherit;
+    padding: 0.375rem 0.5rem;
+    border: 1px solid #d1d5db;
+    border-radius: 0.375rem;
+    background: #fff;
+  }
+  input.invalid {
+    border-color: #dc2626;
+  }
+  small {
+    color: #6b7280;
+    font-size: 0.75rem;
+  }
+  small.error {
+    color: #b91c1c;
+  }
+  details {
+    margin-top: 1rem;
+    font-size: 0.875rem;
+  }
+  summary {
+    cursor: pointer;
+    font-weight: 600;
+  }
+  .note {
+    color: #6b7280;
+    font-size: 0.8125rem;
+  }
+  .form-error {
+    color: #991b1b;
+    background: #fef2f2;
+    padding: 0.5rem 0.75rem;
+    border-radius: 0.375rem;
+    font-size: 0.875rem;
+  }
+  .buttons {
+    display: flex;
+    gap: 0.5rem;
+    margin-top: 1rem;
+  }
+  button {
+    font: inherit;
+    font-size: 0.875rem;
+    padding: 0.375rem 0.75rem;
+    border: 1px solid #d1d5db;
+    border-radius: 0.375rem;
+    background: #fff;
+    color: #1f2937;
+    cursor: pointer;
+  }
+  button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  button.primary {
+    background: #1d4ed8;
+    border-color: #1d4ed8;
+    color: #fff;
+  }
+</style>

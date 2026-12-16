@@ -1,4 +1,4 @@
 import App from "./App.html"
-import { fetchHealth } from "./api"
+import { createApi } from "./api"
 
-App.mount("#app", { loadHealth: () => fetchHealth() })
+App.mount("#app", { api: createApi() })

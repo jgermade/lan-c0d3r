@@ -1,6 +1,21 @@
 import { defineConfig } from "vite"
 import { jq79 } from "jq79/vite"
 
+// The lan-coders server `npm run dev` talks to (its default address).
+const SERVER = "http://127.0.0.1:8080"
+
+// The part of Vite's proxy used below. The UI has no Node types, so this
+// file declares what it touches instead.
+interface ProxyRequestEvents {
+  on(
+    event: "proxyReq",
+    listener: (
+      proxyReq: { setHeader(name: string, value: string): void },
+      req: { headers: Record<string, string | string[] | undefined> },
+    ) => void,
+  ): void
+}
+
 // The build is embedded in the lan-coders binary (crates/lan-coders/build.rs).
 // Everything under assets/ must have a content hash in its name: the server
 // serves that directory as immutable.
@@ -13,7 +28,22 @@ export default defineConfig({
     assetsDir: "assets",
   },
   server: {
-    // `npm run dev` talks to a lan-coders server running on its default address.
-    proxy: { "/api": "http://127.0.0.1:8080" },
+    proxy: {
+      "/api": {
+        target: SERVER,
+        changeOrigin: true,
+        // The server refuses state changes from other origins. Requests from
+        // the dev page itself are re-labelled as the server's own; anything
+        // else keeps its Origin and is refused, as it would be in production.
+        configure: (proxy) => {
+          ;(proxy as unknown as ProxyRequestEvents).on("proxyReq", (proxyReq, req) => {
+            const origin = req.headers.origin
+            if (origin && origin === `http://${req.headers.host}`) {
+              proxyReq.setHeader("origin", SERVER)
+            }
+          })
+        },
+      },
+    },
   },
 })

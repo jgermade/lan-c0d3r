@@ -50,8 +50,8 @@ Implemented in this order, behind one runtime abstraction:
 
 ### Dependencies
 
-**No dependency is approved yet.** Everything below is a proposal that needs explicit
-approval before it is added; anything not listed always needs asking.
+The user approved this list on 2026-12-16 (record `2026-12-16.m0-scaffolding`).
+Anything not listed still needs asking.
 
 - Rust runtime: tokio, axum, russh, rusqlite (`bundled`), serde, serde_json, tracing,
   tracing-subscriber, hmac, sha1 and sha2 (TOTP, cookie signing), getrandom, qrcode
@@ -71,11 +71,18 @@ Cargo.toml                  # workspace; release profile tuned for size
 crates/lan-coders/          # library + the `lan-coders` binary
   build.rs                  # embeds ui/dist: ETags and precompressed variants
   src/cli.rs                # command-line arguments
+  src/db.rs                 # SQLite: one file, migrations, blocking-pool calls
+  src/machines.rs           # machine registry: validation and storage
+  src/net.rs                # MAC addresses, routes and neighbors (/proc/net)
+  src/power.rs              # powering on: Wake-on-LAN magic packets
+  src/probe.rs              # reachability: SSH port probe, status board
   src/web/                  # HTTP server: API, embedded UI, caching
+  src/web/guard.rs          # Host and Origin checks on every request
   tests/                    # end-to-end tests over TCP
 ui/                         # Vite + TypeScript + jq79
   src/                      # components (.html) and TypeScript
   public/                   # copied as is (favicon); served with no-cache
+docs/machine-setup.md       # preparing the Macs and N100s (WoL, SSH, users)
 .github/workflows/ci.yml    # every command below, on pull requests and main
 setup.sh                    # one-line installer, POSIX sh (M6)
 ```
@@ -102,9 +109,12 @@ cargo zigbuild --release --target aarch64-unknown-linux-musl
 - Cross-compiling tools, once per machine: `rustup target add
   aarch64-unknown-linux-musl`, `pip install ziglang`, `cargo install cargo-zigbuild
   --locked`.
-- Run it: `cargo run -- serve` (or the built binary), then open
-  `http://127.0.0.1:8080`. `LAN_CODERS_LOG=debug` logs every request. For UI work,
+- Run it: `cargo run -- serve --data-dir .tmp/data` (or the built binary), then open
+  `http://127.0.0.1:8080`. Without `--data-dir` the database goes to
+  `~/.local/share/lan-coders`. `LAN_CODERS_LOG=debug` logs every request. For UI work,
   `npm --prefix ui run dev` proxies `/api` to that server.
+- Requests other than `GET` and `HEAD` need the page's own `Origin`: with curl, add
+  `-H 'Origin: http://127.0.0.1:8080'`.
 
 Never compile on the Raspberry Pi Zero 2 W (512 MB of RAM): cross-compile and copy the
 binary.
