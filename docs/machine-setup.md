@@ -5,7 +5,7 @@ needs a few settings, done once by hand, so that the gateway can wake it and rea
 over SSH. This guide covers the network, the Mac minis (macOS 26) and the Intel N100
 mini PCs (Linux).
 
-Later milestones add to it: SSH keys in M2, container runtimes in M4 and M7.
+Later milestones add to it: tmux in M3, container runtimes in M4 and M7.
 
 ## The network
 
@@ -57,7 +57,11 @@ never shut it down.
    under "Allow access for", choose "Only these users" and add the dedicated user (and
    your own admin user, see FileVault below).
 
-3. **FileVault.** With FileVault on, a Mac that restarts (a power cut, an update) waits
+3. **Sleep from lan-coders.** The Sleep button runs `pmset sleepnow` as the machine's
+   user, over SSH. That a Standard user may do this over SSH is still to be confirmed
+   on a Mac mini; if it may not, the UI shows the error.
+
+4. **FileVault.** With FileVault on, a Mac that restarts (a power cut, an update) waits
    at the unlock screen, and nothing runs until someone unlocks it. macOS 26 can unlock
    it over SSH: connect as a FileVault-enabled user and enter that user's password.
    Keep password authentication on in the SSH server for this. lan-coders never asks
@@ -133,6 +137,26 @@ card powered and the operating system arms it before shutting down.
 4. **Test it.** Shut down with `sudo poweroff`; the network port's lights should stay
    on. Then wake it from lan-coders.
 
+5. **Optional: let lan-coders suspend it.** The Sleep button runs
+   `sudo -n /usr/bin/systemctl suspend` as the machine's user, which works only if
+   sudoers allows exactly that command without a password. lan-coders never changes
+   sudoers itself. As your admin user:
+
+   ```bash
+   sudo visudo -f /etc/sudoers.d/lan-coders
+   ```
+
+   with this one line (`coder` being the machine's user):
+
+   ```text
+   coder ALL=(root) NOPASSWD: /usr/bin/systemctl suspend
+   ```
+
+   Then select "Test and detect again" in lan-coders: the Sleep button turns on. Before
+   relying on it, check that the machine wakes from suspend with a magic packet: some
+   boards only support a light suspend (`cat /sys/power/mem_sleep` shows `[s2idle]`)
+   that the network card does not wake from. Shutting down and waking still works.
+
 ## Adding a machine to lan-coders
 
 Give it a name, its address, the dedicated SSH user and, if SSH listens elsewhere, the
@@ -143,6 +167,60 @@ the magic packet is for.
 By default the magic packet goes to the broadcast address of the machine's subnet and
 to `255.255.255.255`, on UDP port 9. If a machine does not wake, try its subnet's
 broadcast address (such as `192.168.1.255`) under "Wake-on-LAN delivery".
+
+### Setting up SSH access
+
+lan-coders gets into a machine with an SSH key of its own, one per machine, made when
+the machine is added. Its private half never leaves the gateway. Select "Set up SSH" on
+the machine and follow the three steps:
+
+1. **Add lan-coders' key.** Copy the command and run it on the machine, logged in as
+   the machine's user (in Terminal on macOS). It adds one line to
+   `~/.ssh/authorized_keys`, creating the file with private permissions if needed, and
+   does nothing if the line is already there. The line looks like this:
+
+   ```text
+   from="192.168.1.2",restrict,pty ssh-ed25519 AAAA… lan-coders:3f9a1c0b7d2e:1
+   ```
+
+   `from=` makes the key useless from anywhere but the gateway's address, and
+   `restrict,pty` allows commands and a terminal but no forwarding. The comment at the
+   end marks the line as this gateway's, for this machine: lan-coders edits only lines
+   with its own comment or key, never yours.
+
+2. **Check the machine's host key.** Select "Fetch the host key", then run this on the
+   machine:
+
+   ```bash
+   ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+   ```
+
+   If the `SHA256:…` it prints is the one lan-coders shows, pin it. From then on
+   lan-coders refuses any other host key from that address. The machine needs an
+   ed25519 host key; macOS and current Linux distributions make one when SSH is turned
+   on.
+
+3. **Test the connection.** lan-coders logs in and runs a read-only script that reports
+   the operating system, the architecture, and where tmux, Colima, Docker, Claude Code,
+   the Antigravity CLI and Homebrew are. A non-interactive SSH session does not read
+   `~/.zprofile`, so Homebrew's tools are not on its `PATH`: the script looks in
+   `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin`, and in the `PATH` the
+   user's login shell sets up. Run it again after installing something.
+
+Later:
+
+- **Replace the key** makes a new key, adds its line using the current key, checks that
+  the new key works, and only then removes the old line. Only the new line is left.
+- **Reset the key** is for a key that no longer works, such as after the gateway's
+  address changed (the old line's `from=` no longer matches). It makes a new key whose
+  line you add by hand, as in step 1; once it works, lan-coders removes the stale line.
+- **A changed host key** blocks the machine: lan-coders shows the new fingerprint and
+  connects to nothing until you check it on the machine and pin it again. Expect it
+  after reinstalling the machine; otherwise, find out why first.
+- **Deleting a machine** also removes lan-coders' line from it, when the machine is
+  reachable. If it is not, the UI asks before deleting it anyway; the line then stays on
+  the machine until you remove it (it ends in `lan-coders:…:<machine id>`). Without the
+  gateway's key, the line is useless.
 
 ### What the status check does
 

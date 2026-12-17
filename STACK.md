@@ -70,19 +70,25 @@ Anything not listed still needs asking.
 Cargo.toml                  # workspace; release profile tuned for size
 crates/lan-coders/          # library + the `lan-coders` binary
   build.rs                  # embeds ui/dist: ETags and precompressed variants
+  src/access.rs             # SSH access: enrollment, pinning, detection, rotation, sleep
   src/cli.rs                # command-line arguments
   src/db.rs                 # SQLite: one file, migrations, blocking-pool calls
+  src/detect.rs             # capability detection: a fixed read-only script, its parser
+  src/keys.rs               # key pairs per machine, authorized_keys lines, host keys
   src/machines.rs           # machine registry: validation and storage
-  src/net.rs                # MAC addresses, routes and neighbors (/proc/net)
+  src/net.rs                # MAC addresses, routes, neighbors, name resolution
   src/power.rs              # powering on: Wake-on-LAN magic packets
   src/probe.rs              # reachability: SSH port probe, status board
+  src/remote.rs             # remote commands: quoting, fixed scripts (invariant 11)
+  src/ssh.rs                # SSH client: host key pinning, commands, scripts
   src/web/                  # HTTP server: API, embedded UI, caching
   src/web/guard.rs          # Host and Origin checks on every request
   tests/                    # end-to-end tests over TCP
+  tests/common/sshd.rs      # a test SSH server: real authorized_keys and sh
 ui/                         # Vite + TypeScript + jq79
   src/                      # components (.html) and TypeScript
   public/                   # copied as is (favicon); served with no-cache
-docs/machine-setup.md       # preparing the Macs and N100s (WoL, SSH, users)
+docs/machine-setup.md       # preparing the Macs and N100s (WoL, SSH set-up, users)
 .github/workflows/ci.yml    # every command below, on pull requests and main
 setup.sh                    # one-line installer, POSIX sh (M6)
 ```

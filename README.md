@@ -7,8 +7,10 @@ A single Rust binary on a Raspberry Pi Zero 2 W serves a web UI to register mach
 Antigravity CLI sessions in tmux, isolated in containers, from the LAN or from anywhere
 through a sish-compatible tunnel such as [intergate](https://github.com/jgermade/intergate).
 
-**Status:** early development: milestone M1 (machine registry, Wake-on-LAN, status
-checks). To prepare the machines, see [`docs/machine-setup.md`](docs/machine-setup.md).
+**Status:** early development: milestone M2 (SSH access with a key per machine and
+pinned host keys, capability detection, sleep), on top of M1 (machine registry,
+Wake-on-LAN, status checks). To prepare the machines, see
+[`docs/machine-setup.md`](docs/machine-setup.md).
 
 - [`STACK.md`](STACK.md): stack, commands, boundaries and security invariants.
 - [`ROADMAP/`](ROADMAP/): the plan; the latest dated directory is the current one.
