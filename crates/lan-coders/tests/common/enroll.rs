@@ -9,11 +9,15 @@ use super::sshd::{TestSshd, USER};
 use lan_coders::keys;
 
 pub async fn machine_for(app: &TestApp, sshd: &TestSshd) -> i64 {
+    machine_named(app, sshd, "box").await
+}
+
+pub async fn machine_named(app: &TestApp, sshd: &TestSshd, name: &str) -> i64 {
     let (status, created) = app
         .json(
             Method::POST,
             "/api/machines",
-            Some(json!({ "name": "box", "host": "127.0.0.1", "ssh_port": sshd.port, "ssh_user": USER })),
+            Some(json!({ "name": name, "host": "127.0.0.1", "ssh_port": sshd.port, "ssh_user": USER })),
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
@@ -70,7 +74,11 @@ pub async fn pin(app: &TestApp, id: i64, sshd: &TestSshd) {
 }
 
 pub async fn ready_machine(app: &TestApp, sshd: &TestSshd) -> i64 {
-    let id = machine_for(app, sshd).await;
+    ready_named(app, sshd, "box").await
+}
+
+pub async fn ready_named(app: &TestApp, sshd: &TestSshd, name: &str) -> i64 {
+    let id = machine_named(app, sshd, name).await;
     pin(app, id, sshd).await;
     install(sshd, &enrollment(app, id).await);
     let (status, detected) = post(app, id, "ssh/detect", None).await;

@@ -72,7 +72,17 @@ pub async fn start() -> TestApp {
 /// `start`, with a tunnel that makes its HTTPS requests with `https`
 /// (`gate::FakeGate::https`) instead of trusting the system's roots.
 pub async fn start_with(https: Option<Https>) -> TestApp {
-    let mut app = start_unenrolled_with(https).await;
+    sign_in(start_unenrolled_with(https).await).await
+}
+
+/// `start`, with the database in `data_dir`, where the binary can open it
+/// too (tests/cli.rs).
+pub async fn start_in(data_dir: &std::path::Path) -> TestApp {
+    sign_in(serve(Db::open(data_dir).unwrap(), None).await).await
+}
+
+/// Sets TOTP up, as the setup page would, and signs the client in.
+async fn sign_in(mut app: TestApp) -> TestApp {
     let auth = &app.auth;
     let token = auth.new_setup_token().await.unwrap();
     let session = auth.claim_setup(&token).await.unwrap();
@@ -103,10 +113,13 @@ pub async fn start_unenrolled() -> TestApp {
 }
 
 pub async fn start_unenrolled_with(https: Option<Https>) -> TestApp {
+    serve(Db::open_in_memory().unwrap(), https).await
+}
+
+async fn serve(db: Db, https: Option<Https>) -> TestApp {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (wol, sent) = WolSender::recording();
-    let db = Db::open_in_memory().unwrap();
     let auth = Auth::new(db.clone(), Clock::default(), "test-gw");
     let mut state = AppState::new(db.clone(), StatusBoard::default(), wol, auth.clone());
     if let Some(https) = https {

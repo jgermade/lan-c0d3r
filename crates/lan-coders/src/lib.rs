@@ -14,6 +14,7 @@ pub mod net;
 pub mod power;
 pub mod probe;
 pub mod remote;
+pub mod service;
 pub mod ssh;
 pub mod tls;
 pub mod tmux;

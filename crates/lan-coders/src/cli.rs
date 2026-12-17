@@ -1,7 +1,7 @@
 //! Command-line arguments.
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::net::is_dns_name;
 
@@ -11,6 +11,7 @@ pub const USAGE: &str = "\
 Usage: lan-coders [serve] [--listen ADDRESS] [--name NAME]... [--data-dir DIR]
        lan-coders setup-url [--listen ADDRESS] [--name NAME]... [--data-dir DIR]
        lan-coders totp reset [--yes] [--data-dir DIR]
+       lan-coders remove-machines [--yes] [--data-dir DIR]
        lan-coders --version | --help
 
 Commands:
@@ -19,6 +20,10 @@ Commands:
                        earlier one
   totp reset           Remove the authenticator secret and every signed-in
                        device, then print a new setup link
+  remove-machines      Before uninstalling: remove lan-coders' line from
+                       each machine's authorized_keys, over SSH, and then the
+                       machine. One it cannot reach stays, to try again.
+                       Stop the service first.
 
 Options:
   --listen ADDRESS     Where the LAN listener (HTTPS) listens
@@ -27,10 +32,13 @@ Options:
   --name NAME          A name the gateway answers to on the LAN besides its
                        hostname and <hostname>.local; repeat for more
   --data-dir DIR       Where the database and the certificate live
-                       [default: $LAN_CODERS_DATA_DIR, else
+                       [default: $LAN_CODERS_DATA_DIR, else the service's
+                       /var/lib/lan-coders if it exists, else
                        $XDG_DATA_HOME/lan-coders, else
-                       ~/.local/share/lan-coders]
-  --yes                totp reset: do not ask first
+                       ~/.local/share/lan-coders]. One that belongs to
+                       another user is refused: run lan-coders as that
+                       user (sudo -u lan-coders lan-coders ...).
+  --yes                totp reset, remove-machines: do not ask first
   -V, --version        Print the version
   -h, --help           Print this help
 
@@ -51,15 +59,19 @@ pub enum Command {
     Serve { lan: LanOptions, data_dir: PathBuf },
     SetupUrl { lan: LanOptions, data_dir: PathBuf },
     TotpReset { yes: bool, data_dir: PathBuf },
+    RemoveMachines { yes: bool, data_dir: PathBuf },
     Version,
     Help,
 }
 
 /// Parses the arguments that follow the program name. `env` reads
-/// environment variables (`std::env::var` outside tests).
+/// environment variables (`std::env::var` outside tests). `system_data_dir`
+/// is the service's data directory (`service::SYSTEM_DATA_DIR`) when it
+/// exists.
 pub fn parse(
     args: impl IntoIterator<Item = String>,
     env: impl Fn(&str) -> Option<String>,
+    system_data_dir: Option<&Path>,
 ) -> Result<Command, String> {
     let mut args = args.into_iter().peekable();
     #[derive(PartialEq)]
@@ -67,6 +79,7 @@ pub fn parse(
         Serve,
         SetupUrl,
         TotpReset,
+        RemoveMachines,
     }
     let which = match args.peek().map(String::as_str) {
         Some("serve") => {
@@ -83,6 +96,10 @@ pub fn parse(
                 Some("reset") => Which::TotpReset,
                 _ => return Err("totp needs a command: reset".into()),
             }
+        }
+        Some("remove-machines") => {
+            args.next();
+            Which::RemoveMachines
         }
         _ => Which::Serve,
     };
@@ -101,25 +118,27 @@ pub fn parse(
                 .filter(|value| !value.is_empty())
                 .ok_or(format!("{name} needs {what}"))
         };
-        let lan_option = which != Which::TotpReset;
+        let lan_option = matches!(which, Which::Serve | Which::SetupUrl);
+        let asks = matches!(which, Which::TotpReset | Which::RemoveMachines);
         match name {
             "-V" | "--version" if inline.is_none() => return Ok(Command::Version),
             "-h" | "--help" if inline.is_none() => return Ok(Command::Help),
             "--listen" if lan_option => lan.listen = Some(parse_listen(&value("an address")?)?),
             "--name" if lan_option => lan.names.push(parse_name(&value("a host name")?)?),
             "--data-dir" => data_dir = Some(PathBuf::from(value("a directory")?)),
-            "--yes" if which == Which::TotpReset && inline.is_none() => yes = true,
+            "--yes" if asks && inline.is_none() => yes = true,
             _ => return Err(format!("unexpected argument: {arg}")),
         }
     }
     let data_dir = match data_dir {
         Some(data_dir) => data_dir,
-        None => default_data_dir(&env)?,
+        None => default_data_dir(&env, system_data_dir)?,
     };
     Ok(match which {
         Which::Serve => Command::Serve { lan, data_dir },
         Which::SetupUrl => Command::SetupUrl { lan, data_dir },
         Which::TotpReset => Command::TotpReset { yes, data_dir },
+        Which::RemoveMachines => Command::RemoveMachines { yes, data_dir },
     })
 }
 
@@ -128,10 +147,15 @@ pub fn default_listen() -> SocketAddr {
     DEFAULT_LISTEN.parse().expect("a valid default")
 }
 
-/// `$LAN_CODERS_DATA_DIR`, else `$XDG_DATA_HOME/lan-coders`, else
-/// `$HOME/.local/share/lan-coders`. Relative values are ignored, as the XDG
-/// specification asks.
-fn default_data_dir(env: &impl Fn(&str) -> Option<String>) -> Result<PathBuf, String> {
+/// `$LAN_CODERS_DATA_DIR`, else the service's directory if it exists, else
+/// `$XDG_DATA_HOME/lan-coders`, else `$HOME/.local/share/lan-coders`.
+/// Relative values are ignored, as the XDG specification asks. With the
+/// service installed, a command typed on the gateway then works on the
+/// service's data rather than on an empty database of its own.
+fn default_data_dir(
+    env: &impl Fn(&str) -> Option<String>,
+    system_data_dir: Option<&Path>,
+) -> Result<PathBuf, String> {
     let absolute = |name: &str| {
         env(name)
             .map(PathBuf::from)
@@ -139,6 +163,9 @@ fn default_data_dir(env: &impl Fn(&str) -> Option<String>) -> Result<PathBuf, St
     };
     if let Some(dir) = absolute("LAN_CODERS_DATA_DIR") {
         return Ok(dir);
+    }
+    if let Some(dir) = system_data_dir {
+        return Ok(dir.to_path_buf());
     }
     if let Some(dir) = absolute("XDG_DATA_HOME") {
         return Ok(dir.join("lan-coders"));
@@ -176,7 +203,7 @@ mod tests {
     }
 
     fn parse_args(args: &[&str]) -> Result<Command, String> {
-        parse(args.iter().map(|arg| arg.to_string()), env)
+        parse(args.iter().map(|arg| arg.to_string()), env, None)
     }
 
     const DATA_DIR: &str = "/home/coder/.local/share/lan-coders";
@@ -255,9 +282,29 @@ mod tests {
             &["setup-url", "--yes"],
             &["--yes"],
             &["totp", "reset", "--yes=1"],
+            &["remove-machines", "--name", "x"],
+            &["remove-machines", "--yes=1"],
         ] {
             assert!(parse_args(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn remove_machines() {
+        assert_eq!(
+            parse_args(&["remove-machines"]),
+            Ok(Command::RemoveMachines {
+                yes: false,
+                data_dir: DATA_DIR.into(),
+            })
+        );
+        assert_eq!(
+            parse_args(&["remove-machines", "--data-dir=/srv", "--yes"]),
+            Ok(Command::RemoveMachines {
+                yes: true,
+                data_dir: "/srv".into(),
+            })
+        );
     }
 
     #[test]
@@ -298,7 +345,7 @@ mod tests {
                 .collect();
             let env =
                 move |name: &str| vars.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
-            match parse(args.iter().map(|arg| arg.to_string()), env) {
+            match parse(args.iter().map(|arg| arg.to_string()), env, None) {
                 Ok(Command::Serve { data_dir, .. }) => Ok(data_dir),
                 Ok(other) => panic!("{other:?}"),
                 Err(error) => Err(error),
@@ -332,6 +379,37 @@ mod tests {
             "relative XDG_DATA_HOME is ignored"
         );
         assert!(data_dir(&[], &[]).unwrap_err().contains("--data-dir"));
+
+        // With the service installed, its directory comes before the user's.
+        let installed = |args: &[&str], vars: &[(&str, &str)]| {
+            let vars: Vec<(String, String)> = vars
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            let env =
+                move |name: &str| vars.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
+            let system = Path::new("/var/lib/lan-coders");
+            match parse(args.iter().map(|arg| arg.to_string()), env, Some(system)) {
+                Ok(Command::SetupUrl { data_dir, .. }) => data_dir,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(
+            installed(&["setup-url"], &[("HOME", "/h"), ("XDG_DATA_HOME", "/xdg")]),
+            PathBuf::from("/var/lib/lan-coders")
+        );
+        assert_eq!(
+            installed(&["setup-url"], &[]),
+            PathBuf::from("/var/lib/lan-coders")
+        );
+        assert_eq!(
+            installed(&["setup-url"], &[("LAN_CODERS_DATA_DIR", "/srv/lc")]),
+            PathBuf::from("/srv/lc")
+        );
+        assert_eq!(
+            installed(&["setup-url", "--data-dir", "/tmp/x"], &[]),
+            PathBuf::from("/tmp/x")
+        );
         assert!(
             data_dir(&["--data-dir"], &home)
                 .unwrap_err()

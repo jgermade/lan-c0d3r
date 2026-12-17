@@ -2,26 +2,44 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
+use lan_coders::access::{Access, SshState};
 use lan_coders::auth::{Auth, Clock};
 use lan_coders::cli::{self, Command, LanOptions};
 use lan_coders::db::{self, Db};
 use lan_coders::lan::Lan;
 use lan_coders::power::WolSender;
 use lan_coders::probe::{self, StatusBoard};
-use lan_coders::{net, tls, web};
+use lan_coders::service::{self, SYSTEM_DATA_DIR};
+use lan_coders::{keys, net, tls, web};
 use tokio::net::TcpListener;
 use tracing::Level;
 
 type Error = Box<dyn std::error::Error>;
 
 fn main() -> ExitCode {
-    let command = match cli::parse(std::env::args().skip(1), |name| std::env::var(name).ok()) {
+    let system_data_dir = Path::new(SYSTEM_DATA_DIR);
+    let command = match cli::parse(
+        std::env::args().skip(1),
+        |name| std::env::var(name).ok(),
+        system_data_dir.is_dir().then_some(system_data_dir),
+    ) {
         Ok(command) => command,
         Err(error) => {
             eprintln!("lan-coders: {error}\n\n{}", cli::USAGE);
             return ExitCode::from(2);
         }
     };
+    if let Command::Serve { data_dir, .. }
+    | Command::SetupUrl { data_dir, .. }
+    | Command::TotpReset { data_dir, .. }
+    | Command::RemoveMachines { data_dir, .. } = &command
+    {
+        let typed = service::command_line(std::env::args().skip(1));
+        if let Err(error) = service::check_owner(data_dir, &typed) {
+            eprintln!("lan-coders: {error}");
+            return ExitCode::FAILURE;
+        }
+    }
     let runtime = || {
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -46,6 +64,12 @@ fn main() -> ExitCode {
         }
         Command::TotpReset { yes, data_dir } => {
             if let Err(error) = runtime().block_on(totp_reset(yes, &data_dir)) {
+                eprintln!("lan-coders: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+        Command::RemoveMachines { yes, data_dir } => {
+            if let Err(error) = runtime().block_on(remove_machines(yes, &data_dir)) {
                 eprintln!("lan-coders: {error}");
                 return ExitCode::FAILURE;
             }
@@ -97,6 +121,8 @@ async fn serve(options: LanOptions, data_dir: &Path) -> Result<(), Error> {
         "listening (HTTPS)"
     );
     let router = web::router(assets, state, web::AccessPolicy::lan(&lan.names()));
+    // Listening, with the names stored for setup-url.
+    service::notify_ready();
     web::serve(listener, router, shutdown_signal()).await?;
     tracing::info!("stopped");
     Ok(())
@@ -170,7 +196,83 @@ async fn totp_reset(yes: bool, data_dir: &Path) -> Result<(), Error> {
     print_setup(&db, &auth, &lan, data_dir).await
 }
 
+/// Asks before a command that cannot be undone: true when the answer is yes.
+fn confirm(question: &str) -> Result<bool, Error> {
+    print!("{question}\nType yes to go on: ");
+    std::io::stdout().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().lock().read_line(&mut answer)?;
+    Ok(answer.trim() == "yes")
+}
+
+/// For `setup.sh uninstall --purge`: each machine's line out of its
+/// `authorized_keys`, then the machine. One it cannot reach stays, so it can
+/// be tried again once awake; the command then fails, naming it.
+async fn remove_machines(yes: bool, data_dir: &Path) -> Result<(), Error> {
+    let db = Db::open(data_dir)?;
+    let machines = db
+        .list_machines()
+        .await
+        .map_err(|error| error.to_string())?;
+    if machines.is_empty() {
+        println!("No machines to remove.");
+    } else if !yes
+        && !confirm(&format!(
+            "This removes lan-coders' line from the authorized_keys of {} machine(s), over \
+             SSH, and then the machines from lan-coders.",
+            machines.len()
+        ))?
+    {
+        return Err("nothing changed".into());
+    }
+    let gateway_id = db.gateway_id().await?;
+    let access = Access::new(db.clone());
+    let mut stayed = Vec::new();
+    for machine in &machines {
+        let name = &machine.name;
+        let mark = keys::line_comment(&gateway_id, machine.id);
+        // Without a pinned host key lan-coders never logged in there, and
+        // cannot now.
+        let pinned = access.summary(machine.id).await?.state != SshState::NeedsHostKey;
+        match access.delete(machine, pinned).await {
+            Ok(_) if pinned => println!("{name}: its line is removed, and the machine."),
+            Ok(_) => println!(
+                "{name}: removed. Its SSH set-up was not finished, so lan-coders never logged \
+                 in there: if its line was added, remove it by hand (the line that ends in \
+                 {mark})."
+            ),
+            Err(error) => {
+                println!("{name}: not reached ({error}). It stays.");
+                stayed.push(format!("{name} ({mark})"));
+            }
+        }
+    }
+    if let Some(settings) = db.tunnel_settings().await? {
+        let place = settings
+            .dashboard
+            .clone()
+            .unwrap_or_else(|| settings.server());
+        println!(
+            "The tunnel's key is still on the tunnel server: remove it from the subdomain {} \
+             there ({place}).",
+            settings.subdomain
+        );
+    }
+    if !stayed.is_empty() {
+        return Err(format!(
+            "{} machine(s) could not be reached and stay: {}. Run this again once they are \
+             awake, or remove their lines by hand.",
+            stayed.len(),
+            stayed.join(", ")
+        )
+        .into());
+    }
+    Ok(())
+}
+
 fn init_logging() {
+    use std::io::IsTerminal;
+
     let level = match std::env::var("LAN_CODERS_LOG").as_deref() {
         Ok("error") => Level::ERROR,
         Ok("warn") => Level::WARN,
@@ -178,7 +280,18 @@ fn init_logging() {
         Ok("trace") => Level::TRACE,
         _ => Level::INFO,
     };
-    tracing_subscriber::fmt().with_max_level(level).init();
+    // Colours only on a terminal: not in the journal, nor in a file.
+    let colours = std::io::stdout().is_terminal()
+        && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
+    let logger = tracing_subscriber::fmt()
+        .with_max_level(level)
+        .with_ansi(colours);
+    // The journal stamps each line itself.
+    if std::env::var_os("JOURNAL_STREAM").is_some() {
+        logger.without_time().init();
+    } else {
+        logger.init();
+    }
 }
 
 /// Ctrl-C, or SIGTERM (what systemd sends to stop the service).

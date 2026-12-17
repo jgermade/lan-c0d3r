@@ -1,4 +1,6 @@
-//! The binary itself: `setup-url`, `totp reset` and `serve` over HTTPS.
+//! The binary itself: `setup-url`, `totp reset`, `serve` over HTTPS (and as
+//! systemd starts it), `remove-machines`, and data directories of other
+//! users.
 
 mod common;
 
@@ -189,6 +191,7 @@ async fn serve_answers_over_https_and_never_logs_the_link() {
         "",
     ));
     let token = tokens(&printed).pop().unwrap();
+    let notify = NotifySocket::new(&dir);
 
     let server = Server(Some(
         Command::new(BIN)
@@ -202,19 +205,28 @@ async fn serve_answers_over_https_and_never_logs_the_link() {
             ])
             .arg(dir.path())
             .env("LAN_CODERS_LOG", "debug")
+            // As systemd starts it (Type=notify), with its output in the journal.
+            .env("NOTIFY_SOCKET", notify.path())
+            .env("JOURNAL_STREAM", "8:4242")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap(),
     ));
-    let started = Instant::now();
-    let stream = loop {
-        match TcpStream::connect(("127.0.0.1", port)).await {
-            Ok(stream) => break stream,
-            Err(_) if started.elapsed() < Duration::from_secs(20) => {
-                tokio::time::sleep(Duration::from_millis(50)).await
+    let stream = if cfg!(target_os = "linux") {
+        assert_eq!(notify.wait(), "READY=1");
+        // Ready means listening.
+        TcpStream::connect(("127.0.0.1", port)).await.unwrap()
+    } else {
+        let started = Instant::now();
+        loop {
+            match TcpStream::connect(("127.0.0.1", port)).await {
+                Ok(stream) => break stream,
+                Err(_) if started.elapsed() < Duration::from_secs(20) => {
+                    tokio::time::sleep(Duration::from_millis(50)).await
+                }
+                Err(error) => panic!("serve never listened: {error}"),
             }
-            Err(error) => panic!("serve never listened: {error}"),
         }
     };
 
@@ -256,6 +268,12 @@ async fn serve_answers_over_https_and_never_logs_the_link() {
     let output = server.stop();
     let log = text(&output);
     assert!(log.contains("listening (HTTPS)"), "{log}");
+    // Not a terminal: no colours. The journal stamps lines itself.
+    assert!(!log.contains('\x1b'), "colours in the log: {log}");
+    assert!(
+        !log.lines().any(|line| line.starts_with("20")),
+        "timestamps in the journal: {log}"
+    );
     assert!(log.contains("setup link used"), "{log}");
     assert!(!log.contains(&token), "the token reached the log: {log}");
     let session = response
@@ -264,4 +282,164 @@ async fn serve_answers_over_https_and_never_logs_the_link() {
         .and_then(|rest| rest.split(';').next())
         .unwrap();
     assert!(!log.contains(session), "the setup cookie reached the log");
+}
+
+/// systemd's notification socket, as `Type=notify` gives a service.
+struct NotifySocket {
+    path: PathBuf,
+    #[cfg(unix)]
+    socket: std::os::unix::net::UnixDatagram,
+}
+
+impl NotifySocket {
+    fn new(dir: &DataDir) -> Self {
+        let path = dir.path().join("notify.sock");
+        let _ = std::fs::remove_file(&path);
+        #[cfg(unix)]
+        let socket = std::os::unix::net::UnixDatagram::bind(&path).unwrap();
+        #[cfg(unix)]
+        socket
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        NotifySocket {
+            path,
+            #[cfg(unix)]
+            socket,
+        }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The next message, or a panic after 20 s.
+    #[cfg(unix)]
+    fn wait(&self) -> String {
+        let mut buffer = [0; 256];
+        let read = self
+            .socket
+            .recv(&mut buffer)
+            .expect("serve never told systemd it was ready");
+        String::from_utf8_lossy(&buffer[..read]).into_owned()
+    }
+
+    #[cfg(not(unix))]
+    fn wait(&self) -> String {
+        unreachable!("systemd runs on Linux")
+    }
+}
+
+/// Run as root, a command would leave files the service's user cannot
+/// read; so a data directory that belongs to another user is refused
+/// before anything is written there, by every command, with the command to
+/// run instead.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_data_directory_of_another_user_is_refused() {
+    use std::os::unix::fs::MetadataExt;
+
+    let root = std::fs::metadata("/proc/self").unwrap().uid() == 0;
+    let owned = DataDir::new("owner");
+    // As root, a directory of nobody's; as anyone else, one of root's.
+    let dir = if root {
+        std::fs::create_dir_all(owned.path()).unwrap();
+        std::os::unix::fs::chown(owned.path(), Some(65534), Some(65534)).unwrap();
+        owned.path().to_path_buf()
+    } else {
+        PathBuf::from("/")
+    };
+    for args in [
+        &["setup-url"][..],
+        &["totp", "reset", "--yes"],
+        &["remove-machines", "--yes"],
+        &["serve", "--listen", "127.0.0.1:1"],
+    ] {
+        let output = Command::new(BIN)
+            .args(args)
+            .arg("--data-dir")
+            .arg(&dir)
+            .output()
+            .unwrap();
+        let printed = text(&output);
+        assert!(!output.status.success(), "{args:?}: {printed}");
+        assert!(printed.contains("belongs to the user"), "{printed}");
+        let again = format!("lan-coders {} --data-dir {}", args.join(" "), dir.display());
+        assert!(
+            printed.contains("sudo -u ") && printed.trim_end().ends_with(&again),
+            "{printed}"
+        );
+    }
+    if root {
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+        assert!(left.is_empty(), "files were made: {left:?}");
+    }
+}
+
+/// `setup.sh uninstall --purge`: each machine's line goes, then the machine;
+/// one that cannot be reached stays, and the command fails naming it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remove_machines_takes_lines_out_and_keeps_what_it_cannot_reach() {
+    use common::enroll::{machine_named, ready_named};
+    use common::sshd::TestSshd;
+    use reqwest::{Method, StatusCode};
+
+    let dir = DataDir::new("remove");
+    let app = common::start_in(dir.path()).await;
+    let up = TestSshd::start("remove-up").await;
+    let down = TestSshd::start("remove-down").await;
+    let reached = ready_named(&app, &up, "reached").await;
+    let asleep = ready_named(&app, &down, "asleep").await;
+    // Added, but its SSH set-up never finished: lan-coders cannot log in.
+    let unfinished = machine_named(&app, &up, "unfinished").await;
+    up.authorize(
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOwnUsersOwnKeyStaysPutxxxxxxxxxxxxxxxxxxxx me@laptop",
+    );
+    drop(down);
+    let exists = |id: i64| {
+        let app = &app;
+        async move {
+            let (status, _) = app
+                .json(Method::GET, &format!("/api/machines/{id}"), None)
+                .await;
+            status == StatusCode::OK
+        }
+    };
+
+    let declined = run(&dir, &["remove-machines"], "no\n");
+    assert!(!declined.status.success());
+    assert!(
+        text(&declined).contains("3 machine(s)"),
+        "{}",
+        text(&declined)
+    );
+    assert!(exists(reached).await && exists(asleep).await && exists(unfinished).await);
+    assert_eq!(up.authorized_keys().lines().count(), 2);
+
+    let output = run(&dir, &["remove-machines", "--yes"], "");
+    let printed = text(&output);
+    assert!(!output.status.success(), "{printed}");
+    assert!(
+        printed.contains("reached: its line is removed, and the machine."),
+        "{printed}"
+    );
+    assert!(printed.contains("unfinished: removed."), "{printed}");
+    assert!(printed.contains("asleep: not reached"), "{printed}");
+    assert!(
+        printed.contains("1 machine(s) could not be reached and stay: asleep (lan-coders:"),
+        "{printed}"
+    );
+    let left: Vec<String> = up.authorized_keys().lines().map(str::to_string).collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(left[0].ends_with("me@laptop"));
+    assert!(!exists(reached).await);
+    assert!(!exists(unfinished).await);
+    assert!(exists(asleep).await, "the one not reached stays");
+
+    // Nothing left that it can reach: deleting the last one by hand, a run
+    // after it has nothing to do.
+    app.json(Method::DELETE, &format!("/api/machines/{asleep}"), None)
+        .await;
+    let output = run(&dir, &["remove-machines"], "");
+    assert!(output.status.success(), "{}", text(&output));
+    assert!(text(&output).contains("No machines to remove."));
 }
