@@ -1,5 +1,5 @@
 // The page's address, in the hash: the machines page (optionally with one
-// machine's sessions open), or a full-page terminal.
+// machine's sessions open), or a terminal's tab.
 
 import { SESSION_NAME } from "./api"
 

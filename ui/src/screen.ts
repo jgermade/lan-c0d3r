@@ -32,7 +32,11 @@ export async function openScreen(
   const fit = new FitAddon()
   term.loadAddon(fit)
   term.open(host)
-  fit.fit()
+  // A hidden terminal (its tab is not in front) has no size to fit to.
+  const fitShown = () => {
+    if (host.clientWidth > 0 && host.clientHeight > 0) fit.fit()
+  }
+  fitShown()
 
   const connection = new TerminalConnection({
     url,
@@ -46,11 +50,12 @@ export async function openScreen(
   term.onBinary((data) => connection.send(binaryStringBytes(data)))
   term.onResize(({ cols, rows }) => connection.resize(cols, rows))
 
-  // Fits the terminal to its box when the box changes, once it settles.
+  // Fits the terminal to its box when the box changes, once it settles; and
+  // when its tab comes back to the front.
   let settle: ReturnType<typeof setTimeout> | undefined
   const observer = new ResizeObserver(() => {
     clearTimeout(settle)
-    settle = setTimeout(() => fit.fit(), 80)
+    settle = setTimeout(fitShown, 80)
   })
   observer.observe(host)
 

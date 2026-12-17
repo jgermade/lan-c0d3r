@@ -1,6 +1,7 @@
-<script :setup="{ machine, session }">
+<script :setup="{ machine, session, active = true }">
   // A terminal attached to tmux session `session` on machine `machine` (its
-  // id).
+  // id). `active`: its tab is in front. It emits `state` (a TerminalState)
+  // whenever the connection changes.
   const { stateText } = await import("./terminal")
   const { attachUrl } = await import("./api")
   const { openScreen } = await import("./screen")
@@ -23,6 +24,7 @@
   const url = (cols, rows) => attachUrl(window.location, machine, session, cols, rows)
   openScreen($self(".screen"), url, (next) => {
     state = next
+    $emit("state", next)
   })
     .then((opened) => {
       // Kept out of the reactive state: it is not data to watch.
@@ -33,6 +35,9 @@
     .catch((error) => {
       loadError = `Could not load the terminal: ${error.message}`
     })
+
+  // Back in front: the keyboard goes to this terminal (once it is on screen).
+  $: if (active && ready) requestAnimationFrame(() => screen?.focus())
 </script>
 
 <div class="terminal">
@@ -67,7 +72,9 @@
     display: flex;
     align-items: center;
     gap: 0.75rem;
+    width: max-content;
     max-width: calc(100% - 2rem);
+    box-sizing: border-box;
     padding: 0.375rem 0.75rem;
     border-radius: 0.375rem;
     background: #1f2937;

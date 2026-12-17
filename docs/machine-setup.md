@@ -235,13 +235,19 @@ Later:
 
 With SSH set up and tmux found, select "Sessions" on the machine. Each session is a
 tmux session of the machine's user, running that user's login shell. "Start and open"
-starts one and opens it in a full-page terminal in the browser; "Open" attaches to one
-that is already there. Session names are letters, digits, `_` and `-`, starting with a
+starts one and opens it in a terminal tab in the browser; "Open" attaches to one that
+is already there. Session names are letters, digits, `_` and `-`, starting with a
 letter or digit.
 
-- A session goes on when you close the terminal, the browser, or lose the connection:
-  open it again and it is as you left it. If the connection drops, the terminal
-  reconnects by itself.
+- Each open terminal is a tab in the bar at the top, next to "Machines". A terminal
+  stays attached while another tab is in front; closing its tab (×) detaches it. The
+  dot on a tab is green when attached, amber while connecting, grey when not attached,
+  and red when the session ended or the terminal failed. The tabs come back when you
+  reload the page (they are kept per browser tab); a tab that is not in front attaches
+  when you first bring it forward.
+- A session goes on when you close its tab, the browser, or lose the connection: open
+  it again and it is as you left it. If the connection drops, the terminal reconnects
+  by itself.
 - Several browsers can be attached to one session at once; they see and type into the
   same screen. The window takes the size of the one that typed last.
 - In the terminal, **Ctrl-b d** detaches (tmux's own key); "Kill" in the sessions list
