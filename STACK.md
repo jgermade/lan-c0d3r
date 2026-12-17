@@ -71,6 +71,8 @@ not listed still needs asking.
 
 ```
 Cargo.toml                  # workspace; release profile tuned for size
+Makefile                    # install, test, up, build, tools, dist (the commands below)
+scripts/bump-version.sh     # sets the version in Cargo.toml and Cargo.lock (releases)
 crates/lan-coders/          # library + the `lan-coders` binary
   build.rs                  # embeds ui/dist: ETags and precompressed variants
   src/access.rs             # SSH access: enrollment, pinning, detection, rotation, sleep
@@ -106,25 +108,37 @@ ui/                         # Vite + TypeScript + jq79
   src/screen.ts             # xterm.js, loaded when a terminal opens
   public/                   # copied as is (favicon); served with no-cache
 docs/machine-setup.md       # preparing the Macs and N100s (WoL, SSH set-up, users)
-.github/workflows/ci.yml    # every command below, on pull requests and main
+.github/workflows/build.yml # make test and the release archives: main, pull requests
+.github/workflows/release.yml # by hand: version, build.yml, then the GitHub release
 setup.sh                    # one-line installer, POSIX sh (M6)
 ```
 
 ## Commands
 
-All of them must pass before a task is done. Run the UI first: `build.rs` embeds
-`ui/dist`.
+All of them must pass before a task is done. The Makefile runs them, and so does CI
+(`.github/workflows/build.yml`):
 
 ```sh
-npm --prefix ui ci
+make install                 # npm --prefix ui ci; cargo fetch --locked
+make test                    # the checks below, with the UI built first
+make build                   # the release binaries (cross tools: make tools, once)
+```
+
+`make test` is, in order (`build.rs` embeds `ui/dist`, so the UI comes first):
+
+```sh
 npm --prefix ui run build
 npm --prefix ui test
 cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-shellcheck setup.sh          # once setup.sh exists (M6)
-cargo zigbuild --release --target aarch64-unknown-linux-musl
+cargo clippy --workspace --all-targets --locked -- -D warnings
+LAN_CODERS_REQUIRE_UI=1 cargo test --workspace --locked
+shellcheck scripts/*.sh      # and setup.sh, once it exists (M6)
 ```
+
+and `make build` runs `cargo zigbuild --release --locked --target <target>` for
+`aarch64-unknown-linux-musl` (the gateway) and `x86_64-unknown-linux-musl`; `make build
+TARGETS=aarch64-unknown-linux-musl` builds one. `make dist` packs each into
+`target/dist/lan-coders-linux-<arm64|amd64>.tar.gz`, the release's file names.
 
 - Without a UI build, `build.rs` embeds a placeholder page and warns, so Rust-only
   work still builds. With `LAN_CODERS_REQUIRE_UI=1` (set in CI and for releases) it
@@ -133,16 +147,18 @@ cargo zigbuild --release --target aarch64-unknown-linux-musl
   for PTYs; without tmux they skip themselves (CI installs it).
 - Tests never start a real agent: agent sessions in tests run `/bin/sh` profiles, and a
   built-in profile is only started where detection did not find its program.
-- Cross-compiling tools, once per machine: `rustup target add
-  aarch64-unknown-linux-musl`, `pip install ziglang`, `cargo install cargo-zigbuild
-  --locked`.
-- Run it: `cargo run -- setup-url --data-dir .tmp/data --listen 127.0.0.1:8443` prints
-  the setup link and the certificate's fingerprint; then `cargo run -- serve --data-dir
-  .tmp/data --listen 127.0.0.1:8443` (or the built binary), and open the link. The
-  certificate is self-signed, so the browser warns. Without `--data-dir` the database
-  goes to `~/.local/share/lan-coders`. `LAN_CODERS_LOG=debug` logs every request.
-- For UI work, `npm --prefix ui run dev` proxies `/api` to `https://localhost:8443`.
-  The device cookie is `Secure`: Chromium keeps it on `http://localhost` (checked); a
+- Cross-compiling tools, once per machine (`make tools`): `rustup target add` for each
+  target, `cargo install cargo-zigbuild --locked`, and zig (`pip install ziglang`) if
+  there is none.
+- Run it for development: `make up`. It starts the server on `https://127.0.0.1:8443`,
+  with its database in `.tmp/dev-data`, and Vite on `http://localhost:5173`, which
+  proxies `/api` to it and reloads the UI on each change. On the first run it prints
+  the setup link and the certificate's fingerprint. The certificate is self-signed, so
+  the browser warns. Ctrl-C stops both.
+- By hand: `cargo run -- setup-url --data-dir .tmp/data --listen 127.0.0.1:8443`, then
+  `cargo run -- serve` with the same flags. Without `--data-dir` the database goes to
+  `~/.local/share/lan-coders`. `LAN_CODERS_LOG=debug` logs every request.
+- The device cookie is `Secure`: Chromium keeps it on `http://localhost` (checked); a
   browser that drops it there cannot stay signed in, so open the server itself with it.
 - Requests other than `GET` and `HEAD` need the page's own `Origin`: with curl, add
   `-H 'Origin: https://127.0.0.1:8443'`. API requests also need a device cookie: sign in
@@ -264,3 +280,8 @@ each one needs tests.
 - Never commit `ui/dist/`, `target/` or anything in `.tmp/`.
 - Releases are built only by GitHub Actions: an archive per target, `SHA256SUMS`, and a
   build provenance attestation. Never publish binaries built by hand.
+- To release: Actions → Release → Run workflow, from `main`, choosing `patch`, `minor`
+  or `major` (and whether it is a pre-release). It runs `build.yml` at that commit as
+  the new version, and only if that passes commits `chore: release vX.Y.Z`, tags
+  `vX.Y.Z`, pushes both to `main` and publishes the release. The version lives only in
+  `crates/lan-coders/Cargo.toml` (and `Cargo.lock`).

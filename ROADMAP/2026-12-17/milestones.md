@@ -5,8 +5,9 @@ every command in [`STACK.md`](../../STACK.md) passing, and its record in `RECORD
 updated. Until M5, the server listens on `127.0.0.1` only. Milestone numbers are names:
 M11 runs after M5 (see the schedule).
 
-M0–M3 are implemented and verified in the sandbox; their "done when" on the real
-hardware is still to be checked.
+M0–M4 and the LAN half of M5 are implemented and verified in the sandbox; their "done
+when" on the real hardware is still to be checked. The Makefile and the build and
+release workflows came ahead of M6, on request (record `2026-12-17.make-and-workflows`).
 
 ## M0: Scaffolding and static server
 
@@ -167,7 +168,8 @@ measured.
   unit, keeps data in `/var/lib/lan-coders`, starts the service and prints the setup
   link (with `<hostname>.local` and the IP address).
 - Release workflow: `linux-arm64` and `linux-amd64` archives, `SHA256SUMS`, build
-  provenance attestation; `setup.sh` published on GitHub Pages.
+  provenance attestation. Done ahead of M6 (`.github/workflows/release.yml`); M6 adds
+  `setup.sh`, published on GitHub Pages, which downloads those archives.
 
 **Done when** `curl -fsSL …/setup.sh | sh` installs a pre-release on a fresh Pi and
 prints a working setup link, and update, reinstall and uninstall work on it.
@@ -225,6 +227,8 @@ gantt
     section M4 Agents
     Profiles, detection, sessions      :e1, 2026-12-17, 2d
     UI, links, verification            :e2, after e1, 1d
+    section Build and release
+    Makefile, build and release workflows :done, k1, 2026-12-17, 1d
     section M5 Access
     First-run setup, TOTP, devices     :f1, after e2, 4d
     Tunnel set up from the web UI      :f2, after f1, 3d
@@ -233,7 +237,7 @@ gantt
     noVNC tab and setup guide          :l2, after l1, 3d
     section M6 Installer
     setup.sh and systemd unit          :g1, after l2, 2d
-    Release workflow and Pages         :g2, after g1, 2d
+    setup.sh on GitHub Pages           :g2, after g1, 1d
     section M7 Colima
     Runtime abstraction and image      :h1, after g2, 3d
     Accounts, workspaces, sessions     :h2, after h1, 5d

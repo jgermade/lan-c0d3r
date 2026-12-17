@@ -1,0 +1,112 @@
+# Publishes a release, by hand: Actions → Release → Run workflow, from main.
+#
+# 1. Works out the next version from Cargo.toml and the part asked for.
+# 2. Runs build.yml at that commit, as that version: its tests and the archives.
+# 3. Only if all of it passed: commits the version, tags it, pushes both to main,
+#    and creates the GitHub release with the archives, SHA256SUMS and a build
+#    provenance attestation (STACK.md, Git workflow). Nothing is pushed before.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: The part of the version that goes up
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      prerelease:
+        description: Mark it as a pre-release
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Next version
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - id: next
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          version=$(scripts/bump-version.sh "$BUMP")
+          if git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null; then
+            echo "::error::v$version is already tagged"
+            exit 1
+          fi
+          echo "Next version: $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build
+    needs: version
+    uses: ./.github/workflows/build.yml
+    with:
+      ref: ${{ github.sha }}
+      version: ${{ needs.version.outputs.version }}
+
+  release:
+    name: Release
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+
+      # The same change build.yml built with, committed and tagged. The push is
+      # atomic: if main moved since the run started, neither the commit nor the
+      # tag is pushed, and the run fails before releasing anything.
+      - name: Commit and tag the version
+        run: |
+          scripts/bump-version.sh "$VERSION"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --quiet --all --message "chore: release v$VERSION"
+          git tag --annotate "v$VERSION" --message "v$VERSION"
+          git push --atomic origin "HEAD:refs/heads/main" "refs/tags/v$VERSION"
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: target/dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: target/dist
+        run: |
+          sha256sum lan-coders-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: target/dist/lan-coders-*.tar.gz
+
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -- target/dist/lan-coders-*.tar.gz target/dist/SHA256SUMS
+          if [ "$PRERELEASE" = "true" ]; then set -- "$@" --prerelease; fi
+          gh release create "v$VERSION" "$@" \
+            --repo "$GITHUB_REPOSITORY" --title "v$VERSION" --generate-notes --verify-tag

@@ -17,6 +17,23 @@ pinned host keys, capability detection, sleep) and M1 (machine registry, Wake-on
 status checks). To prepare the machines, see
 [`docs/machine-setup.md`](docs/machine-setup.md).
 
+## Development
+
+```bash
+make install
+```
+
+```bash
+make up
+```
+
+`make up` runs the server and the UI with live reload, and prints a setup link on the
+first run. `make test` runs every check, `make build` the release binaries (`make tools`
+once first, for cross-compiling). Releases are made by the Release workflow in GitHub
+Actions. Details in [`STACK.md`](STACK.md), Commands.
+
+## Documents
+
 - [`STACK.md`](STACK.md): stack, commands, boundaries and security invariants.
 - [`ROADMAP/`](ROADMAP/): the plan; the latest dated directory is the current one.
 - [`RECORD/`](RECORD/): project memory (decisions, progress, findings).
