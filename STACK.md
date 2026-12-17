@@ -206,10 +206,11 @@ each one needs tests.
     - The `authorized_keys` line offered for a machine is
       `from="<gateway address>",restrict,pty <public key> lan-coders:<gateway id>:<machine id>`:
       usable only from the gateway, with no agent, port or X11 forwarding.
-    - Rotation adds the new line, checks that it works, then removes the old line with
-      the old key. Removing a machine offers to remove its line.
-    - Each machine's host key is pinned at registration, after the user confirms its
-      fingerprint.
+    - Rotation adds the new key's line using the current key, checks that the new key
+      works, and only then removes the old line, over the new key's connection. Until
+      the new key works, the old one stays. Removing a machine offers to remove its line.
+    - Each machine's host key is pinned during its SSH set-up, after the user confirms
+      its fingerprint; until then lan-coders does not connect to it.
     - The tunnel server's host key comes from intergate's `/client.json`, fetched over
       HTTPS with a verified certificate; for other sish servers the user confirms its
       fingerprint.
