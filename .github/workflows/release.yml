@@ -3,8 +3,11 @@
 # 1. Works out the next version from Cargo.toml and the part asked for.
 # 2. Runs build.yml at that commit, as that version: its tests and the archives.
 # 3. Only if all of it passed: commits the version, tags it, pushes both to main,
-#    and creates the GitHub release with the archives, SHA256SUMS and a build
-#    provenance attestation (STACK.md, Git workflow). Nothing is pushed before.
+#    and creates the GitHub release with the archives, setup.sh, SHA256SUMS and a
+#    build provenance attestation (STACK.md, Git workflow). Nothing is pushed before.
+# 4. Publishes that release's setup.sh on GitHub Pages, where the one-line install
+#    gets it. Pages must be on, with "GitHub Actions" as its source (Settings →
+#    Pages), or this last step fails; the release is out by then.
 name: Release
 
 on:
@@ -94,19 +97,70 @@ jobs:
       - name: Checksums
         working-directory: target/dist
         run: |
-          sha256sum lan-coders-*.tar.gz > SHA256SUMS
+          cp ../../setup.sh .
+          sha256sum lan-coders-*.tar.gz setup.sh > SHA256SUMS
           cat SHA256SUMS
 
       - uses: actions/attest-build-provenance@v4
         with:
-          subject-path: target/dist/lan-coders-*.tar.gz
+          subject-path: |
+            target/dist/lan-coders-*.tar.gz
+            target/dist/setup.sh
 
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           PRERELEASE: ${{ inputs.prerelease }}
         run: |
-          set -- target/dist/lan-coders-*.tar.gz target/dist/SHA256SUMS
+          set -- target/dist/lan-coders-*.tar.gz target/dist/setup.sh target/dist/SHA256SUMS
           if [ "$PRERELEASE" = "true" ]; then set -- "$@" --prerelease; fi
           gh release create "v$VERSION" "$@" \
             --repo "$GITHUB_REPOSITORY" --title "v$VERSION" --generate-notes --verify-tag
+
+  # The one-line install, `curl -fsSL https://jgermade.github.io/lan-coders/setup.sh | sh`,
+  # gets this release's setup.sh: never main's, which may be ahead of every release.
+  pages:
+    name: setup.sh on GitHub Pages
+    needs: [version, release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: v${{ needs.version.outputs.version }}
+          persist-credentials: false
+
+      - name: The site
+        run: |
+          mkdir _site
+          cp setup.sh _site/setup.sh
+          cat > _site/index.html <<HTML
+          <!doctype html>
+          <html lang="en">
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <title>lan-coders</title>
+          <h1>lan-coders</h1>
+          <p>On the gateway (Linux with systemd, such as Raspberry Pi OS Lite, 64-bit):</p>
+          <pre>curl -fsSL https://jgermade.github.io/lan-coders/setup.sh | sh</pre>
+          <p><a href="setup.sh">setup.sh</a>, from release v$VERSION ·
+          <a href="https://github.com/${GITHUB_REPOSITORY}">${GITHUB_REPOSITORY}</a></p>
+          HTML
+
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+      - id: deploy
+        uses: actions/deploy-pages@v5
