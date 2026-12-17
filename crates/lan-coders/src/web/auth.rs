@@ -60,7 +60,12 @@ pub struct Gate {
 }
 
 fn is_public(path: &str) -> bool {
-    path == "/api/health" || path == "/api/auth" || path.starts_with("/api/auth/")
+    path == "/api/health"
+        || path == "/api/auth"
+        || path.starts_with("/api/auth/")
+        // The tunnel self-check: it must get through without a cookie, and
+        // answers only its own pending request (web/tunnel.rs).
+        || path.starts_with("/api/tunnel/probe/")
 }
 
 /// Names the caller of every API request and refuses those that need a
@@ -86,12 +91,16 @@ pub async fn middleware(State(gate): State<Gate>, mut request: Request, next: Ne
         },
         None => None,
     };
-    if device.is_none() && !public && gate.auth.totp_required(gate.via) {
-        return refuse(match gate.auth.is_set_up().await {
-            Ok(true) => signed_out(),
-            Ok(false) => AuthError::NotSetUp.into(),
-            Err(error) => error.into(),
-        });
+    if device.is_none() && !public {
+        // Before set-up, only the setup page, wherever TOTP applies or not
+        // (invariant 2). After it, a device wherever TOTP applies.
+        let required = gate.auth.totp_required(gate.via).await;
+        match gate.auth.is_set_up().await {
+            Ok(true) if !required => {}
+            Ok(true) => return refuse(signed_out()),
+            Ok(false) => return refuse(AuthError::NotSetUp.into()),
+            Err(error) => return refuse(error.into()),
+        }
     }
     request.extensions_mut().insert(Caller {
         via: gate.via,
@@ -187,7 +196,7 @@ pub async fn state(
 ) -> ApiResult<Json<Value>> {
     let auth = &state.auth;
     let set_up = auth.is_set_up().await?;
-    let required = auth.totp_required(caller.via);
+    let required = auth.totp_required(caller.via).await;
     let status = match (&caller.device, set_up) {
         (Some(_), _) => "signed_in",
         (None, false) => "setup",

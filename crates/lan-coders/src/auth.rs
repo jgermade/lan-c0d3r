@@ -32,6 +32,8 @@ pub const LAST_SEEN_EVERY: i64 = 600;
 /// An enrollment (setup, or a new secret) must be confirmed within this.
 pub const PENDING_LIFETIME: i64 = 3600;
 pub const MAX_DEVICE_NAME: usize = 60;
+/// The setting that, set to `off`, lets the tunnel through without TOTP.
+const TUNNEL_TOTP: &str = "tunnel_totp";
 
 /// Wall-clock time in Unix seconds. Tests move it forward to reach the next
 /// TOTP step.
@@ -471,10 +473,40 @@ impl Auth {
     }
 
     /// Whether requests through `via` need a device. Always on the LAN.
-    pub fn totp_required(&self, via: Via) -> bool {
+    /// Whether a request that came `via` needs a signed-in device: always on
+    /// the LAN; over the tunnel unless the user turned that off (invariant 1).
+    pub async fn totp_required(&self, via: Via) -> bool {
         match via {
-            Via::Lan | Via::Tunnel => true,
+            Via::Lan => true,
+            Via::Tunnel => self.tunnel_totp().await,
         }
+    }
+
+    /// Whether TOTP applies over the tunnel. Read from the database each
+    /// time, so `lan-coders totp reset` in another process counts at once;
+    /// when the database fails, it applies.
+    pub async fn tunnel_totp(&self) -> bool {
+        !matches!(
+            self.db.setting(TUNNEL_TOTP).await,
+            Ok(Some(value)) if value == "off"
+        )
+    }
+
+    /// Turns TOTP over the tunnel on or off. Callers ask for a fresh code
+    /// first when turning it off (invariant 4).
+    pub async fn set_tunnel_totp(&self, on: bool) -> Result<(), AuthError> {
+        self.db
+            .call(move |connection| {
+                if on {
+                    connection.execute("DELETE FROM settings WHERE name = ?1", [TUNNEL_TOTP])?;
+                } else {
+                    set_setting(connection, TUNNEL_TOTP, "off")?;
+                }
+                Ok::<_, AuthError>(())
+            })
+            .await?;
+        tracing::info!(on, "TOTP over the tunnel changed");
+        Ok(())
     }
 
     pub async fn devices(&self) -> Result<Vec<Device>, AuthError> {
@@ -572,14 +604,18 @@ impl Auth {
         Ok(())
     }
 
-    /// `lan-coders totp reset`: removes the secret and every device, and
-    /// goes back to first-run setup. Returns how many devices it removed.
+    /// `lan-coders totp reset`: removes the secret and every device, turns
+    /// TOTP over the tunnel back on, and goes back to first-run setup.
+    /// Returns how many devices it removed.
     pub async fn reset(&self) -> Result<usize, AuthError> {
         self.db
             .call(|connection| {
                 let transaction = connection.transaction().map_err(DbError::from)?;
                 transaction.execute(
-                    "DELETE FROM settings WHERE name IN ('totp_secret', 'totp_last_step', 'setup_token_hash')",
+                    // TOTP over the tunnel comes back on: without a secret, nothing
+                    // but the setup page may be served (invariant 2).
+                    "DELETE FROM settings WHERE name IN \
+                     ('totp_secret', 'totp_last_step', 'setup_token_hash', 'tunnel_totp')",
                     [],
                 )?;
                 transaction.execute("DELETE FROM totp_pending", [])?;

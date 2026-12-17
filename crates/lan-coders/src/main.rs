@@ -80,6 +80,10 @@ async fn serve(options: LanOptions, data_dir: &Path) -> Result<(), Error> {
     tokio::spawn(probe::run(db, state.status.clone()));
 
     let assets = web::Assets::embedded();
+    state
+        .tunnel
+        .start(web::tunnel_router(assets, state.clone()))
+        .await?;
     let listener = tls::TlsListener::new(
         TcpListener::bind(lan.listen).await?,
         tls::server_config(&cert)?,

@@ -17,6 +17,9 @@ hmac = "0.13.0"
 qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
 # The LAN listener's self-signed certificate.
 rcgen = { version = "0.14.12", default-features = false, features = ["ring", "pem"] }
+# HTTPS requests: intergate's /client.json and the tunnel self-check. rustls on ring
+# (its `rustls` feature means aws-lc-rs), with the operating system's trusted roots.
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
 rusqlite = { version = "0.40.2", features = ["bundled"] }
 # SSH client. Only what OpenSSH needs: curve25519, ed25519, chacha20-poly1305,
 # on ring (aws-lc-rs, the default, is harder to cross-compile and larger).
@@ -38,7 +41,6 @@ flate2 = "1.1.11"
 sha2 = "0.11.0"
 
 [dev-dependencies]
-reqwest = { version = "0.13.5", default-features = false }
 # The test SSH server runs commands with a real `sh`.
 tokio = { version = "1.54.2", features = ["process"] }
 # A WebSocket client for the terminal tests: the version axum's `ws` uses.

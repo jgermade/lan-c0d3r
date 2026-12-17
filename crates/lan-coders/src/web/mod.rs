@@ -10,6 +10,7 @@ pub mod profiles;
 pub mod sessions;
 pub mod static_files;
 pub mod terminal;
+pub mod tunnel;
 
 use std::time::Instant;
 
@@ -40,6 +41,12 @@ pub fn router(assets: Assets, state: AppState, policy: AccessPolicy) -> Router {
         .layer(middleware::from_fn_with_state(gate, auth::middleware))
         .layer(middleware::from_fn_with_state(policy, guard::middleware))
         .layer(middleware::from_fn(log_request))
+}
+
+/// What the tunnel serves: the same application, for the tunnel's public
+/// host name only (`AccessPolicy::tunnel`).
+pub fn tunnel_router(assets: Assets, state: AppState) -> crate::tunnel::RouterFor {
+    std::sync::Arc::new(move |host: &str| router(assets, state.clone(), AccessPolicy::tunnel(host)))
 }
 
 /// Serves `router` on `listener` (plain TCP in tests, TLS on the LAN) until

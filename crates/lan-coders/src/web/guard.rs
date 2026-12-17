@@ -10,9 +10,10 @@
 //! Each listener has its own policy. The LAN listener answers to the
 //! gateway's names and to any IP address literal: a DNS-rebinding page always
 //! sends its own name, never a bare address, and the gateway's DHCP address
-//! may change. The loopback policy (plain HTTP, for tests) answers only to
-//! `localhost` and loopback addresses. Any port is fine: an SSH port forward
-//! may use another one.
+//! may change. The tunnel answers only to its public name, never to an
+//! address: the tunnel server routes by that name. The loopback policy
+//! (plain HTTP, for tests) answers only to `localhost` and loopback
+//! addresses. Any port is fine: an SSH port forward may use another one.
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -32,8 +33,16 @@ pub struct AccessPolicy {
     via: Via,
     /// Host names this server answers to, in lower case.
     names: Arc<[String]>,
-    /// Whether any IP address literal is a fine Host, or only loopback ones.
-    any_address: bool,
+    /// Which IP address literals are a fine Host.
+    addresses: Addresses,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Addresses {
+    Any,
+    Loopback,
+    /// None: only the names (the tunnel).
+    None,
 }
 
 impl AccessPolicy {
@@ -44,7 +53,7 @@ impl AccessPolicy {
             scheme: "http",
             via: Via::Lan,
             names: Arc::from(["localhost".to_string()]),
-            any_address: false,
+            addresses: Addresses::Loopback,
         }
     }
 
@@ -59,7 +68,18 @@ impl AccessPolicy {
             scheme: "https",
             via: Via::Lan,
             names: Arc::from(all),
-            any_address: true,
+            addresses: Addresses::Any,
+        }
+    }
+
+    /// The tunnel: HTTPS (the tunnel server ends TLS), and its public host
+    /// name only.
+    pub fn tunnel(host: &str) -> Self {
+        AccessPolicy {
+            scheme: "https",
+            via: Via::Tunnel,
+            names: Arc::from([host.to_ascii_lowercase()]),
+            addresses: Addresses::None,
         }
     }
 
@@ -78,7 +98,11 @@ impl AccessPolicy {
             .trim_end_matches(']')
             .parse::<IpAddr>()
         {
-            return self.any_address || address.is_loopback();
+            return match self.addresses {
+                Addresses::Any => true,
+                Addresses::Loopback => address.is_loopback(),
+                Addresses::None => false,
+            };
         }
         self.names
             .iter()
@@ -326,6 +350,48 @@ mod tests {
             "http://pi-gate.local:8443",
             "https://pi-gate.local",
             "https://192.168.1.20:8443",
+        ] {
+            assert_eq!(
+                post(origin),
+                Err("cross-origin request refused"),
+                "{origin}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_tunnel_answers_to_its_public_name_only() {
+        let policy = AccessPolicy::tunnel("LAN.gate.example.com");
+        assert_eq!(policy.via(), Via::Tunnel);
+        let get = |host: &str| policy.check(&Method::GET, &headers(&[("host", host)]));
+        assert_eq!(get("lan.gate.example.com"), Ok(()));
+        assert_eq!(get("LAN.Gate.Example.com"), Ok(()));
+        for host in [
+            "gate.example.com",
+            "other.gate.example.com",
+            "localhost",
+            "127.0.0.1",
+            "[::1]",
+            "10.0.0.2",
+        ] {
+            assert_eq!(
+                get(host),
+                Err("this server does not answer to that host name"),
+                "{host}"
+            );
+        }
+        let post = |origin: &str| {
+            policy.check(
+                &Method::POST,
+                &headers(&[("host", "lan.gate.example.com"), ("origin", origin)]),
+            )
+        };
+        assert_eq!(post("https://lan.gate.example.com"), Ok(()));
+        // Other subdomains of the same server are same-site: refused all the same.
+        for origin in [
+            "http://lan.gate.example.com",
+            "https://other.gate.example.com",
+            "https://gate.example.com",
         ] {
             assert_eq!(
                 post(origin),

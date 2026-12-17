@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
 use super::static_files::CACHE_NONE;
-use super::{auth, profiles, sessions, terminal};
+use super::{auth, profiles, sessions, terminal, tunnel};
 use crate::access::{Access, AccessError, Enrollment, Rotation, Summary};
 use crate::db::{Db, DbError};
 use crate::keys::PinError;
@@ -40,12 +40,19 @@ pub struct AppState {
     pub access: Access,
     /// One permit per open terminal.
     pub terminals: Arc<Semaphore>,
+    /// The tunnel, and the HTTPS client it uses.
+    pub tunnel: crate::tunnel::Tunnel,
 }
 
 impl AppState {
     pub fn new(db: Db, status: StatusBoard, wol: WolSender, auth: crate::auth::Auth) -> Self {
         AppState {
             access: Access::new(db.clone()),
+            tunnel: crate::tunnel::Tunnel::new(
+                db.clone(),
+                auth.clone(),
+                crate::tunnel::Https::new(),
+            ),
             auth,
             db,
             status,
@@ -73,6 +80,21 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/totp/replace/qr.svg", get(auth::replace_qr))
         .route("/totp/replace/confirm", post(auth::confirm_replace))
+        .route(
+            "/tunnel",
+            get(tunnel::get).put(tunnel::save).delete(tunnel::remove),
+        )
+        .route("/tunnel/discover", post(tunnel::discover))
+        .route("/tunnel/scan", post(tunnel::scan))
+        .route("/tunnel/totp", post(tunnel::set_totp))
+        .route("/tunnel/retry", post(tunnel::retry))
+        .route("/tunnel/check", post(tunnel::check))
+        .route(
+            "/tunnel/key/next",
+            post(tunnel::create_next_key).delete(tunnel::discard_next_key),
+        )
+        .route("/tunnel/key/next/try", post(tunnel::try_next_key))
+        .route("/tunnel/probe/{nonce}", get(tunnel::probe))
         .route("/machines", get(list_machines).post(create_machine))
         .route(
             "/machines/{id}",

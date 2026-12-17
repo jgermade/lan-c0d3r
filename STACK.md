@@ -92,16 +92,22 @@ crates/lan-coders/          # library + the `lan-coders` binary
   src/tls.rs                # the LAN certificate, TLS 1.3 listener (invariant 1)
   src/tmux.rs               # tmux sessions: strict names, exact-match commands
   src/totp.rs               # RFC 6238 codes, replay window, lockout, QR code
+  src/tunnel/mod.rs         # the tunnel: SSH forward, channels served, backoff, self-check
+  src/tunnel/settings.rs    # tunnel settings and key pairs: validation, storage
+  src/tunnel/https.rs       # outgoing HTTPS: /client.json, the self-check request
   src/web/                  # HTTP server: API, embedded UI, caching
   src/web/auth.rs           # /api/auth, /api/devices, /api/totp; device check on the API
   src/web/guard.rs          # Host and Origin checks on every request
   src/web/profiles.rs       # /api/profiles
   src/web/sessions.rs       # /api/machines/{id}/sessions
   src/web/terminal.rs       # WebSocket <-> SSH PTY bridge (browser terminals)
+  src/web/tunnel.rs         # /api/tunnel: set-up, state, TOTP over it, key rotation
   tests/                    # end-to-end tests over TCP (signed in as a device)
   tests/access.rs           # setup, sign-in, devices, lockout, a new secret
   tests/cli.rs, tests/tls.rs # the binary itself, and the LAN listener over real TLS
   tests/common/sshd.rs      # a test SSH server: real authorized_keys, sh, PTYs, tmux
+  tests/common/gate.rs      # a fake intergate: SSH forwards, /client.json, HTTPS front
+  tests/tunnel.rs           # the tunnel end to end, against the fake intergate
 ui/                         # Vite + TypeScript + jq79
   src/                      # components (.html) and TypeScript
   src/terminal.ts           # terminal protocol and reconnecting (no DOM)

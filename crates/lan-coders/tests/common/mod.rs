@@ -7,6 +7,7 @@
 #![allow(dead_code)] // each test file uses part of it
 
 pub mod enroll;
+pub mod gate;
 pub mod sshd;
 
 use std::net::SocketAddr;
@@ -16,6 +17,7 @@ use lan_coders::db::Db;
 use lan_coders::power::{SentPackets, WolSender};
 use lan_coders::probe::StatusBoard;
 use lan_coders::totp;
+use lan_coders::tunnel::{Https, Tunnel};
 use lan_coders::web::{self, AccessPolicy, AppState, Assets, assets::Asset};
 use reqwest::{Client, Method, RequestBuilder, StatusCode, header};
 use serde_json::Value;
@@ -48,6 +50,8 @@ pub struct TestApp {
     pub db: Db,
     /// The server's access control; its clock moves with `fresh_code`.
     pub auth: Auth,
+    /// The server's tunnel, started as `serve` starts it.
+    pub tunnel: Tunnel,
     /// The TOTP secret, once set up.
     pub secret: Option<Vec<u8>>,
     /// The value of the client's device cookie, once signed in.
@@ -62,7 +66,13 @@ pub fn anonymous_client() -> Client {
 
 /// A server with TOTP set up, and a client signed in to it.
 pub async fn start() -> TestApp {
-    let mut app = start_unenrolled().await;
+    start_with(None).await
+}
+
+/// `start`, with a tunnel that makes its HTTPS requests with `https`
+/// (`gate::FakeGate::https`) instead of trusting the system's roots.
+pub async fn start_with(https: Option<Https>) -> TestApp {
+    let mut app = start_unenrolled_with(https).await;
     let auth = &app.auth;
     let token = auth.new_setup_token().await.unwrap();
     let session = auth.claim_setup(&token).await.unwrap();
@@ -89,12 +99,24 @@ pub async fn start() -> TestApp {
 
 /// A server on first run: no secret, no device.
 pub async fn start_unenrolled() -> TestApp {
+    start_unenrolled_with(None).await
+}
+
+pub async fn start_unenrolled_with(https: Option<Https>) -> TestApp {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (wol, sent) = WolSender::recording();
     let db = Db::open_in_memory().unwrap();
     let auth = Auth::new(db.clone(), Clock::default(), "test-gw");
-    let state = AppState::new(db.clone(), StatusBoard::default(), wol, auth.clone());
+    let mut state = AppState::new(db.clone(), StatusBoard::default(), wol, auth.clone());
+    if let Some(https) = https {
+        state.tunnel = Tunnel::new(db.clone(), auth.clone(), https);
+    }
+    let tunnel = state.tunnel.clone();
+    tunnel
+        .start(web::tunnel_router(Assets::new(TABLE), state.clone()))
+        .await
+        .unwrap();
     let router = web::router(Assets::new(TABLE), state, AccessPolicy::loopback());
     tokio::spawn(web::serve(listener, router, std::future::pending()));
     TestApp {
@@ -103,6 +125,7 @@ pub async fn start_unenrolled() -> TestApp {
         sent,
         db,
         auth,
+        tunnel,
         secret: None,
         cookie: None,
     }

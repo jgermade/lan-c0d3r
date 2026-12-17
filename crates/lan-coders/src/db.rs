@@ -91,6 +91,27 @@ const MIGRATIONS: &[&str] = &[
         device_id    INTEGER REFERENCES devices (id) ON DELETE CASCADE,
         created_at   INTEGER NOT NULL
     ) STRICT;",
+    // 5: the tunnel (M5): its server and subdomain (one tunnel at most), and
+    // its key pairs, the one in use and, during a rotation, the next. Whether
+    // TOTP applies over it is the `tunnel_totp` setting.
+    "CREATE TABLE tunnel (
+        id          INTEGER PRIMARY KEY CHECK (id = 1),
+        kind        TEXT    NOT NULL CHECK (kind IN ('intergate', 'sish')),
+        dashboard   TEXT,
+        server_host TEXT    NOT NULL,
+        server_port INTEGER NOT NULL,
+        host_key    TEXT    NOT NULL,
+        domain      TEXT    NOT NULL,
+        subdomain   TEXT    NOT NULL,
+        updated_at  INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE tunnel_keys (
+        role        TEXT    PRIMARY KEY CHECK (role IN ('active', 'next')),
+        private_key TEXT    NOT NULL,
+        public_key  TEXT    NOT NULL,
+        created_at  INTEGER NOT NULL,
+        verified_at INTEGER
+    ) STRICT;",
 ];
 
 /// Seconds since the Unix epoch.
