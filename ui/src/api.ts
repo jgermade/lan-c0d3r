@@ -35,6 +35,14 @@ export type SleepCommand =
   | { method: "pmset"; pmset: string }
   | { method: "sudo_systemctl"; sudo: string; systemctl: string }
 
+/** `sleep_and_idle`: the machine stays up; `idle`: only idle sleep is held off. */
+export type InhibitWhat = "sleep_and_idle" | "idle"
+
+/** What keeps the machine awake while an agent runs. */
+export type KeepAwake =
+  | { method: "caffeinate"; caffeinate: string }
+  | { method: "systemd_inhibit"; inhibit: string; what: InhibitWhat }
+
 /** What detection found on a machine. */
 export interface Capabilities {
   detected_at: number
@@ -53,6 +61,9 @@ export interface Capabilities {
   docker_context: string | null
   docker_contexts: string[]
   sleep: SleepCommand | null
+  /** The UTF-8 locale sessions get as `LANG`. */
+  locale: string | null
+  keep_awake: KeepAwake | null
 }
 
 export interface SshSummary {
@@ -120,6 +131,9 @@ export interface WakeReport {
   failed: { target: string; error: string }[]
 }
 
+/** How an agent session keeps its machine awake: fully, idle sleep only, or not. */
+export type Awake = "full" | "idle" | "no"
+
 /** A tmux session on a machine. Times are Unix seconds. */
 export interface TmuxSession {
   name: string
@@ -128,6 +142,53 @@ export interface TmuxSession {
   /** How many clients (terminals) are attached right now. */
   attached: number
   windows: number
+  /** False once an agent has exited (a shell's session ends with its shell). */
+  running: boolean
+  /** Once exited; tmux can take a moment to know it. */
+  exit_status: number | null
+  /** The agent profile it was started with; null for a shell. */
+  profile: number | null
+  keep_awake: Awake | null
+}
+
+/** A command that runs in a session: an agent, or anything else. */
+export interface Profile {
+  id: number
+  /** `claude` or `agy` for a built-in profile, which can be reset but not deleted. */
+  builtin: string | null
+  name: string
+  /** An absolute path, or a command name the login shell finds. */
+  program: string
+  /** `{session}` and `{machine}` stand for the session's and the machine's names. */
+  args: string[]
+  /** `~`, `~/…` or an absolute path on the machine. */
+  folder: string
+  env: Record<string, string>
+  keep_awake: boolean
+  login_hint: string
+  remote_hint: string
+  created_at: number
+  updated_at: number
+}
+
+/** What `POST /api/profiles` and `PUT /api/profiles/{id}` take. */
+export interface ProfileInput {
+  name: string
+  program: string
+  args: string[]
+  folder: string
+  env: Record<string, string>
+  keep_awake: boolean
+  login_hint: string
+  remote_hint: string
+}
+
+/** A session to start: the login shell, or a profile's program. */
+export interface NewSession {
+  name: string
+  profile?: number | null
+  /** Where it starts; by default the profile's folder, or `~`. */
+  folder?: string | null
 }
 
 /** The session names lan-coders makes and accepts (the server checks too). */
@@ -185,6 +246,7 @@ const REACHABILITY: readonly string[] = ["unknown", "online", "no_ssh", "offline
 const isReachability = (value: unknown): value is Reachability =>
   isString(value) && REACHABILITY.includes(value)
 const isPowerMethod = (value: unknown): value is PowerMethod => value === "wol" || value === "none"
+const isAwake = (value: unknown): value is Awake => value === "full" || value === "idle" || value === "no"
 
 /** Checks the shape of a health response. */
 export function parseHealth(value: unknown): Health {
@@ -237,12 +299,29 @@ function parseSleep(value: unknown): SleepCommand | null {
   fail("sleep has an unknown method")
 }
 
+function parseKeepAwake(value: unknown): KeepAwake | null {
+  if (value === null) return null
+  if (!isObject(value)) fail("keep_awake is not an object")
+  if (value.method === "caffeinate") {
+    return { method: "caffeinate", caffeinate: field(value, "caffeinate", isString, "a string") }
+  }
+  if (value.method === "systemd_inhibit") {
+    const what = value.what
+    if (what !== "sleep_and_idle" && what !== "idle") fail("keep_awake has an unknown what")
+    return { method: "systemd_inhibit", inhibit: field(value, "inhibit", isString, "a string"), what }
+  }
+  fail("keep_awake has an unknown method")
+}
+
 export function parseCapabilities(value: unknown): Capabilities | null {
   if (value === null) return null
   if (!isObject(value)) fail("capabilities is not an object")
   const tools = value.tools
   if (!isObject(tools)) fail("tools is not an object")
   const text = (name: string) => field(value, name, orNull(isString), "a string or null")
+  // Absent from what was detected before lan-coders looked for it.
+  const locale = value.locale ?? null
+  if (!orNull(isString)(locale)) fail("locale is not a string or null")
   return {
     detected_at: field(value, "detected_at", isNumber, "a number"),
     os: field(value, "os", isString, "a string"),
@@ -263,6 +342,8 @@ export function parseCapabilities(value: unknown): Capabilities | null {
     docker_context: text("docker_context"),
     docker_contexts: field(value, "docker_contexts", isStringList, "a list of strings"),
     sleep: parseSleep(value.sleep ?? null),
+    locale,
+    keep_awake: parseKeepAwake(value.keep_awake ?? null),
   }
 }
 
@@ -359,12 +440,47 @@ export function parseSession(value: unknown): TmuxSession {
     activity_at: field(value, "activity_at", isNumber, "a number"),
     attached: field(value, "attached", isNumber, "a number"),
     windows: field(value, "windows", isNumber, "a number"),
+    running: field(value, "running", isBoolean, "a boolean"),
+    exit_status: field(value, "exit_status", orNull(isNumber), "a number or null"),
+    profile: field(value, "profile", orNull(isNumber), "a number or null"),
+    keep_awake: field(value, "keep_awake", orNull(isAwake), "full, idle, no or null"),
   }
 }
 
 export function parseSessions(value: unknown): TmuxSession[] {
   if (!Array.isArray(value)) fail("the session list is not an array")
   return value.map(parseSession)
+}
+
+export function parseProfile(value: unknown): Profile {
+  if (!isObject(value)) fail("a profile is not an object")
+  const env = value.env
+  if (!isObject(env) || !Object.values(env).every(isString)) fail("env is not an object of strings")
+  return {
+    id: field(value, "id", isNumber, "a number"),
+    builtin: field(value, "builtin", orNull(isString), "a string or null"),
+    name: field(value, "name", isString, "a string"),
+    program: field(value, "program", isString, "a string"),
+    args: field(value, "args", isStringList, "a list of strings"),
+    folder: field(value, "folder", isString, "a string"),
+    env: { ...(env as Record<string, string>) },
+    keep_awake: field(value, "keep_awake", isBoolean, "a boolean"),
+    login_hint: field(value, "login_hint", isString, "a string"),
+    remote_hint: field(value, "remote_hint", isString, "a string"),
+    created_at: field(value, "created_at", isNumber, "a number"),
+    updated_at: field(value, "updated_at", isNumber, "a number"),
+  }
+}
+
+export function parseProfiles(value: unknown): Profile[] {
+  if (!Array.isArray(value)) fail("the profile list is not an array")
+  return value.map(parseProfile)
+}
+
+/** The links on a session's screen, latest first. */
+export function parseLinks(value: unknown): string[] {
+  if (!isObject(value)) fail("links is not an object")
+  return field(value, "links", isStringList, "a list of strings")
 }
 
 /**
@@ -451,14 +567,28 @@ export interface Api {
   rotateKey(id: number): Promise<Rotation>
   resetKey(id: number): Promise<Enrollment>
   listSessions(id: number): Promise<TmuxSession[]>
-  /** Starts a detached session running the SSH user's shell. */
-  createSession(id: number, name: string): Promise<TmuxSession>
+  /** Starts a detached session running the SSH user's shell, or a profile's program. */
+  createSession(id: number, session: NewSession): Promise<TmuxSession>
   /** Ends the session and everything running in it. */
   killSession(id: number, name: string): Promise<void>
+  /** Runs an exited agent again, in the same session. */
+  restartSession(id: number, name: string): Promise<void>
+  /** The links on the session's screen and in its recent scrollback, latest first. */
+  sessionLinks(id: number, name: string): Promise<string[]>
+  listProfiles(): Promise<Profile[]>
+  getProfile(id: number): Promise<Profile>
+  createProfile(input: ProfileInput): Promise<Profile>
+  updateProfile(id: number, input: ProfileInput): Promise<Profile>
+  /** Built-in profiles cannot be deleted (409 `builtin_profile`). */
+  deleteProfile(id: number): Promise<void>
+  /** Puts a built-in profile back as lan-coders ships it. */
+  resetProfile(id: number): Promise<Profile>
 }
 
 export function createApi(fetchFn: Fetch = browserFetch): Api {
   const machine = (id: number) => `/api/machines/${encodeURIComponent(String(id))}`
+  const session = (id: number, name: string) => `${machine(id)}/sessions/${encodeURIComponent(name)}`
+  const profile = (id: number) => `/api/profiles/${encodeURIComponent(String(id))}`
   return {
     health: () => send(fetchFn, "GET", "/api/health", parseHealth),
     listMachines: () => send(fetchFn, "GET", "/api/machines", parseMachines),
@@ -478,10 +608,17 @@ export function createApi(fetchFn: Fetch = browserFetch): Api {
     rotateKey: (id) => send(fetchFn, "POST", `${machine(id)}/ssh/rotate`, parseRotation),
     resetKey: (id) => send(fetchFn, "POST", `${machine(id)}/ssh/reset`, parseEnrollment),
     listSessions: (id) => send(fetchFn, "GET", `${machine(id)}/sessions`, parseSessions),
-    createSession: (id, name) =>
-      send(fetchFn, "POST", `${machine(id)}/sessions`, parseSession, { name }),
-    killSession: (id, name) =>
-      send(fetchFn, "DELETE", `${machine(id)}/sessions/${encodeURIComponent(name)}`, nothing),
+    createSession: (id, { name, profile = null, folder = null }) =>
+      send(fetchFn, "POST", `${machine(id)}/sessions`, parseSession, { name, profile, folder }),
+    killSession: (id, name) => send(fetchFn, "DELETE", session(id, name), nothing),
+    restartSession: (id, name) => send(fetchFn, "POST", `${session(id, name)}/restart`, nothing),
+    sessionLinks: (id, name) => send(fetchFn, "GET", `${session(id, name)}/links`, parseLinks),
+    listProfiles: () => send(fetchFn, "GET", "/api/profiles", parseProfiles),
+    getProfile: (id) => send(fetchFn, "GET", profile(id), parseProfile),
+    createProfile: (input) => send(fetchFn, "POST", "/api/profiles", parseProfile, input),
+    updateProfile: (id, input) => send(fetchFn, "PUT", profile(id), parseProfile, input),
+    deleteProfile: (id) => send(fetchFn, "DELETE", profile(id), nothing),
+    resetProfile: (id) => send(fetchFn, "POST", `${profile(id)}/reset`, parseProfile),
   }
 }
 

@@ -17,6 +17,12 @@ export interface Tab {
 export type Active = string
 
 export const MACHINES: Active = "machines"
+export const PROFILES: Active = "profiles"
+
+/** The machines or the profiles page (not a terminal) is in front. */
+export function isPage(active: Active): boolean {
+  return active === MACHINES || active === PROFILES
+}
 const STORAGE_KEY = "lan-coders.tabs"
 
 export function tabKey(machine: number, session: string): string {
@@ -25,7 +31,8 @@ export function tabKey(machine: number, session: string): string {
 
 /** The tabs, and the one in front, after going to `route`. */
 export function follow(tabs: Tab[], route: Route): { tabs: Tab[]; active: Active } {
-  if (route.page !== "terminal") return { tabs, active: MACHINES }
+  if (route.page === "machines") return { tabs, active: MACHINES }
+  if (route.page === "profiles") return { tabs, active: PROFILES }
   const key = tabKey(route.machine, route.session)
   if (tabs.some((tab) => tab.key === key)) return { tabs, active: key }
   return { tabs: [...tabs, { key, machine: route.machine, session: route.session }], active: key }

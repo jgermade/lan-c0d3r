@@ -51,6 +51,25 @@ export const capabilitiesJson = (changes: Record<string, unknown> = {}) => ({
   docker_context: "colima",
   docker_contexts: ["colima", "default"],
   sleep: { method: "pmset", pmset: "/usr/bin/pmset" },
+  locale: "en_US.UTF-8",
+  keep_awake: { method: "caffeinate", caffeinate: "/usr/bin/caffeinate" },
+  ...changes,
+})
+
+/** The built-in Claude Code profile. */
+export const profileJson = (changes: Record<string, unknown> = {}) => ({
+  id: 1,
+  builtin: "claude",
+  name: "Claude Code",
+  program: "claude",
+  args: ["--remote-control", "{session} on {machine}"],
+  folder: "~",
+  env: {},
+  keep_awake: true,
+  login_hint: "The first time, Claude Code asks you to sign in.",
+  remote_hint: "Open the session named \u201c{session} on {machine}\u201d.",
+  created_at: 1,
+  updated_at: 1,
   ...changes,
 })
 

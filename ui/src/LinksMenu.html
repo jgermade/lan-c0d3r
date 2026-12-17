@@ -1,0 +1,223 @@
+<script :setup="{ api, machine, session }">
+  // The links on the screen of the terminal in front (session `session` on
+  // machine `machine`, its id), such as an agent's sign-in link: the
+  // terminal itself does not open links.
+  const { copyText } = await import("./clipboard")
+  const { linkView } = await import("./links")
+
+  let open = false
+  let busy = false
+  let links = []
+  let error = ""
+  // The link just copied, or the one that could not be.
+  let copied = ""
+  let copyFailed = ""
+
+  const load = async () => {
+    busy = true
+    error = ""
+    try {
+      links = await api.sessionLinks(machine, session)
+    } catch (failure) {
+      links = []
+      error = failure.message
+    } finally {
+      busy = false
+    }
+  }
+
+  // While open: Escape, or a click outside, closes it.
+  const onKey = (event) => {
+    if (event.key === "Escape") hide()
+  }
+  const onPointer = (event) => {
+    if (!$self(".links-menu")?.contains(event.target)) hide()
+  }
+  const hide = () => {
+    open = false
+    document.removeEventListener("keydown", onKey)
+    document.removeEventListener("pointerdown", onPointer)
+  }
+  const show = () => {
+    open = true
+    copied = ""
+    copyFailed = ""
+    document.addEventListener("keydown", onKey)
+    document.addEventListener("pointerdown", onPointer)
+    load()
+  }
+  $destroyed(hide)
+
+  // Another terminal came to the front: these links are not its.
+  $: if (machine && session) hide()
+
+  const copy = async (link) => {
+    const done = await copyText(link)
+    copied = done ? link : ""
+    copyFailed = done ? "" : link
+  }
+</script>
+
+<div class="links-menu">
+  <button
+    type="button"
+    class="toggle"
+    aria-haspopup="dialog"
+    :aria-expanded="open ? 'true' : 'false'"
+    title="Links on this terminal's screen"
+    @click="open ? hide() : show()"
+  >
+    Links
+  </button>
+  <div :if="open" class="popover" role="dialog" aria-label="Links on the screen">
+    <div class="top">
+      <span>On the screen of <strong>{{ session }}</strong>, latest first</span>
+      <button type="button" class="link" :disabled="busy" @click="load()">{{ busy ? "Looking…" : "Refresh" }}</button>
+    </div>
+    <p :if="error" class="bad" role="alert">{{ error }}</p>
+    <p :elseif="!busy && !links.length" class="muted">No links on the screen or in its recent lines.</p>
+    <ul :if="links.length">
+      <li :each="link in links" :key="link">
+        <div class="row">
+          <strong>{{ linkView(link).host || "not a web link" }}</strong>
+          <a :if="linkView(link).href" class="button" :href="linkView(link).href" target="_blank" rel="noopener noreferrer">
+            Open
+          </a>
+          <button type="button" @click="copy(link)">
+            {{ copied === link ? "Copied" : copyFailed === link ? "Copy failed" : "Copy" }}
+          </button>
+        </div>
+        <code :title="link">{{ link }}</code>
+      </li>
+    </ul>
+  </div>
+</div>
+
+<style scoped>
+  .links-menu {
+    position: relative;
+    flex: none;
+    padding-bottom: 0.375rem;
+  }
+  .toggle {
+    font: inherit;
+    font-size: 0.8125rem;
+    padding: 0.1875rem 0.625rem;
+    border: 1px solid #374151;
+    border-radius: 0.375rem;
+    background: #1f2937;
+    color: #e5e7eb;
+    cursor: pointer;
+  }
+  .toggle[aria-expanded="true"],
+  .toggle:hover {
+    background: #374151;
+  }
+  .popover {
+    position: absolute;
+    top: 100%;
+    right: 0;
+    z-index: 10;
+    width: min(30rem, calc(100vw - 1rem));
+    max-height: min(24rem, 70vh);
+    overflow-x: hidden;
+    overflow-y: auto;
+    box-sizing: border-box;
+    padding: 0.625rem 0.75rem;
+    border: 1px solid #374151;
+    border-radius: 0.5rem;
+    background: #111827;
+    color: #e5e7eb;
+    box-shadow: 0 6px 20px rgb(0 0 0 / 45%);
+    font-size: 0.8125rem;
+  }
+  .top {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 0.75rem;
+    color: #9ca3af;
+  }
+  .top strong {
+    color: #e5e7eb;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-weight: 500;
+  }
+  ul {
+    list-style: none;
+    margin: 0.5rem 0 0;
+    padding: 0;
+    display: grid;
+    /* A long link is cut short, not let to widen the list. */
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.5rem;
+  }
+  li {
+    padding: 0.375rem 0.5rem;
+    border: 1px solid #1f2937;
+    border-radius: 0.375rem;
+    background: #0b1120;
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .row strong {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+  }
+  code {
+    display: block;
+    margin-top: 0.25rem;
+    color: #9ca3af;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.75rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  p {
+    margin: 0.5rem 0 0;
+  }
+  .muted {
+    color: #9ca3af;
+  }
+  .bad {
+    color: #fca5a5;
+  }
+  li button,
+  .button {
+    font: inherit;
+    font-size: 0.75rem;
+    padding: 0.1875rem 0.5rem;
+    border: 1px solid #4b5563;
+    border-radius: 0.375rem;
+    background: #374151;
+    color: #f9fafb;
+    cursor: pointer;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+  .button {
+    background: #1d4ed8;
+    border-color: #1d4ed8;
+  }
+  button.link {
+    border: none;
+    background: none;
+    padding: 0;
+    color: #93c5fd;
+    text-decoration: underline;
+    cursor: pointer;
+    font: inherit;
+  }
+  button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+</style>

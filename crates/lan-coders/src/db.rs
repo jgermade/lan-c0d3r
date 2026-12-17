@@ -54,6 +54,23 @@ const MIGRATIONS: &[&str] = &[
         detected_at INTEGER NOT NULL,
         data        TEXT    NOT NULL
     ) STRICT;",
+    // 3: agent profiles (M4). `args` is a JSON array of strings, `env` a JSON
+    // object; `builtin` names a built-in profile. The built-ins are added by
+    // `agents::add_missing_builtins` when the database opens.
+    "CREATE TABLE agent_profiles (
+        id          INTEGER PRIMARY KEY,
+        builtin     TEXT    UNIQUE,
+        name        TEXT    NOT NULL UNIQUE,
+        program     TEXT    NOT NULL,
+        args        TEXT    NOT NULL,
+        folder      TEXT    NOT NULL,
+        env         TEXT    NOT NULL,
+        keep_awake  INTEGER NOT NULL,
+        login_hint  TEXT    NOT NULL,
+        remote_hint TEXT    NOT NULL,
+        created_at  INTEGER NOT NULL,
+        updated_at  INTEGER NOT NULL
+    ) STRICT;",
 ];
 
 /// Seconds since the Unix epoch.
@@ -126,6 +143,7 @@ impl Db {
         connection.pragma_update(None, "foreign_keys", true)?;
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
         migrate(&mut connection)?;
+        crate::agents::add_missing_builtins(&connection)?;
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
         })

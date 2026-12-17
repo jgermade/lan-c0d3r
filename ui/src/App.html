@@ -1,15 +1,18 @@
 <script :setup="{ api }">
+  const LinksMenu = await import("./LinksMenu.html")
   const MachinesPage = await import("./MachinesPage.html")
+  const ProfilesPage = await import("./ProfilesPage.html")
   const Terminal = await import("./Terminal.html")
-  const { parseRoute, sessionsHref, terminalHref } = await import("./routes")
-  const { MACHINES, close, follow, loadTabs, pageStorage, saveTabs, tabTitle, toneOf } = await import("./tabs")
+  const { PROFILES_HREF, parseRoute, sessionsHref, terminalHref } = await import("./routes")
+  const { MACHINES, PROFILES, close, follow, isPage, loadTabs, pageStorage, saveTabs, tabTitle, toneOf } =
+    await import("./tabs")
 
   // Open terminals, as tabs next to the machines page. A terminal connects the
   // first time its tab comes to the front, and stays attached while another
   // tab is in front: only closing its tab detaches it.
   const storage = pageStorage()
   let tabs = loadTabs(storage)
-  // MACHINES, or the key of the tab in front.
+  // MACHINES, PROFILES, or the key of the tab in front.
   let active = MACHINES
   // The machine whose sessions the machines page opens with.
   let sessionsFor = null
@@ -26,7 +29,8 @@
   const retitle = () => {
     const tab = tabFor(active)
     const name = tab ? names[tab.machine] : ""
-    document.title = tab ? `${tab.session}${name ? ` on ${name}` : ""} · lan-coders` : "lan-coders"
+    if (tab) document.title = `${tab.session}${name ? ` on ${name}` : ""} · lan-coders`
+    else document.title = active === PROFILES ? "Profiles · lan-coders" : "lan-coders"
   }
 
   const learnName = (id) => {
@@ -45,7 +49,7 @@
 
   const bringForward = (key) => {
     active = key
-    if (key !== MACHINES && !started[key]) started = { ...started, [key]: true }
+    if (!isPage(key) && !started[key]) started = { ...started, [key]: true }
     retitle()
     // On a narrow screen the bar scrolls: keep the tab in front in view.
     $tick().then(() => $self(".tab.current")?.scrollIntoView({ block: "nearest", inline: "nearest" }))
@@ -103,7 +107,7 @@
     })
 </script>
 
-<div class="app" :class.dark="active !== MACHINES">
+<div class="app" :class.dark="!isPage(active)">
   <nav class="bar" aria-label="Pages and open terminals">
     <span class="brand">lan-coders</span>
     <div class="tabs">
@@ -114,6 +118,14 @@
         :href="machinesHref()"
       >
         Machines
+      </a>
+      <a
+        class="tab"
+        :class.current="active === PROFILES"
+        :aria-current="active === PROFILES ? 'page' : null"
+        :href="PROFILES_HREF"
+      >
+        Profiles
       </a>
       <span :each="tab in tabs" :key="tab.key" class="tab terminal" :class.current="tab.key === active">
         <a
@@ -136,12 +148,21 @@
         </button>
       </span>
     </div>
+    <LinksMenu
+      :if="tabFor(active)"
+      :api
+      :machine="tabFor(active).machine"
+      :session="tabFor(active).session"
+    />
     <span :if="version" class="status">v{{ version }}</span>
     <span :elseif="serverDown" class="status down">server unreachable</span>
   </nav>
 
   <div :if="active === MACHINES" class="page">
     <MachinesPage :api :sessionsFor />
+  </div>
+  <div :elseif="active === PROFILES" class="page">
+    <ProfilesPage :api />
   </div>
   <div :each="tab in tabs" :key="tab.key" class="pane" :class.hidden="tab.key !== active">
     <Terminal

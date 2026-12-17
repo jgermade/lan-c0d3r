@@ -74,6 +74,7 @@ Cargo.toml                  # workspace; release profile tuned for size
 crates/lan-coders/          # library + the `lan-coders` binary
   build.rs                  # embeds ui/dist: ETags and precompressed variants
   src/access.rs             # SSH access: enrollment, pinning, detection, rotation, sleep
+  src/agents.rs             # agent profiles: validation, storage, built-ins, launch commands
   src/cli.rs                # command-line arguments
   src/db.rs                 # SQLite: one file, migrations, blocking-pool calls
   src/detect.rs             # capability detection: a fixed read-only script, its parser
@@ -87,6 +88,7 @@ crates/lan-coders/          # library + the `lan-coders` binary
   src/tmux.rs               # tmux sessions: strict names, exact-match commands
   src/web/                  # HTTP server: API, embedded UI, caching
   src/web/guard.rs          # Host and Origin checks on every request
+  src/web/profiles.rs       # /api/profiles
   src/web/sessions.rs       # /api/machines/{id}/sessions
   src/web/terminal.rs       # WebSocket <-> SSH PTY bridge (browser terminals)
   tests/                    # end-to-end tests over TCP
@@ -122,6 +124,8 @@ cargo zigbuild --release --target aarch64-unknown-linux-musl
   fails instead. `LAN_CODERS_UI_DIST` points it at another build directory.
 - The session and terminal tests run the real tmux, and on Linux util-linux `script`
   for PTYs; without tmux they skip themselves (CI installs it).
+- Tests never start a real agent: agent sessions in tests run `/bin/sh` profiles, and a
+  built-in profile is only started where detection did not find its program.
 - Cross-compiling tools, once per machine: `rustup target add
   aarch64-unknown-linux-musl`, `pip install ziglang`, `cargo install cargo-zigbuild
   --locked`.

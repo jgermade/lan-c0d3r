@@ -5,6 +5,7 @@ pub mod api;
 pub mod asset_meta;
 pub mod assets;
 pub mod guard;
+pub mod profiles;
 pub mod sessions;
 pub mod static_files;
 pub mod terminal;

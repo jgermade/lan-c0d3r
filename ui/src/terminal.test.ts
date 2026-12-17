@@ -136,10 +136,22 @@ describe("attach URLs and sessions", () => {
   })
 
   it("sessions are checked", () => {
-    const session = { name: "work", created_at: 1, activity_at: 2, attached: 0, windows: 1 }
+    const session = {
+      name: "work",
+      created_at: 1,
+      activity_at: 2,
+      attached: 0,
+      windows: 1,
+      running: false,
+      exit_status: 3,
+      profile: 1,
+      keep_awake: "full",
+    }
     expect(parseSessions([session])).toEqual([session])
     expect(() => parseSession({ ...session, name: "a b" })).toThrow()
     expect(() => parseSession({ ...session, attached: "0" })).toThrow()
+    expect(() => parseSession({ ...session, keep_awake: "always" })).toThrow()
+    expect(() => parseSession({ ...session, running: undefined })).toThrow()
     expect(() => parseSessions({})).toThrow()
   })
 })

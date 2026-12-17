@@ -1,22 +1,61 @@
-//! tmux sessions on a machine, as its SSH user: create, list, attach, kill.
+//! tmux sessions on a machine, as its SSH user: create, list, attach, kill,
+//! and for agents, restart and the links in their output.
 //!
 //! Session names are strict (STACK.md, security invariant 11), and commands
 //! name a session as `=NAME`, which tmux matches exactly: plain `NAME` would
-//! also match a longer name that starts with it.
+//! also match a longer name that starts with it. Window and pane commands
+//! take `=NAME:`, the session's current window (`=NAME` alone would be read
+//! as a window name).
 
 use std::time::Duration;
 
 use serde::Serialize;
 
-use crate::remote::{QuoteError, RemoteCommand};
+use crate::agents::{Awake, Launch};
+use crate::remote::{QuoteError, RemoteCommand, Script};
 use crate::ssh::{Session, SshError};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 
 /// What `list-sessions` prints per session. The name goes last, so a name
 /// with `|` in it (made outside lan-coders) cannot shift the other fields.
-const LIST_FORMAT: &str =
-    "#{session_created}|#{session_activity}|#{session_attached}|#{session_windows}|#{session_name}";
+/// The pane fields are those of the session's current pane; `@lc_profile`
+/// and `@lc_awake` are set by lan-coders when it starts an agent.
+const LIST_FORMAT: &str = "#{session_created}|#{session_activity}|#{session_attached}|\
+                           #{session_windows}|#{pane_dead}|#{pane_dead_status}|#{@lc_profile}|\
+                           #{@lc_awake}|#{session_name}";
+
+/// Starts a session: `/bin/sh -s -- TMUX NAME FOLDER PROFILE AWAKE ARGS…`.
+/// `ARGS` are `new-session`'s: `-e NAME=VALUE` options, then the agent's
+/// command (none for the user's shell). With a profile, the pane stays when
+/// the agent exits, so its exit status can be read, and the session records
+/// the profile and how it is kept awake. tmux runs the whole command list
+/// before it reaps a child, so an agent that exits at once is kept too.
+/// Exits with 3 when the folder is not there.
+pub const NEW_SESSION: &str = r#"set -eu
+tmux=$1 name=$2 folder=$3 profile=$4 awake=$5
+shift 5
+case $folder in
+  "~") folder=$HOME ;;
+  "~/"*) folder=$HOME/${folder#"~/"} ;;
+esac
+if [ ! -d "$folder" ]; then
+  echo "$folder is not a folder on this machine" >&2
+  exit 3
+fi
+if [ -z "$profile" ]; then
+  exec "$tmux" new-session -d -s "$name" -c "$folder" "$@"
+fi
+exec "$tmux" new-session -d -s "$name" -c "$folder" "$@" \; \
+  set-option -w -t "=$name:" remain-on-exit on \; \
+  set-option -t "=$name:" @lc_profile "$profile" \; \
+  set-option -t "=$name:" @lc_awake "$awake"
+"#;
+
+/// How many lines of a session's output `links` reads.
+const LINK_LINES: u32 = 2000;
+const MAX_LINKS: usize = 20;
+const MAX_LINK: usize = 4000;
 
 /// A letter or digit, then up to 39 letters, digits, `_` or `-`.
 pub fn is_valid_name(name: &str) -> bool {
@@ -34,6 +73,15 @@ pub struct TmuxSession {
     /// How many clients are attached right now.
     pub attached: u32,
     pub windows: u32,
+    /// `false` once the program in the current pane has exited (agents only:
+    /// a shell's session ends with its shell).
+    pub running: bool,
+    /// Once exited; tmux can take a moment to know it.
+    pub exit_status: Option<i32>,
+    /// The agent profile the session was started with.
+    pub profile: Option<i64>,
+    /// `full`, `idle` or `no`, for agent sessions.
+    pub keep_awake: Option<&'static str>,
 }
 
 #[derive(Debug)]
@@ -43,6 +91,10 @@ pub enum TmuxError {
     Exists,
     /// No session has that name.
     NotFound,
+    /// The folder to start in is not there.
+    NoFolder(String),
+    /// Restarting a session whose program still runs.
+    StillRunning,
     /// tmux failed: what it said.
     Failed(String),
 }
@@ -53,6 +105,8 @@ impl std::fmt::Display for TmuxError {
             TmuxError::Ssh(error) => error.fmt(f),
             TmuxError::Exists => f.write_str("a session with that name already exists"),
             TmuxError::NotFound => f.write_str("no session has that name"),
+            TmuxError::NoFolder(message) => f.write_str(message),
+            TmuxError::StillRunning => f.write_str("the session's program is still running"),
             TmuxError::Failed(message) => write!(f, "tmux: {message}"),
         }
     }
@@ -74,6 +128,20 @@ fn exact(name: &str) -> String {
     format!("={name}")
 }
 
+/// The session's current window or pane.
+fn current(name: &str) -> String {
+    format!("={name}:")
+}
+
+/// tmux reads an argument that ends in `;` as the end of a command, and one
+/// that ends in `\;` as ending in `;`: so a `\` goes before a final `;`.
+pub fn escape_semicolon(arg: &str) -> String {
+    match arg.strip_suffix(';') {
+        Some(rest) => format!("{rest}\\;"),
+        None => arg.to_string(),
+    }
+}
+
 pub fn list_command(tmux: &str) -> Result<RemoteCommand, QuoteError> {
     RemoteCommand::found_program(tmux)?
         .flag("list-sessions")
@@ -88,6 +156,74 @@ pub fn new_command(tmux: &str, name: &str) -> Result<RemoteCommand, QuoteError> 
         .flag("-d")
         .flag("-s")
         .arg(name)
+}
+
+/// What a new session runs, besides its name and folder.
+#[derive(Debug, Default)]
+pub struct NewSession<'a> {
+    /// `NAME=VALUE` for the session's environment.
+    pub env: &'a [String],
+    /// An agent: its profile id and how it is launched. `None`: the shell.
+    pub agent: Option<(i64, &'a Launch)>,
+}
+
+/// The `NEW_SESSION` script with its arguments.
+pub fn new_session_script(
+    tmux: &str,
+    name: &str,
+    folder: &str,
+    session: &NewSession<'_>,
+) -> Result<Script, QuoteError> {
+    let profile = session
+        .agent
+        .map(|(id, _)| id.to_string())
+        .unwrap_or_default();
+    let awake = session
+        .agent
+        .map(|(_, launch)| launch.awake.as_str())
+        .unwrap_or("");
+    let mut args: Vec<String> = vec![
+        tmux.into(),
+        name.into(),
+        folder.into(),
+        profile,
+        awake.into(),
+    ];
+    for pair in session.env {
+        args.push("-e".into());
+        args.push(escape_semicolon(pair));
+    }
+    if let Some((_, launch)) = session.agent {
+        args.extend(launch.argv.iter().map(|arg| escape_semicolon(arg)));
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    Script::new(NEW_SESSION, &args)
+}
+
+/// Runs an exited agent's command again.
+pub fn respawn_command(tmux: &str, name: &str) -> Result<RemoteCommand, QuoteError> {
+    RemoteCommand::found_program(tmux)?
+        .flag("respawn-pane")
+        .flag("-t")
+        .arg(&current(name))
+}
+
+/// The session's width, then its recent output with wrapped lines joined.
+pub fn capture_command(tmux: &str, name: &str) -> Result<RemoteCommand, QuoteError> {
+    RemoteCommand::found_program(tmux)?
+        .flag("display-message")
+        .flag("-p")
+        .flag("-t")
+        .arg(&current(name))?
+        .arg("#{pane_width}")?
+        .arg(";")?
+        .flag("capture-pane")
+        .flag("-p")
+        .flag("-J")
+        .flag("-t")
+        .arg(&current(name))?
+        .flag("-S")
+        .arg(&format!("-{LINK_LINES}"))
 }
 
 pub fn kill_command(tmux: &str, name: &str) -> Result<RemoteCommand, QuoteError> {
@@ -120,11 +256,20 @@ pub fn parse_list(stdout: &str) -> Vec<TmuxSession> {
     let mut sessions: Vec<TmuxSession> = stdout
         .lines()
         .filter_map(|line| {
-            let mut fields = line.splitn(5, '|');
+            let mut fields = line.splitn(9, '|');
             let created_at = fields.next()?.parse().ok()?;
             let activity_at = fields.next()?.parse().ok()?;
             let attached = fields.next()?.parse().ok()?;
             let windows = fields.next()?.parse().ok()?;
+            let dead = fields.next()? == "1";
+            let exit_status = fields.next()?.parse().ok();
+            let profile = fields.next()?.parse().ok().filter(|id: &i64| *id > 0);
+            let keep_awake = match fields.next()? {
+                "full" => Some(Awake::Full.as_str()),
+                "idle" => Some(Awake::Idle.as_str()),
+                "no" => Some(Awake::No.as_str()),
+                _ => None,
+            };
             let name = fields.next()?;
             is_valid_name(name).then(|| TmuxSession {
                 name: name.to_string(),
@@ -132,6 +277,10 @@ pub fn parse_list(stdout: &str) -> Vec<TmuxSession> {
                 activity_at,
                 attached,
                 windows,
+                running: !dead,
+                exit_status: if dead { exit_status } else { None },
+                profile,
+                keep_awake,
             })
         })
         .collect();
@@ -156,18 +305,148 @@ pub async fn list(session: &Session, tmux: &str) -> Result<Vec<TmuxSession>, Tmu
     Err(TmuxError::Failed(stderr))
 }
 
-pub async fn create(session: &Session, tmux: &str, name: &str) -> Result<(), TmuxError> {
+pub async fn create(
+    session: &Session,
+    tmux: &str,
+    name: &str,
+    folder: &str,
+    new: &NewSession<'_>,
+) -> Result<(), TmuxError> {
+    let script = new_session_script(tmux, name, folder, new)?;
+    let output = session.run_script(&script, TIMEOUT).await?;
+    if output.success() {
+        return Ok(());
+    }
+    let stderr = output.stderr_summary();
+    if output.status == Some(3) {
+        return Err(TmuxError::NoFolder(stderr));
+    }
+    if stderr.contains("duplicate session") {
+        return Err(TmuxError::Exists);
+    }
+    Err(TmuxError::Failed(stderr))
+}
+
+/// Runs an exited agent's command again, in the same pane.
+pub async fn respawn(session: &Session, tmux: &str, name: &str) -> Result<(), TmuxError> {
     let output = session
-        .exec(&new_command(tmux, name)?, None, TIMEOUT)
+        .exec(&respawn_command(tmux, name)?, None, TIMEOUT)
         .await?;
     if output.success() {
         return Ok(());
     }
     let stderr = output.stderr_summary();
-    if stderr.contains("duplicate session") {
-        return Err(TmuxError::Exists);
+    if stderr.contains("still active") {
+        return Err(TmuxError::StillRunning);
+    }
+    if stderr.contains("can't find") || no_server(&stderr) {
+        return Err(TmuxError::NotFound);
     }
     Err(TmuxError::Failed(stderr))
+}
+
+/// The web links in a session's recent output, the latest first.
+pub async fn links(session: &Session, tmux: &str, name: &str) -> Result<Vec<String>, TmuxError> {
+    let output = session
+        .exec(&capture_command(tmux, name)?, None, TIMEOUT)
+        .await?;
+    if !output.success() {
+        let stderr = output.stderr_summary();
+        if stderr.contains("can't find") || no_server(&stderr) {
+            return Err(TmuxError::NotFound);
+        }
+        return Err(TmuxError::Failed(stderr));
+    }
+    let text = output.stdout_text();
+    let (width, captured) = text.split_once('\n').unwrap_or((&text, ""));
+    Ok(find_links(captured, width.trim().parse().unwrap_or(0)))
+}
+
+/// A character that can be part of a URL (RFC 3986), minus `'`, which
+/// output uses to quote one.
+fn url_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "-._~:/?#[]@!$&()*+,;=%".contains(c)
+}
+
+/// The `http` and `https` URLs in `text`, the latest first, each once.
+///
+/// tmux has already joined the lines the terminal wrapped. A program can
+/// also break a long URL itself, at the screen's edge: so a URL that reaches
+/// the last column goes on into the next line when that line carries on at
+/// the same indent.
+pub fn find_links(text: &str, width: usize) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut found: Vec<String> = Vec::new();
+    let mut index = 0;
+    while index < lines.len() {
+        let line = lines[index];
+        let mut rest = line;
+        let mut skip_to = index + 1;
+        while let Some(start) = ["https://", "http://"]
+            .iter()
+            .filter_map(|scheme| rest.find(scheme))
+            .min()
+        {
+            let before = &rest[..start];
+            let mut url: String = rest[start..].chars().take_while(|c| url_char(*c)).collect();
+            rest = &rest[start + url.len()..];
+            // At the edge: carry on into the next lines.
+            let column = line.chars().count() - rest.chars().count();
+            let indent = if before.trim().is_empty() && rest.is_empty() {
+                line.chars().count() - url.chars().count()
+            } else {
+                0
+            };
+            let mut next = skip_to;
+            let mut at_edge = rest.is_empty() && width > 0 && column >= width;
+            while at_edge && next < lines.len() {
+                let following = lines[next];
+                let Some(body) = following.get(indent..) else {
+                    break;
+                };
+                if following[..indent].chars().any(|c| c != ' ')
+                    || !body.starts_with(|c: char| url_char(c))
+                {
+                    break;
+                }
+                let more: String = body.chars().take_while(|c| url_char(*c)).collect();
+                at_edge = more.len() == body.len() && following.chars().count() >= width;
+                url.push_str(&more);
+                next += 1;
+            }
+            if next > skip_to {
+                skip_to = next;
+            }
+            let url = trim_url(&url);
+            if url.len() > "https://".len() && url.len() <= MAX_LINK {
+                found.retain(|seen| seen != url);
+                found.push(url.to_string());
+            }
+        }
+        index = skip_to;
+    }
+    found.reverse();
+    found.truncate(MAX_LINKS);
+    found
+}
+
+/// Drops what usually ends a sentence rather than a URL: final punctuation,
+/// and closing brackets that were not opened in it.
+fn trim_url(url: &str) -> &str {
+    let mut url = url;
+    loop {
+        let Some(last) = url.chars().last() else {
+            return url;
+        };
+        let unopened = |open: char, close: char| {
+            last == close && url.matches(close).count() > url.matches(open).count()
+        };
+        if ".,;:!?".contains(last) || unopened('(', ')') || unopened('[', ']') {
+            url = &url[..url.len() - 1];
+        } else {
+            return url;
+        }
+    }
 }
 
 pub async fn kill(session: &Session, tmux: &str, name: &str) -> Result<(), TmuxError> {
@@ -236,27 +515,121 @@ mod tests {
     }
 
     #[test]
+    fn commands_for_agents() {
+        let tmux = "/usr/bin/tmux";
+        assert_eq!(
+            respawn_command(tmux, "work").unwrap().as_str(),
+            "'/usr/bin/tmux' respawn-pane -t '=work:'"
+        );
+        assert_eq!(
+            capture_command(tmux, "work").unwrap().as_str(),
+            "'/usr/bin/tmux' display-message -p -t '=work:' '#{pane_width}' ';' capture-pane -p \
+             -J -t '=work:' -S '-2000'"
+        );
+        assert_eq!(escape_semicolon("a;"), "a\\;");
+        assert_eq!(escape_semicolon("a\\;"), "a\\\\;");
+        assert_eq!(escape_semicolon("a;b"), "a;b");
+
+        let launch = Launch {
+            env: vec![],
+            argv: vec!["/bin/zsh".into(), "-c".into(), "x;".into()],
+            awake: Awake::Full,
+        };
+        let env = ["LANG=C.UTF-8".to_string()];
+        let script = new_session_script(
+            tmux,
+            "work",
+            "~/code",
+            &NewSession {
+                env: &env,
+                agent: Some((7, &launch)),
+            },
+        )
+        .unwrap();
+        assert_eq!(script.body, NEW_SESSION);
+        assert_eq!(
+            script.command.as_str(),
+            "/bin/sh -s -- '/usr/bin/tmux' 'work' '~/code' '7' 'full' '-e' 'LANG=C.UTF-8' \
+             '/bin/zsh' '-c' 'x\\;'"
+        );
+        let shell = new_session_script(tmux, "work", "~", &NewSession::default()).unwrap();
+        assert_eq!(
+            shell.command.as_str(),
+            "/bin/sh -s -- '/usr/bin/tmux' 'work' '~' '' ''"
+        );
+    }
+
+    #[test]
     fn lists_are_parsed_and_odd_names_left_out() {
-        let stdout = "1700000000|1700000100|2|3|work\n\
-                      1700000000|1700000000|0|1|with space\n\
-                      1700000000|1700000000|0|1|a|b\n\
+        let stdout = "1700000000|1700000100|2|3|0||||work\n\
+                      1700000000|1700000000|0|1|0||||with space\n\
+                      1700000000|1700000000|0|1|0||||a|b\n\
                       garbage\n\
-                      1600000000|1600000000|0|1|alpha\n";
+                      1600000000|1600000000|0|1|1|3|7|full|alpha\n\
+                      1600000000|1600000000|0|1|0||x|odd|beta\n";
         let sessions = parse_list(stdout);
         assert_eq!(
             sessions.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
-            ["alpha", "work"]
+            ["alpha", "beta", "work"]
         );
         assert_eq!(
-            sessions[1],
+            sessions[2],
             TmuxSession {
                 name: "work".into(),
                 created_at: 1700000000,
                 activity_at: 1700000100,
                 attached: 2,
                 windows: 3,
+                running: true,
+                exit_status: None,
+                profile: None,
+                keep_awake: None,
             }
         );
+        assert!(!sessions[0].running);
+        assert_eq!(sessions[0].exit_status, Some(3));
+        assert_eq!(sessions[0].profile, Some(7));
+        assert_eq!(sessions[0].keep_awake, Some("full"));
+        assert_eq!((sessions[1].profile, sessions[1].keep_awake), (None, None));
+    }
+
+    #[test]
+    fn links_are_found_whole() {
+        let text = "Browse to https://claude.ai/oauth/authorize?code=true&x=1.\n\
+                    (see https://example.com/a_(b)) and http://old.example/x, then\n\
+                    https://claude.ai/oauth/authorize?code=true&x=1\n\
+                    no link: https:// nor ftp://x.y\n";
+        assert_eq!(
+            find_links(text, 80),
+            [
+                "https://claude.ai/oauth/authorize?code=true&x=1",
+                "http://old.example/x",
+                "https://example.com/a_(b)",
+            ]
+        );
+
+        // Broken by the program at the screen's edge (20 columns), indented.
+        let broken = "  https://example.co\n  m/abcdefghijklmnop\n  /xyz\nnext line\n";
+        assert!(broken.lines().take(2).all(|line| line.len() == 20));
+        assert_eq!(
+            find_links(broken, 20),
+            ["https://example.com/abcdefghijklmnop/xyz"]
+        );
+        // Not at the edge: the next line is not part of it.
+        let short = "https://example.com\nfoo\n";
+        assert_eq!(find_links(short, 80), ["https://example.com"]);
+        assert_eq!(find_links(short, 0), ["https://example.com"]);
+        // A box border after the URL ends it.
+        assert_eq!(
+            find_links("\u{2502} https://example.com/x \u{2502}\n", 30),
+            ["https://example.com/x"]
+        );
+        let many: String = (0..30)
+            .map(|n| format!("https://example.com/{n}\n"))
+            .collect();
+        let links = find_links(&many, 80);
+        assert_eq!(links.len(), MAX_LINKS);
+        assert_eq!(links[0], "https://example.com/29");
     }
 
     /// Runs a command as the remote shell would, against a tmux server of
@@ -275,18 +648,201 @@ mod tests {
         )
     }
 
-    #[test]
-    fn the_commands_work_with_the_real_tmux() {
-        let Ok(found) = Command::new("sh").arg("-c").arg("command -v tmux").output() else {
-            return;
-        };
+    /// Runs a fixed script as `Session::run_script` does: on standard input.
+    fn run_script(script: &Script, dir: &std::path::Path) -> (Option<i32>, String) {
+        use std::io::Write;
+        let mut child = Command::new("sh")
+            .arg("-c")
+            .arg(script.command.as_str())
+            .env("TMUX_TMPDIR", dir)
+            .stdin(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(script.body.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    }
+
+    /// A folder for a tmux server of the test's own (`TMUX_TMPDIR`): the
+    /// server is stopped and the folder removed even if the test fails, or
+    /// a session left to remain on exit would keep its server running.
+    struct TmuxDir {
+        tmux: String,
+        path: std::path::PathBuf,
+    }
+
+    impl TmuxDir {
+        fn new(tmux: &str, name: &str) -> TmuxDir {
+            let path =
+                std::env::temp_dir().join(format!("lan-coders-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&path).unwrap();
+            TmuxDir {
+                tmux: tmux.to_string(),
+                path,
+            }
+        }
+    }
+
+    impl Drop for TmuxDir {
+        fn drop(&mut self) {
+            let _ = Command::new(&self.tmux)
+                .arg("kill-server")
+                .env("TMUX_TMPDIR", &self.path)
+                .output();
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn installed_tmux() -> Option<String> {
+        let found = Command::new("sh")
+            .arg("-c")
+            .arg("command -v tmux")
+            .output()
+            .ok()?;
         let tmux = String::from_utf8_lossy(&found.stdout).trim().to_string();
-        if tmux.is_empty() {
+        (!tmux.is_empty()).then_some(tmux)
+    }
+
+    fn wait_for(mut check: impl FnMut() -> bool) -> bool {
+        for _ in 0..200 {
+            if check() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
+    #[test]
+    fn an_agent_session_with_the_real_tmux() {
+        let Some(tmux) = installed_tmux() else {
             eprintln!("tmux is not installed: skipped");
             return;
-        }
-        let dir = std::env::temp_dir().join(format!("lan-coders-tmux-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        };
+        let server = TmuxDir::new(&tmux, "agent");
+        let dir = server.path.clone();
+        let folder = dir.join("work");
+        std::fs::create_dir_all(&folder).unwrap();
+        let folder = folder.to_str().unwrap().to_string();
+
+        // An "agent" that reports what it got, prints a link and exits with 3,
+        // launched as a profile is.
+        let agent = format!(
+            "printf '%s|%s|%s\\n' \"$LANG\" \"$PWD\" \"$1\" > {dir}/report; \
+             echo 'sign in at https://example.com/login?code=1'; exit 3",
+            dir = dir.display()
+        );
+        let profile = crate::agents::Profile {
+            id: 7,
+            builtin: None,
+            name: "test".into(),
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), agent, "zero".into(), "ends;".into()],
+            folder: folder.clone(),
+            env: Default::default(),
+            keep_awake: true,
+            login_hint: String::new(),
+            remote_hint: String::new(),
+            created_at: 0,
+            updated_at: 0,
+        };
+        let capabilities = crate::detect::Capabilities {
+            shell: Some("/bin/sh".into()),
+            locale: Some("C.UTF-8".into()),
+            ..Default::default()
+        };
+        let launch = crate::agents::launch(&profile, "box", "agent", &capabilities).unwrap();
+        let new = NewSession {
+            env: &launch.env,
+            agent: Some((7, &launch)),
+        };
+        let script = new_session_script(&tmux, "agent", &folder, &new).unwrap();
+        assert_eq!(run_script(&script, &dir).0, Some(0));
+        let (code, stderr) = run_script(&script, &dir);
+        assert!(
+            code != Some(0) && stderr.contains("duplicate session"),
+            "{stderr}"
+        );
+
+        let listed = || {
+            let (_, stdout, _) = run(&list_command(&tmux).unwrap(), &dir);
+            parse_list(&stdout).into_iter().find(|s| s.name == "agent")
+        };
+        // tmux marks the pane dead when its terminal closes, and knows the
+        // status a moment later, once it has reaped the child.
+        assert!(
+            wait_for(|| listed().is_some_and(|s| !s.running && s.exit_status.is_some())),
+            "the agent exits: {:?}",
+            listed()
+        );
+        let session = listed().unwrap();
+        assert_eq!(session.exit_status, Some(3));
+        assert_eq!(session.profile, Some(7));
+        assert_eq!(session.keep_awake, Some("no"));
+        let report = std::fs::read_to_string(dir.join("report")).unwrap();
+        assert_eq!(report.trim(), format!("C.UTF-8|{folder}|ends;"));
+
+        let (ok, stdout, _) = run(&capture_command(&tmux, "agent").unwrap(), &dir);
+        assert!(ok);
+        let (width, captured) = stdout.split_once('\n').unwrap();
+        assert!(width.parse::<usize>().unwrap() > 0);
+        assert_eq!(
+            find_links(captured, 80),
+            ["https://example.com/login?code=1"]
+        );
+
+        // Restarting runs it again: the report is written anew.
+        std::fs::remove_file(dir.join("report")).unwrap();
+        assert!(run(&respawn_command(&tmux, "agent").unwrap(), &dir).0);
+        assert!(wait_for(|| dir.join("report").exists()), "restarted");
+
+        // A running program is not restarted.
+        let long = Launch {
+            env: vec![],
+            argv: vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+            awake: Awake::Full,
+        };
+        let new = NewSession {
+            env: &[],
+            agent: Some((8, &long)),
+        };
+        let script = new_session_script(&tmux, "long", &folder, &new).unwrap();
+        assert_eq!(run_script(&script, &dir).0, Some(0));
+        let (ok, _, stderr) = run(&respawn_command(&tmux, "long").unwrap(), &dir);
+        assert!(!ok && stderr.contains("still active"), "{stderr}");
+
+        // A shell session starts in the folder; a missing folder is refused.
+        let shell = new_session_script(&tmux, "shell", &folder, &NewSession::default()).unwrap();
+        assert_eq!(run_script(&shell, &dir).0, Some(0));
+        let missing =
+            new_session_script(&tmux, "nope", "/no/such/folder", &NewSession::default()).unwrap();
+        let (code, stderr) = run_script(&missing, &dir);
+        assert_eq!(code, Some(3));
+        assert!(stderr.contains("is not a folder"), "{stderr}");
+        let names: Vec<String> = {
+            let (_, stdout, _) = run(&list_command(&tmux).unwrap(), &dir);
+            parse_list(&stdout).into_iter().map(|s| s.name).collect()
+        };
+        assert_eq!(names, ["agent", "long", "shell"]);
+    }
+
+    #[test]
+    fn the_commands_work_with_the_real_tmux() {
+        let Some(tmux) = installed_tmux() else {
+            eprintln!("tmux is not installed: skipped");
+            return;
+        };
+        let server = TmuxDir::new(&tmux, "tmux");
+        let dir = server.path.clone();
 
         let (ok, _, stderr) = run(&list_command(&tmux).unwrap(), &dir);
         assert!(!ok && no_server(&stderr), "{stderr}");
@@ -307,6 +863,5 @@ mod tests {
         let (ok, _, stderr) = run(&kill_command(&tmux, "work").unwrap(), &dir);
         assert!(!ok && stderr.contains("can't find session"), "{stderr}");
         assert!(run(&kill_command(&tmux, "work-2").unwrap(), &dir).0);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

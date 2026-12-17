@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { parseRoute, terminalHref } from "./routes"
-import { close, follow, loadTabs, MACHINES, saveTabs, tabKey, tabTitle, toneOf, type StorageLike, type Tab } from "./tabs"
+import { close, follow, isPage, loadTabs, MACHINES, PROFILES, saveTabs, tabKey, tabTitle, toneOf, type StorageLike, type Tab } from "./tabs"
 
 const tab = (machine: number, session: string): Tab => ({ key: tabKey(machine, session), machine, session })
 
@@ -34,6 +34,14 @@ describe("tabs", () => {
       expect(next.tabs, hash).toBe(tabs)
       expect(next.active, hash).toBe(MACHINES)
     }
+  })
+
+  it("keep the tabs on the profiles page", () => {
+    const tabs = [tab(1, "main")]
+    const next = follow(tabs, parseRoute("#/profiles"))
+    expect(next).toEqual({ tabs, active: PROFILES })
+    expect(isPage(PROFILES) && isPage(MACHINES)).toBe(true)
+    expect(isPage("1/main")).toBe(false)
   })
 
   it("bring the next tab forward when the one in front closes", () => {

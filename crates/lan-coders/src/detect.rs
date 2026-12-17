@@ -113,6 +113,45 @@ if docker=$(found docker); then
   say docker.contexts "$(limited "$docker" context ls --format '{{.Name}}' | tr '\n' ' ')"
 fi
 
+# A UTF-8 locale for sessions: tmux's server starts from a non-interactive
+# SSH session, which usually has no LANG.
+if locales=$(limited locale -a); then
+  utf8=""
+  for wanted in C.UTF-8 C.utf8 en_US.UTF-8 en_US.utf8; do
+    if printf '%s\n' "$locales" | grep -qx "$wanted"; then
+      utf8=$wanted
+      break
+    fi
+  done
+  if [ -z "$utf8" ]; then
+    utf8=$(printf '%s\n' "$locales" | grep -i -m 1 -E '^[A-Za-z0-9_.@-]+\.utf-?8$')
+  fi
+  if [ -n "$utf8" ]; then
+    say locale "$utf8"
+  fi
+fi
+
+# What keeps the machine awake while an agent runs. On Linux, polkit may
+# refuse the sleep lock to an SSH session and allow only the idle one.
+case "$os" in
+  Darwin)
+    if caffeinate=$(found caffeinate); then
+      say awake.caffeinate "$caffeinate"
+    fi
+    ;;
+  Linux)
+    if inhibit=$(found systemd-inhibit); then
+      for what in sleep:idle idle; do
+        if limited "$inhibit" --what="$what" --who=lan-coders --why=detection --mode=block true; then
+          say awake.inhibit "$inhibit"
+          say awake.what "$what"
+          break
+        fi
+      done
+    fi
+    ;;
+esac
+
 case "$os" in
   Darwin)
     if pmset=$(found pmset); then
@@ -150,6 +189,35 @@ pub struct Tools {
     pub brew: Option<Tool>,
 }
 
+/// What keeps the machine awake while an agent runs: the agent runs under it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "method", rename_all = "snake_case")]
+pub enum KeepAwake {
+    /// macOS: `caffeinate -s`, no system sleep (on AC power, as a Mac mini is).
+    Caffeinate { caffeinate: String },
+    /// Linux: `systemd-inhibit --mode=block`, holding `what`.
+    SystemdInhibit { inhibit: String, what: InhibitWhat },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InhibitWhat {
+    /// Neither sleep nor idle sleep: the machine stays up.
+    SleepAndIdle,
+    /// Only idle sleep (what polkit allows an SSH session by default):
+    /// a suspend asked for by hand or by the desktop still happens.
+    Idle,
+}
+
+impl InhibitWhat {
+    pub fn as_arg(self) -> &'static str {
+        match self {
+            InhibitWhat::SleepAndIdle => "--what=sleep:idle",
+            InhibitWhat::Idle => "--what=idle",
+        }
+    }
+}
+
 /// How lan-coders can put the machine to sleep.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "method", rename_all = "snake_case")]
@@ -184,6 +252,10 @@ pub struct Capabilities {
     pub docker_context: Option<String>,
     pub docker_contexts: Vec<String>,
     pub sleep: Option<SleepCommand>,
+    /// A UTF-8 locale the machine has, such as `C.UTF-8`: sessions get it as
+    /// `LANG`.
+    pub locale: Option<String>,
+    pub keep_awake: Option<KeepAwake>,
 }
 
 /// The script's output did not look like a finished run.
@@ -216,6 +288,15 @@ fn text(value: &str) -> Option<String> {
 
 fn path(value: &str) -> Option<String> {
     text(value).filter(|value| value.starts_with('/'))
+}
+
+/// A locale name as `locale -a` lists them, safe in an environment value.
+pub fn is_locale(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 40
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'@' | b'-'))
 }
 
 /// Reads the script's output. Unknown names are ignored, so that a newer
@@ -265,6 +346,22 @@ pub fn parse(output: &str) -> Result<Capabilities, ParseError> {
         }
         _ => None,
     };
+    let keep_awake = match (
+        get_path("awake.caffeinate"),
+        get_path("awake.inhibit"),
+        get("awake.what").as_deref(),
+    ) {
+        (Some(caffeinate), _, _) => Some(KeepAwake::Caffeinate { caffeinate }),
+        (None, Some(inhibit), Some("sleep:idle")) => Some(KeepAwake::SystemdInhibit {
+            inhibit,
+            what: InhibitWhat::SleepAndIdle,
+        }),
+        (None, Some(inhibit), Some("idle")) => Some(KeepAwake::SystemdInhibit {
+            inhibit,
+            what: InhibitWhat::Idle,
+        }),
+        _ => None,
+    };
 
     Ok(Capabilities {
         os,
@@ -293,6 +390,8 @@ pub fn parse(output: &str) -> Result<Capabilities, ParseError> {
             .map(str::to_string)
             .collect(),
         sleep,
+        locale: get("locale").filter(|locale| is_locale(locale)),
+        keep_awake,
     })
 }
 
@@ -380,6 +479,8 @@ colima.running=no
 docker.context=colima
 docker.contexts=colima default
 sleep.pmset=/usr/bin/pmset
+locale=en_US.UTF-8
+awake.caffeinate=/usr/bin/caffeinate
 done=yes
 ";
 
@@ -407,6 +508,49 @@ done=yes
                 pmset: "/usr/bin/pmset".into()
             })
         );
+        assert_eq!(capabilities.locale.as_deref(), Some("en_US.UTF-8"));
+        assert_eq!(
+            capabilities.keep_awake,
+            Some(KeepAwake::Caffeinate {
+                caffeinate: "/usr/bin/caffeinate".into()
+            })
+        );
+    }
+
+    #[test]
+    fn keep_awake_and_locale_on_linux() {
+        let base = "os=Linux\narch=x86_64\n";
+        let read = |extra: &str| parse(&format!("{base}{extra}done=yes\n")).unwrap();
+        assert_eq!(
+            read("awake.inhibit=/usr/bin/systemd-inhibit\nawake.what=sleep:idle\n").keep_awake,
+            Some(KeepAwake::SystemdInhibit {
+                inhibit: "/usr/bin/systemd-inhibit".into(),
+                what: InhibitWhat::SleepAndIdle
+            })
+        );
+        assert_eq!(
+            read("awake.inhibit=/usr/bin/systemd-inhibit\nawake.what=idle\n").keep_awake,
+            Some(KeepAwake::SystemdInhibit {
+                inhibit: "/usr/bin/systemd-inhibit".into(),
+                what: InhibitWhat::Idle
+            })
+        );
+        assert_eq!(
+            read("awake.inhibit=/usr/bin/systemd-inhibit\n").keep_awake,
+            None
+        );
+        assert_eq!(read("awake.what=idle\n").keep_awake, None);
+        assert_eq!(read("locale=C.UTF-8\n").locale.as_deref(), Some("C.UTF-8"));
+        assert_eq!(read("locale=C.UTF-8; id\n").locale, None);
+        assert_eq!(read("").locale, None);
+    }
+
+    #[test]
+    fn older_stored_capabilities_still_read() {
+        let old = r#"{"os":"linux","arch":"x86_64","tools":{}}"#;
+        let capabilities: Capabilities = serde_json::from_str(old).unwrap();
+        assert_eq!(capabilities.locale, None);
+        assert_eq!(capabilities.keep_awake, None);
     }
 
     #[test]

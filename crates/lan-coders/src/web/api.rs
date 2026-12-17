@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
 use super::static_files::CACHE_NONE;
-use super::{sessions, terminal};
+use super::{profiles, sessions, terminal};
 use crate::access::{Access, AccessError, Enrollment, Rotation, Summary};
 use crate::db::{Db, DbError};
 use crate::keys::PinError;
@@ -74,6 +74,19 @@ pub fn router(state: AppState) -> Router {
             get(sessions::list).post(sessions::create),
         )
         .route("/machines/{id}/sessions/{name}", delete(sessions::kill))
+        .route(
+            "/machines/{id}/sessions/{name}/restart",
+            post(sessions::restart),
+        )
+        .route("/machines/{id}/sessions/{name}/links", get(sessions::links))
+        .route("/profiles", get(profiles::list).post(profiles::create))
+        .route(
+            "/profiles/{id}",
+            get(profiles::get)
+                .put(profiles::update)
+                .delete(profiles::delete),
+        )
+        .route("/profiles/{id}/reset", post(profiles::reset))
         .route(
             "/machines/{id}/sessions/{name}/attach",
             get(terminal::attach),

@@ -234,12 +234,13 @@ Later:
 ### Terminal sessions
 
 With SSH set up and tmux found, select "Sessions" on the machine. Each session is a
-tmux session of the machine's user, running that user's login shell. "Start and open"
+tmux session of the machine's user, running that user's login shell (or an agent: see
+[Agent sessions](#agent-sessions)). "Start and open"
 starts one and opens it in a terminal tab in the browser; "Open" attaches to one that
 is already there. Session names are letters, digits, `_` and `-`, starting with a
 letter or digit.
 
-- Each open terminal is a tab in the bar at the top, next to "Machines". A terminal
+- Each open terminal is a tab in the bar at the top, next to "Machines" and "Profiles". A terminal
   stays attached while another tab is in front; closing its tab (×) detaches it. The
   dot on a tab is green when attached, amber while connecting, grey when not attached,
   and red when the session ended or the terminal failed. The tabs come back when you
@@ -256,6 +257,82 @@ letter or digit.
   shutdown (an N100 woken from shutdown has none).
 - lan-coders can only list, open and kill sessions whose names it would make itself.
   Sessions you start by hand with other names keep working, but do not show up.
+
+### Agent sessions
+
+A session can run an agent instead of the login shell: in "Sessions", pick it under
+"Run". What it runs comes from a **profile** (the "Profiles" tab). Two are built in:
+
+- **Claude Code**: `claude --remote-control "<session> on <machine>"`. The session shows
+  up under that name in the Claude app and at claude.ai/code, and you can also work in
+  it from the browser terminal.
+- **Antigravity CLI**: `agy --remote-control`.
+
+Agents run on the machine itself, as its dedicated user, in the folder you choose (the
+profile's, `~` by default). Containers come in a later milestone.
+
+1. **Install the agent as the machine's user**, following its own documentation (the
+   sign-in is per user, so install and sign in as the dedicated user, not your admin
+   user). Then select "Test and detect again" in lan-coders: the machine lists Claude
+   Code or Antigravity CLI once detection finds them, in the login shell's `PATH` or
+   in the usual places (`~/.local/bin`, Homebrew). Until then, the profile shows as
+   "not installed" and cannot start.
+2. **Sign in the first time, from the web terminal.** Start the session: the agent asks
+   you to sign in and shows a link. The terminal does not open links: select **Links**
+   in the bar, at the top right, to open or copy the links on the terminal's screen.
+   Sign in in the browser, then paste the code it gives you back into the terminal.
+   Answer its first-run questions (theme, trusting the folder, Remote Control) in the
+   terminal too. The sign-in stays on the machine; lan-coders never stores it.
+   - Claude Code's Remote Control needs a claude.ai subscription (Pro, Max, Team or
+     Enterprise) sign-in, not an API key.
+   - Antigravity CLI signs in with a Google account; on a Workspace account, its admin
+     has to allow Remote Control.
+3. **When the agent exits**, its session stays, with the agent's last output and
+   "Pane is dead" at the bottom. The sessions list shows "exited (status N)", and
+   **Restart** runs it again in the same session. "Kill" ends the session.
+
+Profiles:
+
+- A built-in profile can be edited, and **Reset** puts it back as lan-coders ships it.
+  It cannot be deleted. Profiles you add can be deleted; their sessions keep running.
+- A profile runs one program with its arguments, one per line, passed as they are: no
+  shell reads them. `{session}` and `{machine}` stand for the session's and the
+  machine's names. A program named `claude` or `agy` runs where detection found it;
+  another one is an absolute path, or a command the login shell finds.
+- **Environment variables** are not for keys or tokens: the gateway stores them as they
+  are, and the machine's process list shows them. Sign in on the machine instead.
+- Sessions get `LANG` set to a UTF-8 locale the machine has (detection picks it), unless
+  the profile sets `LANG` itself.
+
+**Keeping the machine awake.** With "Keep the machine awake while it runs" on (the
+default), the agent runs under `caffeinate -s` on macOS and under `systemd-inhibit` on
+Linux, so the machine does not go to sleep while it works. The lock ends with the agent:
+an exited agent no longer keeps the machine awake. The sessions panel says what the
+machine allows:
+
+- **macOS**: `caffeinate -s` holds off system sleep while on AC power, as a Mac mini
+  always is. The display can still sleep.
+- **Linux**: logind's polkit policy lets an SSH session hold off idle sleep, but not
+  block sleep: a suspend asked for on the machine (or by its desktop) still happens.
+  To let the dedicated user block sleep too, add a polkit rule as your admin user,
+  on systems whose polkit reads JavaScript rules (polkit 0.106 or later, as on
+  Ubuntu 24.04). Create `/etc/polkit-1/rules.d/50-lan-coders.rules` (`coder` being
+  the machine's user):
+
+  ```js
+  polkit.addRule(function (action, subject) {
+    if (action.id === "org.freedesktop.login1.inhibit-block-sleep" && subject.user === "coder") {
+      return polkit.Result.YES;
+    }
+  });
+  ```
+
+  polkit reads it at once. Then select "Test and detect again": the sessions panel says
+  that systemd-inhibit keeps the machine awake.
+
+Without a way to keep it awake, or with the option off, the machine may sleep while
+the agent works: on wake, the session is still there, and the agent goes on (or
+reconnects) as it would after any sleep.
 
 ### What the status check does
 

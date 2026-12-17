@@ -2,6 +2,7 @@
 //! gateway. See `STACK.md` and the latest `ROADMAP/` directory.
 
 pub mod access;
+pub mod agents;
 pub mod cli;
 pub mod db;
 pub mod detect;

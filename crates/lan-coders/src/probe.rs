@@ -497,13 +497,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_closed_port_is_no_ssh() {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .await
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let status = probe("127.0.0.1", port).await;
+        // Port 1 (tcpmux): nothing listens there, and no test can take it,
+        // unlike a free port that another test may bind in the meantime.
+        let status = probe("127.0.0.1", 1).await;
         assert_eq!(status.state, Reachability::NoSsh, "{status:?}");
         assert!(status.detail.unwrap().contains("refused"));
     }

@@ -11,7 +11,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use crate::db::{Db, DbError};
-use crate::detect::{self, Detected, SleepCommand};
+use crate::detect::{self, Capabilities, Detected, SleepCommand};
 use crate::keys::{self, HostKeys, KeyRole, MachineKey, PinError};
 use crate::machines::{Machine, StoreError};
 use crate::remote::{self, QuoteError, RemoteCommand, Script};
@@ -521,23 +521,33 @@ impl Access {
 
     /// Where detection found tmux on the machine.
     pub async fn tmux_path(&self, machine: &Machine) -> Result<String, AccessError> {
+        Ok(self.tmux_and_capabilities(machine).await?.0)
+    }
+
+    /// Where detection found tmux, with the rest of what it found.
+    pub async fn tmux_and_capabilities(
+        &self,
+        machine: &Machine,
+    ) -> Result<(String, Capabilities), AccessError> {
         let detected = self.db.capabilities(machine.id).await?.ok_or_else(|| {
             AccessError::Unsupported(
                 "detect the machine first: lan-coders looks for tmux then".into(),
             )
         })?;
-        detected
+        let tmux = detected
             .capabilities
             .tools
             .tmux
-            .map(|tool| tool.path)
+            .as_ref()
+            .map(|tool| tool.path.clone())
             .ok_or_else(|| {
                 AccessError::Unsupported(
                     "tmux was not found on this machine: install it (see docs/machine-setup.md), \
                      then detect again"
                         .into(),
                 )
-            })
+            })?;
+        Ok((tmux, detected.capabilities))
     }
 
     /// Puts the machine to sleep the way detection found.
