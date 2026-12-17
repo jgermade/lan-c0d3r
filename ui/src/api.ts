@@ -21,6 +21,72 @@ export interface MachineStatus {
   waking: boolean
 }
 
+export type SshState = "needs_host_key" | "host_key_changed" | "needs_key" | "ready"
+
+export interface Tool {
+  path: string
+  version: string | null
+}
+
+export const TOOL_NAMES = ["tmux", "colima", "docker", "claude", "agy", "brew"] as const
+export type ToolName = (typeof TOOL_NAMES)[number]
+
+export type SleepCommand =
+  | { method: "pmset"; pmset: string }
+  | { method: "sudo_systemctl"; sudo: string; systemctl: string }
+
+/** What detection found on a machine. */
+export interface Capabilities {
+  detected_at: number
+  os: string
+  os_name: string | null
+  os_version: string | null
+  kernel: string | null
+  arch: string
+  hostname: string | null
+  user: string | null
+  admin: boolean
+  shell: string | null
+  console_user: string | null
+  tools: Record<ToolName, Tool | null>
+  colima_running: boolean | null
+  docker_context: string | null
+  docker_contexts: string[]
+  sleep: SleepCommand | null
+}
+
+export interface SshSummary {
+  state: SshState
+  key_verified_at: number | null
+  capabilities: Capabilities | null
+}
+
+/** Fingerprints of the machine's host key: the pinned one, and the one it showed. */
+export interface HostKeyInfo {
+  pinned: string | null
+  pinned_at: number | null
+  offered: string | null
+  offered_at: number | null
+}
+
+/** Everything needed to set up a machine's SSH access. */
+export interface Enrollment extends SshSummary {
+  public_key: string
+  key_fingerprint: string
+  key_created_at: number
+  line: string | null
+  install_command: string | null
+  gateway_address: string | null
+  gateway_address_error: string | null
+  host_key: HostKeyInfo
+  fingerprint_command: string
+}
+
+export interface Rotation {
+  removed_lines: number
+  warning: string | null
+}
+
 export interface Machine {
   id: number
   name: string
@@ -34,6 +100,7 @@ export interface Machine {
   created_at: number
   updated_at: number
   status: MachineStatus
+  ssh: SshSummary
 }
 
 /** What `POST /api/machines` and `PUT /api/machines/{id}` take. */
@@ -53,16 +120,21 @@ export interface WakeReport {
   failed: { target: string; error: string }[]
 }
 
-/** An error the server reported, with the input field at fault if any. */
+/**
+ * An error the server reported, with the input field at fault if any, and a
+ * code for SSH failures (`host_key_changed`, `key_refused`, `unreachable`…).
+ */
 export class ApiError extends Error {
   readonly status: number
   readonly field: string | null
+  readonly code: string | null
 
-  constructor(status: number, message: string, field: string | null = null) {
+  constructor(status: number, message: string, field: string | null = null, code: string | null = null) {
     super(message)
     this.name = "ApiError"
     this.status = status
     this.field = field
+    this.code = code
   }
 }
 
@@ -123,6 +195,103 @@ export function parseStatus(value: unknown): MachineStatus {
   }
 }
 
+const SSH_STATES: readonly string[] = ["needs_host_key", "host_key_changed", "needs_key", "ready"]
+const isSshState = (value: unknown): value is SshState => isString(value) && SSH_STATES.includes(value)
+const isStringList = (value: unknown): value is string[] => Array.isArray(value) && value.every(isString)
+
+function parseTool(value: unknown): Tool | null {
+  if (value === null) return null
+  if (!isObject(value)) fail("a tool is not an object")
+  return {
+    path: field(value, "path", isString, "a string"),
+    version: field(value, "version", orNull(isString), "a string or null"),
+  }
+}
+
+function parseSleep(value: unknown): SleepCommand | null {
+  if (value === null) return null
+  if (!isObject(value)) fail("sleep is not an object")
+  if (value.method === "pmset") return { method: "pmset", pmset: field(value, "pmset", isString, "a string") }
+  if (value.method === "sudo_systemctl") {
+    return {
+      method: "sudo_systemctl",
+      sudo: field(value, "sudo", isString, "a string"),
+      systemctl: field(value, "systemctl", isString, "a string"),
+    }
+  }
+  fail("sleep has an unknown method")
+}
+
+export function parseCapabilities(value: unknown): Capabilities | null {
+  if (value === null) return null
+  if (!isObject(value)) fail("capabilities is not an object")
+  const tools = value.tools
+  if (!isObject(tools)) fail("tools is not an object")
+  const text = (name: string) => field(value, name, orNull(isString), "a string or null")
+  return {
+    detected_at: field(value, "detected_at", isNumber, "a number"),
+    os: field(value, "os", isString, "a string"),
+    os_name: text("os_name"),
+    os_version: text("os_version"),
+    kernel: text("kernel"),
+    arch: field(value, "arch", isString, "a string"),
+    hostname: text("hostname"),
+    user: text("user"),
+    admin: field(value, "admin", isBoolean, "a boolean"),
+    shell: text("shell"),
+    console_user: text("console_user"),
+    tools: Object.fromEntries(TOOL_NAMES.map((name) => [name, parseTool(tools[name] ?? null)])) as Record<
+      ToolName,
+      Tool | null
+    >,
+    colima_running: field(value, "colima_running", orNull(isBoolean), "a boolean or null"),
+    docker_context: text("docker_context"),
+    docker_contexts: field(value, "docker_contexts", isStringList, "a list of strings"),
+    sleep: parseSleep(value.sleep ?? null),
+  }
+}
+
+export function parseSshSummary(value: unknown): SshSummary {
+  if (!isObject(value)) fail("ssh is not an object")
+  return {
+    state: field(value, "state", isSshState, "a known SSH state"),
+    key_verified_at: field(value, "key_verified_at", orNull(isNumber), "a number or null"),
+    capabilities: parseCapabilities(value.capabilities ?? null),
+  }
+}
+
+export function parseEnrollment(value: unknown): Enrollment {
+  if (!isObject(value)) fail("enrollment is not an object")
+  const host = value.host_key
+  if (!isObject(host)) fail("host_key is not an object")
+  const text = (name: string) => field(value, name, orNull(isString), "a string or null")
+  return {
+    ...parseSshSummary(value),
+    public_key: field(value, "public_key", isString, "a string"),
+    key_fingerprint: field(value, "key_fingerprint", isString, "a string"),
+    key_created_at: field(value, "key_created_at", isNumber, "a number"),
+    line: text("line"),
+    install_command: text("install_command"),
+    gateway_address: text("gateway_address"),
+    gateway_address_error: text("gateway_address_error"),
+    host_key: {
+      pinned: field(host, "pinned", orNull(isString), "a string or null"),
+      pinned_at: field(host, "pinned_at", orNull(isNumber), "a number or null"),
+      offered: field(host, "offered", orNull(isString), "a string or null"),
+      offered_at: field(host, "offered_at", orNull(isNumber), "a number or null"),
+    },
+    fingerprint_command: field(value, "fingerprint_command", isString, "a string"),
+  }
+}
+
+export function parseRotation(value: unknown): Rotation {
+  if (!isObject(value)) fail("rotation is not an object")
+  return {
+    removed_lines: field(value, "removed_lines", isNumber, "a number"),
+    warning: field(value, "warning", orNull(isString), "a string or null"),
+  }
+}
+
 export function parseMachine(value: unknown): Machine {
   if (!isObject(value)) fail("machine is not an object")
   return {
@@ -138,6 +307,7 @@ export function parseMachine(value: unknown): Machine {
     created_at: field(value, "created_at", isNumber, "a number"),
     updated_at: field(value, "updated_at", isNumber, "a number"),
     status: parseStatus(value.status),
+    ssh: parseSshSummary(value.ssh),
   }
 }
 
@@ -167,7 +337,12 @@ export function parseWakeReport(value: unknown): WakeReport {
 /** Turns an error response into an `ApiError`. */
 export function errorFrom(status: number, body: unknown): ApiError {
   if (isObject(body) && typeof body.error === "string") {
-    return new ApiError(status, body.error, typeof body.field === "string" ? body.field : null)
+    return new ApiError(
+      status,
+      body.error,
+      typeof body.field === "string" ? body.field : null,
+      typeof body.code === "string" ? body.code : null,
+    )
   }
   return new ApiError(status, `the server answered HTTP ${status}`)
 }
@@ -212,9 +387,18 @@ export interface Api {
   getMachine(id: number): Promise<Machine>
   createMachine(input: MachineInput): Promise<Machine>
   updateMachine(id: number, input: MachineInput): Promise<Machine>
-  deleteMachine(id: number): Promise<void>
+  /** With `removeLine`, lan-coders' line is removed from the machine first. */
+  deleteMachine(id: number, removeLine?: boolean): Promise<void>
   wakeMachine(id: number): Promise<WakeReport>
   checkMachine(id: number): Promise<Machine>
+  sleepMachine(id: number): Promise<void>
+  getSsh(id: number): Promise<Enrollment>
+  scanHostKey(id: number): Promise<Enrollment>
+  /** Pins the fetched host key; `fingerprint` is the one the user compared. */
+  pinHostKey(id: number, fingerprint: string): Promise<Enrollment>
+  detect(id: number): Promise<Enrollment>
+  rotateKey(id: number): Promise<Rotation>
+  resetKey(id: number): Promise<Enrollment>
 }
 
 export function createApi(fetchFn: Fetch = browserFetch): Api {
@@ -225,9 +409,18 @@ export function createApi(fetchFn: Fetch = browserFetch): Api {
     getMachine: (id) => send(fetchFn, "GET", machine(id), parseMachine),
     createMachine: (input) => send(fetchFn, "POST", "/api/machines", parseMachine, input),
     updateMachine: (id, input) => send(fetchFn, "PUT", machine(id), parseMachine, input),
-    deleteMachine: (id) => send(fetchFn, "DELETE", machine(id), nothing),
+    deleteMachine: (id, removeLine = false) =>
+      send(fetchFn, "DELETE", removeLine ? `${machine(id)}?remove_line=true` : machine(id), nothing),
     wakeMachine: (id) => send(fetchFn, "POST", `${machine(id)}/wake`, parseWakeReport),
     checkMachine: (id) => send(fetchFn, "POST", `${machine(id)}/check`, parseMachine),
+    sleepMachine: (id) => send(fetchFn, "POST", `${machine(id)}/sleep`, nothing),
+    getSsh: (id) => send(fetchFn, "GET", `${machine(id)}/ssh`, parseEnrollment),
+    scanHostKey: (id) => send(fetchFn, "POST", `${machine(id)}/ssh/scan`, parseEnrollment),
+    pinHostKey: (id, fingerprint) =>
+      send(fetchFn, "POST", `${machine(id)}/ssh/pin`, parseEnrollment, { fingerprint }),
+    detect: (id) => send(fetchFn, "POST", `${machine(id)}/ssh/detect`, parseEnrollment),
+    rotateKey: (id) => send(fetchFn, "POST", `${machine(id)}/ssh/rotate`, parseRotation),
+    resetKey: (id) => send(fetchFn, "POST", `${machine(id)}/ssh/reset`, parseEnrollment),
   }
 }
 

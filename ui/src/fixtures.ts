@@ -22,5 +22,50 @@ export const machineJson = (changes: Record<string, unknown> = {}) => ({
     seen_mac: null,
     waking: false,
   },
+  ssh: { state: "needs_host_key", key_verified_at: null, capabilities: null },
+  ...changes,
+})
+
+/** What detection reports for a Mac mini. */
+export const capabilitiesJson = (changes: Record<string, unknown> = {}) => ({
+  detected_at: 100,
+  os: "macos",
+  os_name: "macOS",
+  os_version: "26.1",
+  kernel: "25.0.0",
+  arch: "arm64",
+  hostname: "mini.local",
+  user: "coder",
+  admin: false,
+  shell: "/bin/zsh",
+  console_user: "root",
+  tools: {
+    tmux: { path: "/opt/homebrew/bin/tmux", version: "tmux 3.5a" },
+    colima: { path: "/opt/homebrew/bin/colima", version: "colima version 0.9.1" },
+    docker: { path: "/opt/homebrew/bin/docker", version: "Docker version 28.3.0, build 38b7060" },
+    claude: { path: "/Users/coder/.local/bin/claude", version: "2.0.31 (Claude Code)" },
+    agy: null,
+    brew: { path: "/opt/homebrew/bin/brew", version: "Homebrew 4.6.0" },
+  },
+  colima_running: false,
+  docker_context: "colima",
+  docker_contexts: ["colima", "default"],
+  sleep: { method: "pmset", pmset: "/usr/bin/pmset" },
+  ...changes,
+})
+
+export const enrollmentJson = (changes: Record<string, unknown> = {}) => ({
+  state: "needs_host_key",
+  key_verified_at: null,
+  capabilities: null,
+  public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKEY lan-coders:0123456789ab:1",
+  key_fingerprint: "SHA256:client",
+  key_created_at: 1,
+  line: 'from="192.168.1.2",restrict,pty ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKEY lan-coders:0123456789ab:1',
+  install_command: "umask 077; mkdir -p ~/.ssh; …",
+  gateway_address: "192.168.1.2",
+  gateway_address_error: null,
+  host_key: { pinned: null, pinned_at: null, offered: null, offered_at: null },
+  fingerprint_command: "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub",
   ...changes,
 })

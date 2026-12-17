@@ -1,6 +1,19 @@
 <script :setup="{ api }">
   const MachineForm = await import("./MachineForm.html")
-  const { inputWith, macHint, sshTarget, statusDetail, statusView, wakeBlocker } = await import("./machines")
+  const SshPanel = await import("./SshPanel.html")
+  const {
+    canRemoveLine,
+    inputWith,
+    macHint,
+    platformLabel,
+    sleepBlocker,
+    sshTarget,
+    sshView,
+    statusDetail,
+    statusView,
+    toolSummary,
+    wakeBlocker,
+  } = await import("./machines")
 
   let machines = []
   let loaded = false
@@ -11,6 +24,8 @@
   let noticeIsError = false
   // Machine id -> the action in flight.
   let busy = {}
+  // The machine whose SSH panel is open, by id.
+  let sshFor = null
   let now = Date.now() / 1000
 
   const say = (message, isError = false) => {
@@ -102,14 +117,44 @@
       say(`${machine.name}: MAC address set to ${mac}.`)
     })
 
+  const sleep = (machine) => {
+    if (!window.confirm(`Put ${machine.name} to sleep? What runs on it pauses until it wakes.`)) return
+    return track(machine, "sleep", async () => {
+      await api.sleepMachine(machine.id)
+      say(`${machine.name} is going to sleep.`)
+      await refresh()
+    })
+  }
+
+  // With SSH working, lan-coders removes its own line from the machine
+  // first; if it cannot, the user decides whether to delete anyway.
   const remove = (machine) => {
-    if (!window.confirm(`Delete ${machine.name}? This only removes it from lan-coders.`)) return
+    const withLine = canRemoveLine(machine)
+    const question = withLine
+      ? `Delete ${machine.name}? lan-coders also removes its line from ~/.ssh/authorized_keys on the machine.`
+      : `Delete ${machine.name}? If you added lan-coders' line on the machine, it stays there: remove it by hand.`
+    if (!window.confirm(question)) return
     return track(machine, "delete", async () => {
-      await api.deleteMachine(machine.id)
+      try {
+        await api.deleteMachine(machine.id, withLine)
+      } catch (error) {
+        if (!withLine || error.status === 0) throw error
+        const anyway =
+          `Could not remove the line from ${machine.name}: ${error.message}\n\n` +
+          "Delete it from lan-coders anyway? The line stays on the machine; it ends in " +
+          `"lan-coders:…:${machine.id}".`
+        if (!window.confirm(anyway)) return
+        await api.deleteMachine(machine.id, false)
+      }
       if (editing && editing !== "new" && editing.id === machine.id) editing = null
+      if (sshFor === machine.id) sshFor = null
       say(`${machine.name} deleted.`)
       await refresh()
     })
+  }
+
+  const toggleSsh = (machine) => {
+    sshFor = sshFor === machine.id ? null : machine.id
   }
 
   // Closing the form first makes a fresh one, filled from this machine.
@@ -154,7 +199,10 @@
     <li :each="machine in machines" :key="machine.id" class="machine">
       <div class="head">
         <strong class="name">{{ machine.name }}</strong>
-        <span class="pill" :class="statusView(machine.status).tone">{{ statusView(machine.status).label }}</span>
+        <span class="pills">
+          <span class="pill" :class="sshView(machine.ssh).tone">{{ sshView(machine.ssh).label }}</span>
+          <span class="pill" :class="statusView(machine.status).tone">{{ statusView(machine.status).label }}</span>
+        </span>
       </div>
       <div class="target">{{ sshTarget(machine) }}</div>
       <div class="meta">
@@ -163,6 +211,14 @@
         <span>· {{ machine.power_method === "wol" ? "Wake-on-LAN" : "powered on by hand" }}</span>
       </div>
       <div :if="statusDetail(machine.status, now)" class="detail">{{ statusDetail(machine.status, now) }}</div>
+      <div :if="machine.ssh.capabilities" class="detail">
+        {{ platformLabel(machine.ssh.capabilities) }}<span :if="toolSummary(machine.ssh.capabilities).found.length">
+          · {{ toolSummary(machine.ssh.capabilities).found.join(", ") }}</span><span :if="toolSummary(machine.ssh.capabilities).missing.length" class="missing">
+          · no {{ toolSummary(machine.ssh.capabilities).missing.join(", ") }}</span>
+      </div>
+      <p :if="machine.ssh.state === 'host_key_changed'" class="hint bad">
+        This machine showed a different host key, so lan-coders refuses to connect to it. Open SSH to check it.
+      </p>
 
       <p :if="macHint(machine)?.kind === 'suggest'" class="hint">
         The gateway sees this machine as <code>{{ macHint(machine).mac }}</code>.
@@ -185,12 +241,30 @@
         >
           {{ busy[machine.id] === "wake" ? "Waking…" : "Wake" }}
         </button>
+        <button
+          type="button"
+          :disabled="!!busy[machine.id] || !!sleepBlocker(machine)"
+          :title="sleepBlocker(machine) || 'Put the machine to sleep over SSH'"
+          @click="sleep(machine)"
+        >
+          {{ busy[machine.id] === "sleep" ? "Sleeping…" : "Sleep" }}
+        </button>
         <button type="button" :disabled="!!busy[machine.id]" @click="check(machine)">
           {{ busy[machine.id] === "check" ? "Checking…" : "Check now" }}
+        </button>
+        <button
+          type="button"
+          :class.primary="machine.ssh.state !== 'ready' && sshFor !== machine.id"
+          :aria-expanded="sshFor === machine.id"
+          @click="toggleSsh(machine)"
+        >
+          {{ machine.ssh.state === "ready" ? "SSH" : "Set up SSH" }}
         </button>
         <button type="button" :disabled="!!busy[machine.id]" @click="open(machine)">Edit</button>
         <button type="button" class="danger" :disabled="!!busy[machine.id]" @click="remove(machine)">Delete</button>
       </div>
+
+      <SshPanel :if="sshFor === machine.id" :api :machine @changed="refresh()" @close="sshFor = null" />
     </li>
   </ul>
 </section>
@@ -229,6 +303,11 @@
   .name {
     font-size: 1rem;
   }
+  .pills {
+    display: flex;
+    gap: 0.375rem;
+  }
+
   .target {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     font-size: 0.875rem;
@@ -267,6 +346,10 @@
     background: #dbeafe;
     color: #1e40af;
   }
+  .bad {
+    background: #fee2e2;
+    color: #991b1b;
+  }
   .muted {
     background: #f9fafb;
     color: #6b7280;
@@ -282,6 +365,10 @@
   .hint.warn {
     background: #fffbeb;
     color: #92400e;
+  }
+  .hint.bad {
+    background: #fef2f2;
+    color: #991b1b;
   }
   .actions {
     display: flex;

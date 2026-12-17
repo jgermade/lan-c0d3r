@@ -1,0 +1,195 @@
+import { describe, expect, it } from "vitest"
+import { ApiError, createApi, parseCapabilities, parseEnrollment, parseMachine, type Fetch } from "./api"
+import { copyText } from "./clipboard"
+import { capabilitiesJson, enrollmentJson, machineJson } from "./fixtures"
+import {
+  canRemoveLine,
+  capabilityNotes,
+  platformLabel,
+  sleepBlocker,
+  sshErrorHint,
+  sshView,
+  toolSummary,
+  toolViews,
+  versionNumber,
+} from "./machines"
+
+const jsonResponse = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
+
+const ready = (capabilities: Record<string, unknown> | null = capabilitiesJson()) =>
+  parseMachine(machineJson({ ssh: { state: "ready", key_verified_at: 5, capabilities } }))
+
+describe("SSH responses", () => {
+  it("parse what the server sends", () => {
+    const enrollment = parseEnrollment(
+      enrollmentJson({ state: "ready", key_verified_at: 5, capabilities: capabilitiesJson() }),
+    )
+    expect(enrollment.capabilities?.tools.tmux?.path).toBe("/opt/homebrew/bin/tmux")
+    expect(enrollment.capabilities?.tools.agy).toBeNull()
+    expect(enrollment.capabilities?.sleep).toEqual({ method: "pmset", pmset: "/usr/bin/pmset" })
+    expect(enrollment.host_key.pinned).toBeNull()
+    expect(parseMachine(machineJson()).ssh.state).toBe("needs_host_key")
+  })
+
+  it("reject shapes the UI does not know", () => {
+    expect(() => parseMachine(machineJson({ ssh: { state: "maybe", key_verified_at: null } }))).toThrow(
+      /known SSH state/,
+    )
+    expect(() => parseCapabilities(capabilitiesJson({ sleep: { method: "magic" } }))).toThrow(/unknown method/)
+    expect(() => parseCapabilities(capabilitiesJson({ docker_contexts: "colima" }))).toThrow(/list of strings/)
+    expect(() => parseEnrollment(enrollmentJson({ host_key: null }))).toThrow(/host_key/)
+  })
+
+  it("keep tools a newer server adds out, and missing ones as null", () => {
+    const tools = { tmux: null, future: { path: "/x", version: null } }
+    const capabilities = parseCapabilities(capabilitiesJson({ tools }))
+    expect(Object.keys(capabilities?.tools ?? {})).toEqual(["tmux", "colima", "docker", "claude", "agy", "brew"])
+    expect(capabilities?.tools.colima).toBeNull()
+  })
+})
+
+describe("SSH requests", () => {
+  it("go to the right paths, with the fingerprint the user saw", async () => {
+    const seen: string[] = []
+    const bodies: unknown[] = []
+    const fetchFn: Fetch = async (input, init) => {
+      seen.push(`${init?.method} ${input}`)
+      bodies.push(typeof init?.body === "string" ? JSON.parse(init.body) : undefined)
+      if (input.endsWith("/rotate")) return jsonResponse({ removed_lines: 1, warning: null })
+      if (init?.method === "DELETE" || input.endsWith("/sleep")) return new Response(null, { status: 204 })
+      return jsonResponse(enrollmentJson())
+    }
+    const api = createApi(fetchFn)
+    await api.getSsh(2)
+    await api.scanHostKey(2)
+    await api.pinHostKey(2, "SHA256:abc")
+    await api.detect(2)
+    await expect(api.rotateKey(2)).resolves.toEqual({ removed_lines: 1, warning: null })
+    await api.resetKey(2)
+    await api.sleepMachine(2)
+    await api.deleteMachine(2, true)
+    await api.deleteMachine(2)
+    expect(seen).toEqual([
+      "GET /api/machines/2/ssh",
+      "POST /api/machines/2/ssh/scan",
+      "POST /api/machines/2/ssh/pin",
+      "POST /api/machines/2/ssh/detect",
+      "POST /api/machines/2/ssh/rotate",
+      "POST /api/machines/2/ssh/reset",
+      "POST /api/machines/2/sleep",
+      "DELETE /api/machines/2?remove_line=true",
+      "DELETE /api/machines/2",
+    ])
+    expect(bodies[2]).toEqual({ fingerprint: "SHA256:abc" })
+  })
+
+  it("carry the error code", async () => {
+    const api = createApi(async () => jsonResponse({ error: "refused", code: "key_refused" }, 409))
+    const error = await api.detect(1).catch((e) => e)
+    expect(error).toBeInstanceOf(ApiError)
+    expect(error).toMatchObject({ status: 409, code: "key_refused", field: null })
+  })
+})
+
+describe("SSH views", () => {
+  it("label each state", () => {
+    expect(sshView(ready().ssh)).toEqual({ label: "SSH ready", tone: "ok" })
+    const changed = parseMachine(machineJson({ ssh: { state: "host_key_changed", key_verified_at: 5 } }))
+    expect(sshView(changed.ssh).tone).toBe("bad")
+    expect(sshView(parseMachine(machineJson()).ssh).label).toBe("SSH not set up")
+  })
+
+  it("show the platform and the tools", () => {
+    const capabilities = parseCapabilities(capabilitiesJson())!
+    expect(platformLabel(capabilities)).toBe("macOS 26.1 · arm64")
+    expect(platformLabel({ ...capabilities, os: "linux", os_name: null, os_version: null, arch: "x86_64" })).toBe(
+      "Linux · x86_64",
+    )
+    const tools = toolViews(capabilities)
+    expect(tools.map((tool) => [tool.label, tool.detail, tool.found])).toEqual([
+      ["tmux", "3.5a", true],
+      ["Colima", "0.9.1, stopped", true],
+      ["Docker", "28.3.0", true],
+      ["Claude Code", "2.0.31", true],
+      ["Antigravity CLI", "", false],
+    ])
+    expect(tools[0]?.title).toBe("/opt/homebrew/bin/tmux")
+  })
+
+  it("sum the tools up for the card", () => {
+    expect(toolSummary(parseCapabilities(capabilitiesJson())!)).toEqual({
+      found: ["tmux", "Colima", "Docker", "Claude Code"],
+      missing: ["Antigravity CLI"],
+    })
+  })
+
+  it("find version numbers", () => {
+    expect(versionNumber("tmux next-3.6")).toBe("3.6")
+    expect(versionNumber("Docker version 28.3.0, build 38b7060")).toBe("28.3.0")
+    expect(versionNumber("no digits")).toBe("")
+    expect(versionNumber(null)).toBe("")
+  })
+
+  it("note what to fix", () => {
+    const capabilities = parseCapabilities(capabilitiesJson())!
+    expect(capabilityNotes(capabilities)).toEqual([])
+    const linux = { ...capabilities, os: "linux", admin: true, sleep: null, tools: { ...capabilities.tools, tmux: null } }
+    const notes = capabilityNotes(linux)
+    expect(notes).toHaveLength(3)
+    expect(notes[0]).toContain("sudo apt install tmux")
+    expect(notes[1]).toContain("administrator")
+    expect(notes[2]).toContain("sudoers")
+  })
+
+  it("say when sleep and line removal are possible", () => {
+    expect(sleepBlocker(ready())).toBeNull()
+    expect(sleepBlocker(ready(null))).toContain("test the connection")
+    expect(sleepBlocker(ready(capabilitiesJson({ os: "linux", sleep: null })))).toContain("sudoers")
+    expect(sleepBlocker(parseMachine(machineJson()))).toBe("set up SSH first")
+    expect(canRemoveLine(ready())).toBe(true)
+    expect(canRemoveLine(parseMachine(machineJson()))).toBe(false)
+  })
+
+  it("hint at the fix for an error code", () => {
+    expect(sshErrorHint("key_refused", ready())).toContain("as coder")
+    expect(sshErrorHint("unreachable", ready())).toContain("Wake it")
+    expect(sshErrorHint(null, ready())).toBe("")
+  })
+})
+
+describe("copyText", () => {
+  it("uses the Clipboard API in a secure context", async () => {
+    const written: string[] = []
+    const host = {
+      isSecureContext: true,
+      navigator: { clipboard: { writeText: async (text: string) => void written.push(text) } },
+    }
+    await expect(copyText("hello", host)).resolves.toBe(true)
+    expect(written).toEqual(["hello"])
+  })
+
+  it("falls back to a selected textarea on plain HTTP", async () => {
+    const events: string[] = []
+    const area = {
+      value: "",
+      readOnly: false,
+      style: {} as Record<string, string>,
+      select: () => events.push(`select ${area.value}`),
+      remove: () => events.push("remove"),
+    }
+    const document = {
+      createElement: () => area,
+      body: { append: () => events.push("append") },
+      execCommand: (command: string) => events.push(command) > 0,
+    } as unknown as Document
+    const writeText = async () => {
+      throw new Error("must not be used")
+    }
+    await expect(copyText("line", { isSecureContext: false, navigator: { clipboard: { writeText } }, document })).resolves.toBe(
+      true,
+    )
+    expect(events).toEqual(["append", "select line", "copy", "remove"])
+    await expect(copyText("line", { isSecureContext: false })).resolves.toBe(false)
+  })
+})
