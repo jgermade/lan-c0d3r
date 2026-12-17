@@ -4,7 +4,8 @@ members = ["crates/lan-coders"]
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.85"
+# russh 0.66 needs 1.89.
+rust-version = "1.89"
 
 [profile.release]
 # The gateway is a Raspberry Pi Zero 2 W: a small binary matters more than

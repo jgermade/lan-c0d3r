@@ -5,12 +5,11 @@
 //! (STACK.md, security invariant 11).
 
 use std::net::{IpAddr, Ipv4Addr};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
-use crate::db::{Db, DbError};
+use crate::db::{Db, DbError, unix_now as now};
 use crate::net::MacAddress;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -310,13 +309,6 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<Machine> {
     })
 }
 
-fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs() as i64)
-        .unwrap_or(0)
-}
-
 impl Db {
     pub async fn list_machines(&self) -> Result<Vec<Machine>, StoreError> {
         self.call(|connection| {
@@ -343,10 +335,12 @@ impl Db {
         .await
     }
 
+    /// Registers a machine and makes its SSH key pair, together.
     pub async fn create_machine(&self, fields: MachineFields) -> Result<Machine, StoreError> {
         self.call(move |connection| {
             let now = now();
-            let machine = connection.query_row(
+            let transaction = connection.transaction()?;
+            let machine = transaction.query_row(
                 &format!(
                     "INSERT INTO machines (name, host, ssh_port, ssh_user, mac, power_method, \
                      wol_target, wol_port, created_at, updated_at) \
@@ -365,6 +359,8 @@ impl Db {
                 ],
                 from_row,
             )?;
+            crate::keys::create_active_key(&transaction, machine.id)?;
+            transaction.commit()?;
             Ok(machine)
         })
         .await

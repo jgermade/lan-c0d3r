@@ -39,11 +39,7 @@ fn main() -> ExitCode {
 async fn serve(listen: SocketAddr, data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let db = Db::open(data_dir)?;
     tracing::info!(path = %data_dir.display(), "database open");
-    let state = web::AppState {
-        db: db.clone(),
-        status: StatusBoard::default(),
-        wol: WolSender::Udp,
-    };
+    let state = web::AppState::new(db.clone(), StatusBoard::default(), WolSender::Udp);
     tokio::spawn(probe::run(db, state.status.clone()));
 
     let assets = web::Assets::embedded();

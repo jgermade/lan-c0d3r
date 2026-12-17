@@ -1,25 +1,29 @@
 //! The JSON API under `/api`. Its responses are never cached.
 //!
-//! Errors are `{"error": "...", "field": "..."}`, `field` naming the input
-//! field at fault when there is one.
+//! Errors are `{"error": "...", "field": "...", "code": "..."}`: `field`
+//! names the input field at fault, when there is one; `code` tells SSH
+//! failures apart (`host_key_changed`, `key_refused`, `unreachable`, ...).
 
 use axum::Json;
 use axum::Router;
-use axum::extract::rejection::{JsonRejection, PathRejection};
-use axum::extract::{Path, State};
+use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::static_files::CACHE_NONE;
-use crate::db::Db;
+use crate::access::{Access, AccessError, Enrollment, Rotation, Summary};
+use crate::db::{Db, DbError};
+use crate::keys::PinError;
 use crate::machines::{FieldError, Machine, MachineInput, PowerMethod, StoreError};
 use crate::net;
 use crate::power::{self, WolSender};
 use crate::probe::{self, Status, StatusBoard};
+use crate::ssh::SshError;
 
 /// What the handlers share.
 #[derive(Clone)]
@@ -27,6 +31,18 @@ pub struct AppState {
     pub db: Db,
     pub status: StatusBoard,
     pub wol: WolSender,
+    pub access: Access,
+}
+
+impl AppState {
+    pub fn new(db: Db, status: StatusBoard, wol: WolSender) -> Self {
+        AppState {
+            access: Access::new(db.clone()),
+            db,
+            status,
+            wol,
+        }
+    }
 }
 
 pub fn router(state: AppState) -> Router {
@@ -39,6 +55,13 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/machines/{id}/wake", post(wake_machine))
         .route("/machines/{id}/check", post(check_machine))
+        .route("/machines/{id}/sleep", post(sleep_machine))
+        .route("/machines/{id}/ssh", get(get_ssh))
+        .route("/machines/{id}/ssh/scan", post(scan_host_key))
+        .route("/machines/{id}/ssh/pin", post(pin_host_key))
+        .route("/machines/{id}/ssh/detect", post(detect))
+        .route("/machines/{id}/ssh/rotate", post(rotate_key))
+        .route("/machines/{id}/ssh/reset", post(reset_key))
         .fallback(not_found)
         .with_state(state)
         .layer(middleware::map_response(no_store))
@@ -57,11 +80,25 @@ pub enum ApiError {
         field: Option<&'static str>,
     },
     BadGateway(String),
+    /// A failure the UI acts on by its code.
+    Coded {
+        status: StatusCode,
+        code: &'static str,
+        message: String,
+    },
     Internal,
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        if let ApiError::Coded {
+            status,
+            code,
+            message,
+        } = self
+        {
+            return (status, Json(json!({ "error": message, "code": code }))).into_response();
+        }
         let (status, message, field) = match self {
             ApiError::NotFound => (StatusCode::NOT_FOUND, "not found".to_string(), None),
             ApiError::BadRequest { status, message } => (status, message, None),
@@ -72,7 +109,7 @@ impl IntoResponse for ApiError {
             ),
             ApiError::Conflict { message, field } => (StatusCode::CONFLICT, message, field),
             ApiError::BadGateway(message) => (StatusCode::BAD_GATEWAY, message, None),
-            ApiError::Internal => (
+            ApiError::Coded { .. } | ApiError::Internal => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal error: see the server log".to_string(),
                 None,
@@ -101,8 +138,51 @@ impl From<StoreError> for ApiError {
     }
 }
 
+impl From<DbError> for ApiError {
+    fn from(error: DbError) -> Self {
+        tracing::error!(%error, "database error");
+        ApiError::Internal
+    }
+}
+
+impl From<AccessError> for ApiError {
+    fn from(error: AccessError) -> Self {
+        let (status, code) = match &error {
+            AccessError::Db(error) => {
+                tracing::error!(%error, "database error");
+                return ApiError::Internal;
+            }
+            AccessError::NotPinned => (StatusCode::CONFLICT, "host_key_not_pinned"),
+            AccessError::Unsupported(_) => (StatusCode::CONFLICT, "unsupported"),
+            AccessError::Remote(_) => (StatusCode::BAD_GATEWAY, "remote_command"),
+            AccessError::Ssh(SshError::HostKeyChanged { .. }) => {
+                (StatusCode::CONFLICT, "host_key_changed")
+            }
+            AccessError::Ssh(SshError::KeyRefused) => (StatusCode::CONFLICT, "key_refused"),
+            AccessError::Ssh(SshError::Unresolved(_)) => (StatusCode::BAD_GATEWAY, "unresolved"),
+            AccessError::Ssh(SshError::Unreachable(_)) => (StatusCode::BAD_GATEWAY, "unreachable"),
+            AccessError::Ssh(SshError::Timeout(_)) => (StatusCode::GATEWAY_TIMEOUT, "timeout"),
+            AccessError::Ssh(SshError::Protocol(_)) => (StatusCode::BAD_GATEWAY, "ssh"),
+        };
+        ApiError::Coded {
+            status,
+            code,
+            message: error.to_string(),
+        }
+    }
+}
+
 impl From<JsonRejection> for ApiError {
     fn from(rejection: JsonRejection) -> Self {
+        ApiError::BadRequest {
+            status: rejection.status(),
+            message: rejection.body_text(),
+        }
+    }
+}
+
+impl From<QueryRejection> for ApiError {
+    fn from(rejection: QueryRejection) -> Self {
         ApiError::BadRequest {
             status: rejection.status(),
             message: rejection.body_text(),
@@ -133,20 +213,22 @@ async fn no_store(mut response: Response) -> Response {
     response
 }
 
-/// A machine and its latest status.
+/// A machine, its latest status and its SSH set-up.
 #[derive(Serialize)]
 struct MachineView {
     #[serde(flatten)]
     machine: Machine,
     status: Status,
+    ssh: Summary,
 }
 
 impl AppState {
-    fn view(&self, machine: Machine) -> MachineView {
-        MachineView {
+    async fn view(&self, machine: Machine) -> ApiResult<MachineView> {
+        Ok(MachineView {
             status: self.status.status(&machine),
+            ssh: self.access.summary(machine.id).await?,
             machine,
-        }
+        })
     }
 
     async fn machine(&self, id: Result<Path<i64>, PathRejection>) -> ApiResult<Machine> {
@@ -159,13 +241,11 @@ impl AppState {
 /// their statuses fresh for a while.
 async fn list_machines(State(state): State<AppState>) -> ApiResult<Json<Vec<MachineView>>> {
     state.status.watch();
-    let machines = state.db.list_machines().await?;
-    Ok(Json(
-        machines
-            .into_iter()
-            .map(|machine| state.view(machine))
-            .collect(),
-    ))
+    let mut views = Vec::new();
+    for machine in state.db.list_machines().await? {
+        views.push(state.view(machine).await?);
+    }
+    Ok(Json(views))
 }
 
 async fn get_machine(
@@ -173,7 +253,7 @@ async fn get_machine(
     id: Result<Path<i64>, PathRejection>,
 ) -> ApiResult<Json<MachineView>> {
     let machine = state.machine(id).await?;
-    Ok(Json(state.view(machine)))
+    Ok(Json(state.view(machine).await?))
 }
 
 async fn create_machine(
@@ -188,7 +268,7 @@ async fn create_machine(
         host = machine.host,
         "machine registered"
     );
-    Ok((StatusCode::CREATED, Json(state.view(machine))))
+    Ok((StatusCode::CREATED, Json(state.view(machine).await?)))
 }
 
 async fn update_machine(
@@ -209,15 +289,27 @@ async fn update_machine(
         host = machine.host,
         "machine updated"
     );
-    Ok(Json(state.view(machine)))
+    Ok(Json(state.view(machine).await?))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeleteOptions {
+    /// Also remove lan-coders' lines from the machine's `authorized_keys`.
+    #[serde(default)]
+    remove_line: bool,
+}
+
+/// Deletes a machine. With `?remove_line=true`, its line is removed from the
+/// machine first, and nothing is deleted if that fails.
 async fn delete_machine(
     State(state): State<AppState>,
     id: Result<Path<i64>, PathRejection>,
+    options: Result<Query<DeleteOptions>, QueryRejection>,
 ) -> ApiResult<StatusCode> {
+    let Query(options) = options?;
     let machine = state.machine(id).await?;
-    if !state.db.delete_machine(machine.id).await? {
+    if !state.access.delete(&machine, options.remove_line).await? {
         return Err(ApiError::NotFound);
     }
     tracing::info!(machine = machine.name, "machine deleted");
@@ -308,5 +400,95 @@ async fn check_machine(
     let machine = state.machine(id).await?;
     let status = probe::check(&machine).await;
     state.status.record(&machine, status);
-    Ok(Json(state.view(machine)))
+    Ok(Json(state.view(machine).await?))
+}
+
+/// Puts a machine to sleep over SSH.
+async fn sleep_machine(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let machine = state.machine(id).await?;
+    state.access.sleep(&machine).await?;
+    Ok((StatusCode::ACCEPTED, Json(json!({ "sleeping": true }))))
+}
+
+/// The machine's SSH set-up: its key's line, the command that adds it,
+/// and its host key.
+async fn get_ssh(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> ApiResult<Json<Enrollment>> {
+    let machine = state.machine(id).await?;
+    Ok(Json(state.access.enrollment(&machine).await?))
+}
+
+/// Fetches the host key the machine shows, for the user to compare with
+/// the one the machine prints.
+async fn scan_host_key(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> ApiResult<Json<Enrollment>> {
+    let machine = state.machine(id).await?;
+    state.access.scan(&machine).await?;
+    Ok(Json(state.access.enrollment(&machine).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PinInput {
+    /// The fingerprint the user was shown and confirmed.
+    fingerprint: String,
+}
+
+async fn pin_host_key(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+    input: Result<Json<PinInput>, JsonRejection>,
+) -> ApiResult<Json<Enrollment>> {
+    let machine = state.machine(id).await?;
+    let Json(input) = input?;
+    match state.access.pin(&machine, input.fingerprint).await? {
+        Ok(_) => Ok(Json(state.access.enrollment(&machine).await?)),
+        Err(PinError::NothingOffered) => Err(ApiError::Coded {
+            status: StatusCode::CONFLICT,
+            code: "nothing_offered",
+            message: "fetch the machine's host key first".into(),
+        }),
+        Err(PinError::FingerprintMismatch) => Err(ApiError::Coded {
+            status: StatusCode::CONFLICT,
+            code: "fingerprint_mismatch",
+            message: "that is not the fingerprint of the key the machine showed: fetch it again"
+                .into(),
+        }),
+    }
+}
+
+/// Connects to the machine and detects what it has.
+async fn detect(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> ApiResult<Json<Enrollment>> {
+    let machine = state.machine(id).await?;
+    state.access.detect(&machine).await?;
+    Ok(Json(state.access.enrollment(&machine).await?))
+}
+
+async fn rotate_key(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> ApiResult<Json<Rotation>> {
+    let machine = state.machine(id).await?;
+    Ok(Json(state.access.rotate(&machine).await?))
+}
+
+/// Replaces the machine's key with a new one that is not on the machine
+/// yet: for when the old one stopped working.
+async fn reset_key(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> ApiResult<Json<Enrollment>> {
+    let machine = state.machine(id).await?;
+    state.access.reset_key(&machine).await?;
+    Ok(Json(state.access.enrollment(&machine).await?))
 }

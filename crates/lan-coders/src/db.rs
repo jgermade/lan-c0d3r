@@ -25,7 +25,44 @@ const MIGRATIONS: &[&str] = &[
         created_at   INTEGER NOT NULL,
         updated_at   INTEGER NOT NULL
     ) STRICT;",
+    // 2: SSH access (M2): the gateway's id, one key pair per machine (an
+    // active one and, during a rotation, the next), pinned host keys and
+    // detected capabilities.
+    "CREATE TABLE settings (
+        name  TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE machine_keys (
+        id          INTEGER PRIMARY KEY,
+        machine_id  INTEGER NOT NULL REFERENCES machines (id) ON DELETE CASCADE,
+        role        TEXT    NOT NULL CHECK (role IN ('active', 'next')),
+        private_key TEXT    NOT NULL,
+        public_key  TEXT    NOT NULL,
+        created_at  INTEGER NOT NULL,
+        verified_at INTEGER,
+        UNIQUE (machine_id, role)
+    ) STRICT;
+    CREATE TABLE host_keys (
+        machine_id INTEGER PRIMARY KEY REFERENCES machines (id) ON DELETE CASCADE,
+        pinned     TEXT,
+        pinned_at  INTEGER,
+        offered    TEXT,
+        offered_at INTEGER
+    ) STRICT;
+    CREATE TABLE capabilities (
+        machine_id  INTEGER PRIMARY KEY REFERENCES machines (id) ON DELETE CASCADE,
+        detected_at INTEGER NOT NULL,
+        data        TEXT    NOT NULL
+    ) STRICT;",
 ];
+
+/// Seconds since the Unix epoch.
+pub fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or(0)
+}
 
 #[derive(Clone)]
 pub struct Db {
@@ -41,6 +78,8 @@ pub enum DbError {
         found: i64,
         supported: i64,
     },
+    /// Stored data that does not read back (edited by hand, or a bug).
+    Corrupt(String),
 }
 
 impl std::fmt::Display for DbError {
@@ -53,6 +92,7 @@ impl std::fmt::Display for DbError {
                 "the database is at schema version {found}, newer than this build \
                  ({supported}): run a newer lan-coders"
             ),
+            DbError::Corrupt(what) => write!(f, "database: unreadable data: {what}"),
         }
     }
 }

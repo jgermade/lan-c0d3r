@@ -10,7 +10,7 @@
 //! sleeping (see docs/machine-setup.md, Bonjour Sleep Proxy).
 
 use std::collections::{HashMap, HashSet};
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -23,7 +23,6 @@ use crate::machines::Machine;
 use crate::net;
 
 /// How long each step of a probe may take.
-const RESOLVE_TIMEOUT: Duration = Duration::from_secs(2);
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(1500);
 const BANNER_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -107,7 +106,7 @@ fn unix_now() -> i64 {
 
 /// Probes `host:port` once.
 pub async fn probe(host: &str, port: u16) -> Status {
-    let address = match resolve(host, port).await {
+    let address = match net::resolve(host, port).await {
         Ok(address) => address,
         Err(detail) => return Status::with(Reachability::Unresolved, None, detail),
     };
@@ -169,26 +168,6 @@ pub async fn probe(host: &str, port: u16) -> Status {
         latency_ms,
         ..status
     }
-}
-
-/// Resolves `host`, preferring IPv4: Wake-on-LAN and the neighbor table are
-/// IPv4 only.
-async fn resolve(host: &str, port: u16) -> Result<SocketAddr, String> {
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        return Ok(SocketAddr::new(ip, port));
-    }
-    let lookup = tokio::time::timeout(RESOLVE_TIMEOUT, tokio::net::lookup_host((host, port)));
-    let addresses: Vec<SocketAddr> = match lookup.await {
-        Err(_) => return Err(format!("could not resolve {host} (timed out)")),
-        Ok(Err(error)) => return Err(format!("could not resolve {host}: {error}")),
-        Ok(Ok(addresses)) => addresses.collect(),
-    };
-    addresses
-        .iter()
-        .find(|address| address.is_ipv4())
-        .or(addresses.first())
-        .copied()
-        .ok_or_else(|| format!("{host} has no address"))
 }
 
 /// Reads the server's identification line (RFC 4253, section 4.2: at most

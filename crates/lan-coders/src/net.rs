@@ -3,7 +3,7 @@
 //! tables read as empty, and lan-coders falls back to the limited broadcast.
 
 use std::fmt;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::str::FromStr;
 
 /// A unicast Ethernet address.
@@ -160,6 +160,42 @@ pub fn parse_neighbors(content: &str) -> Vec<Neighbor> {
         .collect()
 }
 
+/// How long a name lookup may take.
+pub const RESOLVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Resolves `host`, preferring IPv4: Wake-on-LAN and the neighbor table are
+/// IPv4 only.
+pub async fn resolve(host: &str, port: u16) -> Result<SocketAddr, String> {
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Ok(SocketAddr::new(ip, port));
+    }
+    let lookup = tokio::time::timeout(RESOLVE_TIMEOUT, tokio::net::lookup_host((host, port)));
+    let addresses: Vec<SocketAddr> = match lookup.await {
+        Err(_) => return Err(format!("could not resolve {host} (timed out)")),
+        Ok(Err(error)) => return Err(format!("could not resolve {host}: {error}")),
+        Ok(Ok(addresses)) => addresses.collect(),
+    };
+    addresses
+        .iter()
+        .find(|address| address.is_ipv4())
+        .or(addresses.first())
+        .copied()
+        .ok_or_else(|| format!("{host} has no address"))
+}
+
+/// The address this host uses to reach `target`: what the machine sees as
+/// the gateway's address. Opening a UDP socket "towards" it only asks the
+/// routing table; nothing is sent.
+pub fn source_address(target: IpAddr) -> std::io::Result<IpAddr> {
+    let bind: SocketAddr = match target {
+        IpAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
+        IpAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
+    };
+    let socket = std::net::UdpSocket::bind(bind)?;
+    socket.connect((target, 22))?;
+    Ok(socket.local_addr()?.ip())
+}
+
 pub fn read_routes() -> Vec<Route> {
     std::fs::read_to_string("/proc/net/route")
         .map(|content| parse_routes(&content))
@@ -260,6 +296,24 @@ IP address       HW type     Flags       HW address            Mask     Device
 192.168.1.1      0x1         0x6         10:20:30:40:50:60     *        wlan0
 bad line
 ";
+
+    #[test]
+    fn the_source_address_towards_loopback_is_loopback() {
+        let address = source_address("127.0.0.1".parse().unwrap()).unwrap();
+        assert!(address.is_loopback(), "{address}");
+    }
+
+    #[tokio::test]
+    async fn literals_resolve_without_a_lookup() {
+        assert_eq!(
+            resolve("10.1.2.3", 22).await.unwrap(),
+            "10.1.2.3:22".parse().unwrap()
+        );
+        assert_eq!(
+            resolve("::1", 22).await.unwrap(),
+            "[::1]:22".parse().unwrap()
+        );
+    }
 
     #[test]
     fn neighbors_keep_complete_entries() {
