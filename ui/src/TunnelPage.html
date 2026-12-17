@@ -1,0 +1,765 @@
+<script :setup="{ api, skew = 0 }">
+  // The tunnel: its state, lan-coders' key for it (and a new one, to rotate),
+  // setting it up (intergate or another sish server), removing it, and TOTP
+  // over it with the self-check. Emits `changed` with each new view, for the
+  // warning App shows on every page.
+  const CodeForm = await import("./CodeForm.html")
+  const { copyText } = await import("./clipboard")
+  const { when } = await import("./auth")
+  const { addKeyHint, checkText, previewUrl, stateText } = await import("./tunnel")
+
+  const POLL_MS = 3000
+
+  let view = null
+  let loadError = ""
+  let notice = ""
+  let noticeIsError = false
+  // The action in flight, if any.
+  let busy = ""
+  let now = Date.now() / 1000
+  // The settings form: open when nothing is set up, or when asked.
+  let editing = false
+  let form = { kind: "intergate", dashboard: "", server: "", domain: "", subdomain: "" }
+  // Field name -> message.
+  let errors = {}
+  // What the dashboard said, or the host key the sish server showed.
+  let found = null
+  let scanned = null
+  // The user compared the sish server's fingerprint.
+  let matches = false
+  let removing = false
+  let turningOff = false
+  // What was just copied, or `<what>-failed`.
+  let copied = ""
+
+  const say = (message, isError = false) => {
+    notice = message
+    noticeIsError = isError
+  }
+
+  const show = (next) => {
+    view = next
+    if (!next.settings && !editing) editing = true
+    $emit("changed", next)
+  }
+
+  let loading = false
+  const refresh = async () => {
+    if (loading) return
+    loading = true
+    try {
+      show(await api.getTunnel())
+      loadError = ""
+    } catch (error) {
+      loadError = error.message
+    } finally {
+      loading = false
+    }
+  }
+  refresh()
+  const poll = setInterval(refresh, POLL_MS)
+  const clock = setInterval(() => {
+    now = Date.now() / 1000
+  }, 1000)
+  $destroyed(() => {
+    clearInterval(poll)
+    clearInterval(clock)
+  })
+
+  $: state = view ? stateText(view.status, view.settings, now) : null
+  $: check = view ? checkText(view.check) : null
+
+  const run = async (action, work) => {
+    busy = action
+    notice = ""
+    try {
+      await work()
+    } catch (error) {
+      say(error.message, true)
+    } finally {
+      busy = ""
+    }
+  }
+
+  const retry = () => run("retry", async () => show(await api.retryTunnel()))
+
+  const checkNow = () =>
+    run("check", async () => {
+      await api.checkTunnel()
+      await refresh()
+    })
+
+  const newKey = () =>
+    run("new-key", async () => {
+      show(await api.newTunnelKey())
+      say("A new key is ready: add it to the subdomain next to the current one, then try it.")
+    })
+
+  const tryKey = () =>
+    run("try-key", async () => {
+      show(await api.tryTunnelKey())
+      say("The server took the new key, and lan-coders uses it now. You can remove the old one from the server.")
+    })
+
+  const discardKey = () =>
+    run("discard-key", async () => {
+      show(await api.discardTunnelKey())
+    })
+
+  const turnOn = () =>
+    run("totp", async () => {
+      show(await api.setTunnelTotp(true))
+      say("Visitors through the tunnel sign in with a code again.")
+    })
+
+  const turnOff = async (code) => {
+    show(await api.setTunnelTotp(false, code))
+    turningOff = false
+    say("TOTP is off for the tunnel. lan-coders checks that strangers cannot get in, and warns if they can.")
+  }
+
+  const remove = async (code) => {
+    show(await api.removeTunnel(code))
+    removing = false
+    say("The tunnel is removed. Its key stays, so setting it up again needs nothing new on the server.")
+  }
+
+  const askToRemove = () => {
+    notice = ""
+    removing = true
+  }
+  const stopRemoving = () => {
+    removing = false
+  }
+  const askToTurnOff = () => {
+    notice = ""
+    turningOff = true
+  }
+  const stopTurningOff = () => {
+    turningOff = false
+  }
+  const setMatches = (event) => {
+    matches = event.target.checked
+  }
+
+  // The form.
+  const clearError = (name) => {
+    if (!errors[name]) return
+    const { [name]: _, ...rest } = errors
+    errors = rest
+  }
+  const set = (name) => (event) => {
+    form = { ...form, [name]: event.target.value }
+    clearError(name)
+    if (name === "dashboard") found = null
+    if (name === "server") {
+      scanned = null
+      matches = false
+    }
+  }
+  const setKind = (event) => {
+    form = { ...form, kind: event.target.value }
+    errors = {}
+  }
+
+  const startEditing = () => {
+    const settings = view?.settings
+    form = settings
+      ? {
+          kind: settings.kind,
+          dashboard: settings.dashboard ?? "",
+          server: settings.kind === "sish" ? settings.server : "",
+          domain: settings.kind === "sish" ? settings.domain : "",
+          subdomain: settings.subdomain,
+        }
+      : form
+    errors = {}
+    found = null
+    scanned = null
+    matches = false
+    notice = ""
+    editing = true
+  }
+  const stopEditing = () => {
+    editing = false
+    errors = {}
+  }
+
+  const fieldError = (error, field) => {
+    errors = { ...errors, [error.field ?? field]: error.message }
+  }
+
+  const discover = async () => {
+    errors = {}
+    if (!form.dashboard.trim()) {
+      errors = { dashboard: "Enter the dashboard's address." }
+      return
+    }
+    busy = "discover"
+    try {
+      found = await api.discoverTunnel(form.dashboard.trim())
+    } catch (error) {
+      fieldError(error, "dashboard")
+    } finally {
+      busy = ""
+    }
+  }
+
+  const scan = async () => {
+    errors = {}
+    if (!form.server.trim()) {
+      errors = { server: "Enter the server's SSH address, as host:port." }
+      return
+    }
+    busy = "scan"
+    try {
+      scanned = await api.scanTunnel(form.server.trim())
+      matches = false
+    } catch (error) {
+      fieldError(error, "server")
+    } finally {
+      busy = ""
+    }
+  }
+
+  $: ready =
+    form.kind === "intergate"
+      ? !!found && !!form.subdomain.trim()
+      : !!scanned && matches && !!form.domain.trim() && !!form.subdomain.trim()
+  $: domain = form.kind === "intergate" ? (found ? found.domain : "") : form.domain
+  $: url = previewUrl(form.subdomain, domain)
+
+  const save = async (code) => {
+    const subdomain = form.subdomain.trim()
+    const input =
+      form.kind === "intergate"
+        ? { kind: "intergate", dashboard: form.dashboard.trim(), subdomain }
+        : { kind: "sish", server: form.server.trim(), domain: form.domain.trim(), host_key: scanned.host_key, subdomain }
+    try {
+      show(await api.saveTunnel(input, code))
+    } catch (error) {
+      if (error.field && error.field !== "code") {
+        fieldError(error, error.field)
+        throw new Error("Fix the form above. The code was not used: it still works.")
+      }
+      throw error
+    }
+    editing = false
+    say(`Saved. lan-coders connects to ${view.settings.server} now.`)
+  }
+
+  const copy = async (what, text) => {
+    copied = (await copyText(text)) ? what : `${what}-failed`
+    setTimeout(() => {
+      if (copied.startsWith(what)) copied = ""
+    }, 2500)
+  }
+  const copyLabel = (what) =>
+    copied === what ? "Copied" : copied === `${what}-failed` ? "Select and copy it by hand" : "Copy"
+
+  const retryable = () => view && view.settings && !["connected", "connecting", "host_key_changed"].includes(view.status.state)
+</script>
+
+<section>
+  <h2>Tunnel</h2>
+  <p class="intro">
+    Reach lan-coders from anywhere, through an intergate or another sish server. The gateway connects out over SSH
+    with a key pair of its own, so nothing on the LAN is opened to the Internet.
+  </p>
+
+  <p :if="notice" class="notice" :class.error="noticeIsError" role="status">{{ notice }}</p>
+  <p :if="loadError" class="notice error" role="alert">Could not load the tunnel: {{ loadError }}</p>
+  <p :if="!view && !loadError" class="muted">Loading…</p>
+
+  <div :if="view && view.settings" class="panel">
+    <div class="head">
+      <span class="dot" :data-tone="state.tone"></span>
+      <strong>{{ state.title }}</strong>
+      <a class="url" :href="view.settings.url" target="_blank" rel="noopener noreferrer">{{ view.settings.url }}</a>
+    </div>
+    <p :if="state.detail" class="detail">{{ state.detail }}</p>
+    <p :if="view.status.state === 'host_key_changed'" class="small">
+      Pinned <code>{{ view.settings.host_key }}</code>, shown <code>{{ view.status.offered }}</code>.
+    </p>
+    <div :if="retryable() || view.status.state === 'host_key_changed'" class="actions">
+      <button :if="retryable()" type="button" :disabled="!!busy" @click="retry">
+        {{ busy === "retry" ? "Retrying…" : "Retry now" }}
+      </button>
+      <button :if="view.status.state === 'host_key_changed'" type="button" class="primary" @click="startEditing">
+        Set it up again…
+      </button>
+    </div>
+    <p :if="view.via === 'tunnel'" class="small">This page reached lan-coders through the tunnel.</p>
+  </div>
+
+  <div :if="view" class="panel">
+    <h3>lan-coders' key</h3>
+    <p :if="view.key.verified_at !== null && view.status.state === 'connected'">The server accepts this key.</p>
+    <p :else>{{ addKeyHint(view.settings) }}</p>
+    <div class="copyable">
+      <pre class="key">{{ view.key.public }}</pre>
+      <button type="button" @click="copy('key', view.key.public)">{{ copyLabel("key") }}</button>
+    </div>
+    <p class="small">
+      {{ view.key.fingerprint }} ·
+      {{ view.key.verified_at === null ? "no server has accepted it yet" : `accepted ${when(view.key.verified_at)}` }}
+    </p>
+
+    <div :if="view.next_key" class="next">
+      <h4>New key</h4>
+      <p>
+        Add it to the subdomain next to the current one, then try it. If the server takes it, lan-coders uses it
+        from then on, and you can remove the old one from the server. If not, the old key goes on working.
+      </p>
+      <div class="copyable">
+        <pre class="key">{{ view.next_key.public }}</pre>
+        <button type="button" @click="copy('next', view.next_key.public)">{{ copyLabel("next") }}</button>
+      </div>
+      <p class="small">{{ view.next_key.fingerprint }}</p>
+      <div class="actions">
+        <button type="button" class="primary" :disabled="!!busy || !view.settings" @click="tryKey">
+          {{ busy === "try-key" ? "Trying…" : "Try the new key" }}
+        </button>
+        <button type="button" :disabled="!!busy" @click="discardKey">Discard it</button>
+      </div>
+    </div>
+    <div :elseif="view.settings && view.key.verified_at !== null" class="actions">
+      <button type="button" :disabled="!!busy" @click="newKey">
+        {{ busy === "new-key" ? "Making…" : "Make a new key" }}
+      </button>
+      <span class="small">To replace this one: if it may have leaked, or from time to time.</span>
+    </div>
+  </div>
+
+  <div :if="view && editing" class="panel">
+    <h3>{{ view.settings ? "Change the tunnel" : "Set the tunnel up" }}</h3>
+    <fieldset class="kinds">
+      <legend>Tunnel server</legend>
+      <label class="kind">
+        <input type="radio" name="kind" value="intergate" :checked="form.kind === 'intergate'" @change="setKind" />
+        intergate
+      </label>
+      <label class="kind">
+        <input type="radio" name="kind" value="sish" :checked="form.kind === 'sish'" @change="setKind" />
+        another sish server
+      </label>
+    </fieldset>
+
+    <div :if="form.kind === 'intergate'" class="fields">
+      <label>
+        <span>Dashboard</span>
+        <div class="row">
+          <input
+            name="dashboard"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="gate.example.com"
+            :value="form.dashboard"
+            :class.invalid="errors.dashboard"
+            :aria-invalid="!!errors.dashboard"
+            @input="set('dashboard')"
+          />
+          <button type="button" :disabled="!!busy" @click="discover">
+            {{ busy === "discover" ? "Asking…" : "Look it up" }}
+          </button>
+        </div>
+        <small :if="errors.dashboard" class="error">{{ errors.dashboard }}</small>
+        <small :else>Its address, as you open it in a browser. lan-coders asks it, over HTTPS, for its SSH server and host key.</small>
+      </label>
+      <dl :if="found" class="found">
+        <dt>SSH server</dt>
+        <dd><code>{{ found.server }}</code></dd>
+        <dt>Host key</dt>
+        <dd><code>{{ found.host_key }}</code></dd>
+        <dt>Tunnels</dt>
+        <dd>on <code>{{ found.domain }}</code><span :if="found.version"> · intergate {{ found.version }}</span></dd>
+      </dl>
+    </div>
+
+    <div :else class="fields">
+      <label>
+        <span>SSH server</span>
+        <div class="row">
+          <input
+            name="server"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="tunnel.example.com:2222"
+            :value="form.server"
+            :class.invalid="errors.server"
+            :aria-invalid="!!errors.server"
+            @input="set('server')"
+          />
+          <button type="button" :disabled="!!busy" @click="scan">
+            {{ busy === "scan" ? "Fetching…" : "Fetch its host key" }}
+          </button>
+        </div>
+        <small :if="errors.server" class="error">{{ errors.server }}</small>
+        <small :else>Host and port, as in <code>ssh -p 2222 tunnel.example.com</code>.</small>
+      </label>
+      <div :if="scanned" class="compare">
+        <p>
+          The server shows <code class="fingerprint">{{ scanned.host_key }}</code>
+          <span class="small">({{ scanned.algorithm }})</span>. Compare it with the fingerprint its operator gave
+          you: lan-coders will refuse any other key.
+        </p>
+        <label class="check">
+          <input type="checkbox" :checked="matches" @change="setMatches" />
+          It matches
+        </label>
+        <small :if="errors.host_key" class="error">{{ errors.host_key }}</small>
+      </div>
+      <label>
+        <span>Domain</span>
+        <input
+          name="domain"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="tunnel.example.com"
+          :value="form.domain"
+          :class.invalid="errors.domain"
+          :aria-invalid="!!errors.domain"
+          @input="set('domain')"
+        />
+        <small :if="errors.domain" class="error">{{ errors.domain }}</small>
+        <small :else>Tunnels are served on its subdomains.</small>
+      </label>
+    </div>
+
+    <label class="fields">
+      <span>Subdomain</span>
+      <input
+        name="subdomain"
+        autocomplete="off"
+        spellcheck="false"
+        placeholder="lan-coders"
+        :value="form.subdomain"
+        :class.invalid="errors.subdomain"
+        :aria-invalid="!!errors.subdomain"
+        @input="set('subdomain')"
+      />
+      <small :if="errors.subdomain" class="error">{{ errors.subdomain }}</small>
+      <small :elseif="url">lan-coders will be at <strong>{{ url }}</strong>.</small>
+      <small :elseif="form.kind === 'intergate'">One you registered in the dashboard. Add lan-coders' key to it there.</small>
+      <small :else>One the server lets this key use.</small>
+    </label>
+
+    <div :if="ready" class="confirm">
+      <CodeForm :submit="save" button="Save and connect" label="A code, to confirm" :skew :cancel="view.settings ? stopEditing : null" />
+    </div>
+    <div :elseif="view.settings" class="actions">
+      <button type="button" @click="stopEditing">Cancel</button>
+    </div>
+  </div>
+
+  <div :elseif="view && view.settings" class="panel">
+    <h3>Settings</h3>
+    <dl class="found">
+      <dt>Server</dt>
+      <dd>{{ view.settings.kind === "intergate" ? "intergate" : "sish" }}<span :if="view.settings.dashboard"> · {{ view.settings.dashboard }}</span></dd>
+      <dt>SSH</dt>
+      <dd><code>{{ view.settings.server }}</code></dd>
+      <dt>Host key</dt>
+      <dd><code>{{ view.settings.host_key }}</code></dd>
+      <dt>Address</dt>
+      <dd>{{ view.settings.url }}</dd>
+    </dl>
+    <div :if="removing" class="confirm">
+      <p :if="view.via === 'tunnel'" class="warn">
+        This page came through the tunnel: removing it disconnects this page too. The LAN still works.
+      </p>
+      <CodeForm :submit="remove" button="Remove the tunnel" label="A code, to confirm" :skew :cancel="stopRemoving" />
+    </div>
+    <div :else class="actions">
+      <button type="button" @click="startEditing">Change…</button>
+      <button type="button" class="danger" @click="askToRemove">Remove…</button>
+    </div>
+  </div>
+
+  <div :if="view && view.settings" class="panel">
+    <h3>Signing in over the tunnel</h3>
+    <div :if="view.totp">
+      <p>On: visitors through the tunnel sign in with a code, as on the LAN.</p>
+      <div :if="turningOff" class="confirm">
+        <p class="warn">
+          With it off, lan-coders lets in whoever the tunnel server lets through. Turn it off only if the server
+          keeps strangers out, such as an intergate subdomain that is private or only for signed-in users.
+          lan-coders then checks, now and every 15 minutes, that a stranger cannot get in, and warns if one can.
+          The LAN always asks for a code.
+        </p>
+        <CodeForm :submit="turnOff" button="Turn it off" label="A code, to confirm" :skew :cancel="stopTurningOff" />
+      </div>
+      <div :else class="actions">
+        <button type="button" @click="askToTurnOff">Turn it off…</button>
+      </div>
+    </div>
+    <div :else>
+      <p>Off: lan-coders lets in whoever the tunnel server lets through. The LAN still asks for a code.</p>
+      <div class="check-result" :class.bad="check.tone === 'bad'">
+        <span class="dot" :data-tone="check.tone"></span>
+        <span>
+          {{ check.text }}
+          <span :if="view.check.at !== null" class="small">Checked {{ when(view.check.at) }}.</span>
+        </span>
+      </div>
+      <div class="actions">
+        <button type="button" :disabled="!!busy || view.status.state !== 'connected'" @click="checkNow">
+          {{ busy === "check" ? "Checking…" : "Check now" }}
+        </button>
+        <button type="button" class="primary" :disabled="!!busy" @click="turnOn">
+          {{ busy === "totp" ? "Turning on…" : "Turn it back on" }}
+        </button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<style scoped>
+  h2 {
+    font-size: 1.125rem;
+    margin: 0 0 0.5rem;
+  }
+  h3 {
+    font-size: 1rem;
+    margin: 0 0 0.5rem;
+  }
+  h4 {
+    font-size: 0.9375rem;
+    margin: 0 0 0.25rem;
+  }
+  .intro {
+    color: #4b5563;
+    font-size: 0.875rem;
+    margin: 0 0 1rem;
+  }
+  .muted {
+    color: #6b7280;
+  }
+  .panel {
+    border: 1px solid #e5e7eb;
+    border-radius: 0.5rem;
+    padding: 0.875rem 1rem;
+    background: #fff;
+    margin-bottom: 0.75rem;
+    font-size: 0.875rem;
+  }
+  .panel p {
+    margin: 0 0 0.5rem;
+    overflow-wrap: anywhere;
+  }
+  .head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+  .url {
+    color: #1d4ed8;
+    overflow-wrap: anywhere;
+  }
+  .detail {
+    margin-top: 0.5rem !important;
+    color: #374151;
+  }
+  .dot {
+    flex: none;
+    width: 0.625rem;
+    height: 0.625rem;
+    border-radius: 50%;
+    background: #9ca3af;
+  }
+  .dot[data-tone="ok"] {
+    background: #16a34a;
+  }
+  .dot[data-tone="busy"] {
+    background: #f59e0b;
+  }
+  .dot[data-tone="bad"] {
+    background: #dc2626;
+  }
+  .small {
+    color: #6b7280;
+    font-size: 0.8125rem;
+  }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.8125rem;
+    overflow-wrap: anywhere;
+  }
+  .copyable {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.5rem;
+    margin-bottom: 0.25rem;
+  }
+  pre.key {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    padding: 0.5rem 0.625rem;
+    background: #f3f4f6;
+    border-radius: 0.375rem;
+    font-size: 0.75rem;
+    white-space: pre-wrap;
+    word-break: break-all;
+    user-select: all;
+  }
+  .next {
+    margin-top: 1rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid #e5e7eb;
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    margin-top: 0.75rem;
+  }
+  .confirm {
+    margin-top: 0.75rem;
+  }
+  .warn {
+    padding: 0.5rem 0.75rem;
+    border-radius: 0.375rem;
+    background: #fffbeb;
+    color: #92400e;
+  }
+  .kinds {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1rem;
+    border: 0;
+    padding: 0;
+    margin: 0 0 0.75rem;
+  }
+  .kinds legend {
+    font-weight: 600;
+    padding: 0;
+    margin-bottom: 0.25rem;
+  }
+  .kind,
+  .check {
+    display: flex !important;
+    flex-direction: row !important;
+    align-items: center;
+    gap: 0.375rem;
+    font-weight: normal;
+  }
+  .fields {
+    display: grid;
+    gap: 0.75rem;
+    margin-bottom: 0.75rem;
+  }
+  label {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+  label > span:first-child {
+    font-weight: 600;
+  }
+  .row {
+    display: flex;
+    gap: 0.5rem;
+  }
+  .row input {
+    flex: 1;
+    min-width: 0;
+  }
+  input:not([type="radio"]):not([type="checkbox"]) {
+    font: inherit;
+    padding: 0.375rem 0.5rem;
+    border: 1px solid #d1d5db;
+    border-radius: 0.375rem;
+    background: #fff;
+    max-width: 24rem;
+  }
+  .invalid {
+    border-color: #dc2626 !important;
+  }
+  small {
+    color: #6b7280;
+    font-size: 0.75rem;
+  }
+  small.error {
+    color: #b91c1c;
+  }
+  .found {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 0.25rem 0.75rem;
+    margin: 0;
+  }
+  .found dt {
+    color: #6b7280;
+  }
+  .found dd {
+    margin: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .compare {
+    padding: 0.5rem 0.75rem;
+    border-radius: 0.375rem;
+    background: #f9fafb;
+  }
+  .check-result {
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+    padding: 0.5rem 0.75rem;
+    border-radius: 0.375rem;
+    background: #f9fafb;
+  }
+  .check-result .dot {
+    align-self: center;
+  }
+  .check-result.bad {
+    background: #fef2f2;
+    color: #991b1b;
+  }
+  button {
+    font: inherit;
+    font-size: 0.875rem;
+    padding: 0.375rem 0.75rem;
+    border: 1px solid #d1d5db;
+    border-radius: 0.375rem;
+    background: #fff;
+    color: #1f2937;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  button.primary {
+    background: #1d4ed8;
+    border-color: #1d4ed8;
+    color: #fff;
+  }
+  button.danger {
+    color: #b91c1c;
+  }
+  .notice {
+    font-size: 0.875rem;
+    padding: 0.5rem 0.75rem;
+    border-radius: 0.375rem;
+    background: #f0fdf4;
+    color: #166534;
+    overflow-wrap: anywhere;
+  }
+  .notice.error {
+    background: #fef2f2;
+    color: #991b1b;
+  }
+  @media (max-width: 40rem) {
+    .row {
+      flex-direction: column;
+    }
+    .copyable {
+      flex-direction: column;
+    }
+  }
+</style>

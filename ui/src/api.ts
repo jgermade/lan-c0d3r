@@ -12,6 +12,17 @@ import {
   parseDeviceList,
   parseEnrollment as parseTotpEnrollment,
 } from "./auth"
+import {
+  type GateInfo,
+  type ScannedHostKey,
+  type TunnelCheck,
+  type TunnelInput,
+  type TunnelView,
+  parseCheck,
+  parseGateInfo,
+  parseScan,
+  parseTunnelView,
+} from "./tunnel"
 
 export interface Health {
   status: string
@@ -631,6 +642,26 @@ export interface Api {
   replaceEnrollment(): Promise<TotpEnrollment>
   /** A code from the new secret makes it the secret. */
   confirmReplace(code: string): Promise<void>
+  /** The tunnel: its settings, key pairs, state and self-check. */
+  getTunnel(): Promise<TunnelView>
+  /** What an intergate dashboard's `/client.json` says (the gateway asks it). */
+  discoverTunnel(dashboard: string): Promise<GateInfo>
+  /** A sish server's host key, for the user to compare. */
+  scanTunnel(server: string): Promise<ScannedHostKey>
+  /** Sets the tunnel up, or changes it; needs a code entered now. */
+  saveTunnel(input: TunnelInput, code: string): Promise<TunnelView>
+  /** Needs a code entered now. */
+  removeTunnel(code: string): Promise<TunnelView>
+  /** Turning TOTP off for the tunnel needs a code entered now. */
+  setTunnelTotp(on: boolean, code?: string): Promise<TunnelView>
+  retryTunnel(): Promise<TunnelView>
+  /** Runs the self-check now. */
+  checkTunnel(): Promise<TunnelCheck>
+  /** A new key pair, to add to the subdomain next to the one in use. */
+  newTunnelKey(): Promise<TunnelView>
+  /** Reconnects with the new key; 409 `key_refused` if the server does not take it. */
+  tryTunnelKey(): Promise<TunnelView>
+  discardTunnelKey(): Promise<TunnelView>
   /** Called when a request finds this browser signed out (or lan-coders not set up). */
   onSignedOut(listener: () => void): () => void
 }
@@ -693,6 +724,18 @@ export function createApi(rawFetch: Fetch = browserFetch): Api {
     startReplace: (code) => call("POST", "/api/totp/replace", parseTotpEnrollment, { code }),
     replaceEnrollment: () => call("GET", "/api/totp/replace", parseTotpEnrollment),
     confirmReplace: (code) => call("POST", "/api/totp/replace/confirm", nothing, { code }),
+    getTunnel: () => call("GET", "/api/tunnel", parseTunnelView),
+    discoverTunnel: (dashboard) => call("POST", "/api/tunnel/discover", parseGateInfo, { dashboard }),
+    scanTunnel: (server) => call("POST", "/api/tunnel/scan", parseScan, { server }),
+    saveTunnel: (input, code) => call("PUT", "/api/tunnel", parseTunnelView, { ...input, code }),
+    removeTunnel: (code) => call("DELETE", "/api/tunnel", parseTunnelView, { code }),
+    setTunnelTotp: (on, code) =>
+      call("POST", "/api/tunnel/totp", parseTunnelView, code === undefined ? { on } : { on, code }),
+    retryTunnel: () => call("POST", "/api/tunnel/retry", parseTunnelView),
+    checkTunnel: () => call("POST", "/api/tunnel/check", parseCheck),
+    newTunnelKey: () => call("POST", "/api/tunnel/key/next", parseTunnelView),
+    tryTunnelKey: () => call("POST", "/api/tunnel/key/next/try", parseTunnelView),
+    discardTunnelKey: () => call("DELETE", "/api/tunnel/key/next", parseTunnelView),
     onSignedOut: (listener) => {
       listeners.add(listener)
       return () => listeners.delete(listener)

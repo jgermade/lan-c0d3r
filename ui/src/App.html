@@ -6,16 +6,18 @@
   const MachinesPage = await import("./MachinesPage.html")
   const ProfilesPage = await import("./ProfilesPage.html")
   const Terminal = await import("./Terminal.html")
-  const { DEVICES_HREF, PROFILES_HREF, parseRoute, sessionsHref, terminalHref } = await import("./routes")
-  const { DEVICES, MACHINES, PROFILES, close, follow, isPage, loadTabs, pageStorage, saveTabs, tabTitle, toneOf } =
+  const TunnelPage = await import("./TunnelPage.html")
+  const { DEVICES_HREF, PROFILES_HREF, TUNNEL_HREF, parseRoute, sessionsHref, terminalHref } = await import("./routes")
+  const { DEVICES, MACHINES, PROFILES, TUNNEL, close, follow, isPage, loadTabs, pageStorage, saveTabs, tabTitle, toneOf } =
     await import("./tabs")
+  const { isExposed } = await import("./tunnel")
 
   // Open terminals, as tabs next to the machines page. A terminal connects the
   // first time its tab comes to the front, and stays attached while another
   // tab is in front: only closing its tab detaches it.
   const storage = pageStorage()
   let tabs = loadTabs(storage)
-  // MACHINES, PROFILES, DEVICES, or the key of the tab in front.
+  // MACHINES, PROFILES, DEVICES, TUNNEL, or the key of the tab in front.
   let active = MACHINES
   // The machine whose sessions the machines page opens with.
   let sessionsFor = null
@@ -35,6 +37,7 @@
     if (tab) document.title = `${tab.session}${name ? ` on ${name}` : ""} · lan-coders`
     else if (active === PROFILES) document.title = "Profiles · lan-coders"
     else if (active === DEVICES) document.title = "Devices · lan-coders"
+    else if (active === TUNNEL) document.title = "Tunnel · lan-coders"
     else document.title = "lan-coders"
   }
 
@@ -100,6 +103,27 @@
     if (tabFor(key)) tones = { ...tones, [key]: toneOf(state) }
   }
 
+  // The tunnel, for the warning on every page while it lets strangers in.
+  // The tunnel page sends each view it loads; otherwise it is asked now
+  // and then.
+  const TUNNEL_EVERY_MS = 60_000
+  let tunnel = null
+  const loadTunnel = () =>
+    api
+      .getTunnel()
+      .then((view) => {
+        tunnel = view
+      })
+      .catch(() => {})
+  loadTunnel()
+  const tunnelTimer = setInterval(() => {
+    if (active !== TUNNEL) loadTunnel()
+  }, TUNNEL_EVERY_MS)
+  $destroyed(() => clearInterval(tunnelTimer))
+  const tunnelChanged = (view) => {
+    tunnel = view
+  }
+
   let version = ""
   let serverDown = false
 
@@ -142,6 +166,14 @@
       >
         Devices
       </a>
+      <a
+        class="tab"
+        :class.current="active === TUNNEL"
+        :aria-current="active === TUNNEL ? 'page' : null"
+        :href="TUNNEL_HREF"
+      >
+        Tunnel<span :if="isExposed(tunnel)" class="warn-dot" aria-label="(open to anyone)"></span>
+      </a>
       <span :each="tab in tabs" :key="tab.key" class="tab terminal" :class.current="tab.key === active">
         <a
           :href="terminalHref(tab.machine, tab.session)"
@@ -173,6 +205,12 @@
     <span :elseif="serverDown" class="status down">server unreachable</span>
   </nav>
 
+  <div :if="isExposed(tunnel)" class="exposed" role="alert">
+    <strong>Anyone can get in through the tunnel.</strong>
+    TOTP is off for it, and a request without a sign-in reached lan-coders at {{ tunnel.settings.url }}.
+    <a :href="TUNNEL_HREF">Turn TOTP back on</a>, or keep strangers out on the tunnel server.
+  </div>
+
   <div :if="active === MACHINES" class="page">
     <MachinesPage :api :sessionsFor />
   </div>
@@ -181,6 +219,9 @@
   </div>
   <div :elseif="active === DEVICES" class="page">
     <DevicesPage :api :skew @signedout="$emit('signedout')" />
+  </div>
+  <div :elseif="active === TUNNEL" class="page">
+    <TunnelPage :api :skew @changed="tunnelChanged($event.detail)" />
   </div>
   <div :each="tab in tabs" :key="tab.key" class="pane" :class.hidden="tab.key !== active">
     <Terminal
@@ -318,6 +359,24 @@
   }
   .status.down {
     color: #fca5a5;
+  }
+  .warn-dot {
+    display: inline-block;
+    width: 0.5rem;
+    height: 0.5rem;
+    margin-left: 0.375rem;
+    border-radius: 50%;
+    background: #ef4444;
+    vertical-align: middle;
+  }
+  .exposed {
+    padding: 0.5rem 0.75rem;
+    background: #7f1d1d;
+    color: #fee2e2;
+    font-size: 0.875rem;
+  }
+  .exposed a {
+    color: #fff;
   }
   .page {
     width: 100%;
