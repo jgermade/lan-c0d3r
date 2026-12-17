@@ -1,14 +1,18 @@
-use std::net::SocketAddr;
+use std::io::{BufRead, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-use lan_coders::cli::{self, Command};
-use lan_coders::db::Db;
+use lan_coders::auth::{Auth, Clock};
+use lan_coders::cli::{self, Command, LanOptions};
+use lan_coders::db::{self, Db};
+use lan_coders::lan::Lan;
 use lan_coders::power::WolSender;
 use lan_coders::probe::{self, StatusBoard};
-use lan_coders::web;
+use lan_coders::{net, tls, web};
 use tokio::net::TcpListener;
 use tracing::Level;
+
+type Error = Box<dyn std::error::Error>;
 
 fn main() -> ExitCode {
     let command = match cli::parse(std::env::args().skip(1), |name| std::env::var(name).ok()) {
@@ -18,17 +22,31 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let runtime = || {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime")
+    };
     match command {
         Command::Help => println!("{}", cli::USAGE),
         Command::Version => println!("lan-coders {}", lan_coders::VERSION),
-        Command::Serve { listen, data_dir } => {
+        Command::Serve { lan, data_dir } => {
             init_logging();
-            let runtime = tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-                .expect("tokio runtime");
-            if let Err(error) = runtime.block_on(serve(listen, &data_dir)) {
+            if let Err(error) = runtime().block_on(serve(lan, &data_dir)) {
                 tracing::error!(%error, "server stopped");
+                return ExitCode::FAILURE;
+            }
+        }
+        Command::SetupUrl { lan, data_dir } => {
+            if let Err(error) = runtime().block_on(setup_url(lan, &data_dir)) {
+                eprintln!("lan-coders: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+        Command::TotpReset { yes, data_dir } => {
+            if let Err(error) = runtime().block_on(totp_reset(yes, &data_dir)) {
+                eprintln!("lan-coders: {error}");
                 return ExitCode::FAILURE;
             }
         }
@@ -36,24 +54,116 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-async fn serve(listen: SocketAddr, data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+async fn serve(options: LanOptions, data_dir: &Path) -> Result<(), Error> {
     let db = Db::open(data_dir)?;
     tracing::info!(path = %data_dir.display(), "database open");
-    let state = web::AppState::new(db.clone(), StatusBoard::default(), WolSender::Udp);
+    let lan = Lan::from_options(net::hostname(), options);
+    let cert = tls::load_or_create(
+        &db,
+        data_dir,
+        &lan.cert_names(),
+        &net::local_addresses(),
+        db::unix_now(),
+        true,
+    )
+    .await?;
+    lan.store(&db).await?;
+
+    let auth = Auth::new(db.clone(), Clock::default(), &lan.hostname);
+    if !auth.is_set_up().await? {
+        // The link itself is a secret: it goes to the terminal, never the log.
+        tracing::warn!(
+            "TOTP is not set up: run `lan-coders setup-url` on the gateway for the link"
+        );
+    }
+    let state = web::AppState::new(db.clone(), StatusBoard::default(), WolSender::Udp, auth);
     tokio::spawn(probe::run(db, state.status.clone()));
 
     let assets = web::Assets::embedded();
-    let listener = TcpListener::bind(listen).await?;
+    let listener = tls::TlsListener::new(
+        TcpListener::bind(lan.listen).await?,
+        tls::server_config(&cert)?,
+    )?;
     tracing::info!(
-        address = %listener.local_addr()?,
+        address = %lan.listen,
+        names = ?lan.names(),
+        fingerprint = cert.fingerprint,
         assets = assets.len(),
         version = lan_coders::VERSION,
-        "listening"
+        "listening (HTTPS)"
     );
-    let router = web::router(assets, state, web::AccessPolicy::loopback());
+    let router = web::router(assets, state, web::AccessPolicy::lan(&lan.names()));
     web::serve(listener, router, shutdown_signal()).await?;
     tracing::info!("stopped");
     Ok(())
+}
+
+/// Opens the database and access control for a command run by hand.
+async fn open(data_dir: &Path) -> Result<(Db, Auth, String), Error> {
+    let db = Db::open(data_dir)?;
+    let hostname = net::hostname();
+    let auth = Auth::new(db.clone(), Clock::default(), &hostname);
+    Ok((db, auth, hostname))
+}
+
+async fn setup_url(options: LanOptions, data_dir: &Path) -> Result<(), Error> {
+    let (db, auth, hostname) = open(data_dir).await?;
+    if auth.is_set_up().await? {
+        return Err(
+            "TOTP is set up already. To start over, without the old authenticator: \
+                    lan-coders totp reset"
+                .into(),
+        );
+    }
+    let lan = Lan::from_options_or_stored(&db, hostname, options).await?;
+    print_setup(&db, &auth, &lan, data_dir).await
+}
+
+async fn print_setup(db: &Db, auth: &Auth, lan: &Lan, data_dir: &Path) -> Result<(), Error> {
+    let addresses = net::local_addresses();
+    let cert = tls::load_or_create(
+        db,
+        data_dir,
+        &lan.cert_names(),
+        &addresses,
+        db::unix_now(),
+        false,
+    )
+    .await?;
+    let token = auth.new_setup_token().await?;
+    let links = lan.setup_links(&token, &addresses);
+    println!("Open this link on a device on the gateway's LAN, to set up the authenticator:\n");
+    for link in links {
+        println!("  {link}");
+    }
+    println!(
+        "\nThe browser warns about the certificate: the gateway made it itself.\n\
+         Go on only if its SHA-256 fingerprint is:\n\n  {}\n\n\
+         The link works once. `lan-coders setup-url` makes a new one, which replaces it.",
+        cert.fingerprint
+    );
+    Ok(())
+}
+
+async fn totp_reset(yes: bool, data_dir: &Path) -> Result<(), Error> {
+    let (db, auth, hostname) = open(data_dir).await?;
+    let devices = auth.devices().await?.len();
+    if !yes {
+        print!(
+            "This removes the authenticator secret and signs out every device ({devices}).\n\
+             Type yes to go on: "
+        );
+        std::io::stdout().flush()?;
+        let mut answer = String::new();
+        std::io::stdin().lock().read_line(&mut answer)?;
+        if answer.trim() != "yes" {
+            return Err("nothing changed".into());
+        }
+    }
+    let removed = auth.reset().await?;
+    println!("TOTP reset: {removed} device(s) signed out.\n");
+    let lan = Lan::from_options_or_stored(&db, hostname, LanOptions::default()).await?;
+    print_setup(&db, &auth, &lan, data_dir).await
 }
 
 fn init_logging() {

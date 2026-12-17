@@ -1,14 +1,16 @@
 // The page's address, in the hash: the machines page (optionally with one
-// machine's sessions open), the profiles page, or a terminal's tab.
+// machine's sessions open), the profiles or devices page, or a terminal's tab.
 
 import { SESSION_NAME } from "./api"
 
 export type Route =
   | { page: "machines"; sessionsFor: number | null }
   | { page: "profiles" }
+  | { page: "devices" }
   | { page: "terminal"; machine: number; session: string }
 
 export const PROFILES_HREF = "#/profiles"
+export const DEVICES_HREF = "#/devices"
 
 const TERMINAL = /^#\/m\/(\d{1,9})\/s\/([^/]+)$/
 const MACHINE = /^#\/m\/(\d{1,9})$/
@@ -16,6 +18,7 @@ const MACHINE = /^#\/m\/(\d{1,9})$/
 /** Anything it does not know is the machines page. */
 export function parseRoute(hash: string): Route {
   if (hash === PROFILES_HREF) return { page: "profiles" }
+  if (hash === DEVICES_HREF) return { page: "devices" }
   const terminal = TERMINAL.exec(hash)
   if (terminal) {
     let session = ""

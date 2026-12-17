@@ -75,23 +75,30 @@ crates/lan-coders/          # library + the `lan-coders` binary
   build.rs                  # embeds ui/dist: ETags and precompressed variants
   src/access.rs             # SSH access: enrollment, pinning, detection, rotation, sleep
   src/agents.rs             # agent profiles: validation, storage, built-ins, launch commands
+  src/auth.rs               # access control: setup token, devices, cookies, codes (2-5)
   src/cli.rs                # command-line arguments
   src/db.rs                 # SQLite: one file, migrations, blocking-pool calls
   src/detect.rs             # capability detection: a fixed read-only script, its parser
   src/keys.rs               # key pairs per machine, authorized_keys lines, host keys
+  src/lan.rs                # the LAN listener's address, names and setup links
   src/machines.rs           # machine registry: validation and storage
-  src/net.rs                # MAC addresses, routes, neighbors, name resolution
+  src/net.rs                # MAC addresses, routes, neighbors, names, local addresses
   src/power.rs              # powering on: Wake-on-LAN magic packets
   src/probe.rs              # reachability: SSH port probe, status board
   src/remote.rs             # remote commands: quoting, fixed scripts (invariant 11)
   src/ssh.rs                # SSH client: host key pinning, commands, scripts, PTYs
+  src/tls.rs                # the LAN certificate, TLS 1.3 listener (invariant 1)
   src/tmux.rs               # tmux sessions: strict names, exact-match commands
+  src/totp.rs               # RFC 6238 codes, replay window, lockout, QR code
   src/web/                  # HTTP server: API, embedded UI, caching
+  src/web/auth.rs           # /api/auth, /api/devices, /api/totp; device check on the API
   src/web/guard.rs          # Host and Origin checks on every request
   src/web/profiles.rs       # /api/profiles
   src/web/sessions.rs       # /api/machines/{id}/sessions
   src/web/terminal.rs       # WebSocket <-> SSH PTY bridge (browser terminals)
-  tests/                    # end-to-end tests over TCP
+  tests/                    # end-to-end tests over TCP (signed in as a device)
+  tests/access.rs           # setup, sign-in, devices, lockout, a new secret
+  tests/cli.rs, tests/tls.rs # the binary itself, and the LAN listener over real TLS
   tests/common/sshd.rs      # a test SSH server: real authorized_keys, sh, PTYs, tmux
 ui/                         # Vite + TypeScript + jq79
   src/                      # components (.html) and TypeScript
@@ -129,12 +136,17 @@ cargo zigbuild --release --target aarch64-unknown-linux-musl
 - Cross-compiling tools, once per machine: `rustup target add
   aarch64-unknown-linux-musl`, `pip install ziglang`, `cargo install cargo-zigbuild
   --locked`.
-- Run it: `cargo run -- serve --data-dir .tmp/data` (or the built binary), then open
-  `http://127.0.0.1:8080`. Without `--data-dir` the database goes to
-  `~/.local/share/lan-coders`. `LAN_CODERS_LOG=debug` logs every request. For UI work,
-  `npm --prefix ui run dev` proxies `/api` to that server.
+- Run it: `cargo run -- setup-url --data-dir .tmp/data --listen 127.0.0.1:8443` prints
+  the setup link and the certificate's fingerprint; then `cargo run -- serve --data-dir
+  .tmp/data --listen 127.0.0.1:8443` (or the built binary), and open the link. The
+  certificate is self-signed, so the browser warns. Without `--data-dir` the database
+  goes to `~/.local/share/lan-coders`. `LAN_CODERS_LOG=debug` logs every request.
+- For UI work, `npm --prefix ui run dev` proxies `/api` to `https://localhost:8443`.
+  The device cookie is `Secure`: Chromium keeps it on `http://localhost` (checked); a
+  browser that drops it there cannot stay signed in, so open the server itself with it.
 - Requests other than `GET` and `HEAD` need the page's own `Origin`: with curl, add
-  `-H 'Origin: http://127.0.0.1:8080'`.
+  `-H 'Origin: https://127.0.0.1:8443'`. API requests also need a device cookie: sign in
+  in a browser, or use the tests' helpers.
 
 Never compile on the Raspberry Pi Zero 2 W (512 MB of RAM): cross-compile and copy the
 binary.

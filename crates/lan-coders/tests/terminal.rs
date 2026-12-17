@@ -40,6 +40,12 @@ fn connect_with(app: &TestApp, path: &str, origin: Option<&str>) -> Result<Ws, t
             .headers_mut()
             .insert(header::ORIGIN, HeaderValue::from_str(origin).unwrap());
     }
+    if app.cookie.is_some() {
+        request.headers_mut().insert(
+            header::COOKIE,
+            HeaderValue::from_str(&app.cookie_header()).unwrap(),
+        );
+    }
     let handshake = block_in_place(|| {
         tungstenite::client(request, stream).map_err(|error| match error {
             HandshakeError::Failure(error) => error,
@@ -303,4 +309,39 @@ async fn attaching_is_checked_before_the_upgrade() {
     // A plain request is not a terminal.
     let response = app.request(Method::GET, &path).send().await.unwrap();
     assert!(response.status().is_client_error(), "{}", response.status());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn revoking_a_device_closes_its_terminals() {
+    let Some((app, _sshd, id)) = ready("term-revoke").await else {
+        return;
+    };
+    let mut ws = attach(&app, id, "work");
+    ws.type_in("echo before-$((2+2))\r");
+    ws.wait_for("before-4");
+
+    let device = app
+        .auth
+        .device(app.cookie.as_ref().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let (status, body) = app
+        .json(
+            Method::POST,
+            &format!("/api/devices/{}/revoke", device.id),
+            Some(json!({ "code": app.fresh_code() })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let error = ws.json();
+    assert_eq!(error["type"], "error", "{error}");
+    assert_eq!(error["code"], "signed_out", "{error}");
+
+    // The session goes on; this device cannot attach again.
+    match connect_with(&app, &attach_path(id, "work"), Some(&app.origin())) {
+        Err(tungstenite::Error::Http(response)) => assert_eq!(response.status().as_u16(), 401),
+        Err(error) => panic!("{error}"),
+        Ok(_) => panic!("upgraded"),
+    }
 }

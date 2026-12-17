@@ -348,19 +348,58 @@ was sent and the machine is not online yet).
 
 ## Trying it on the gateway
 
-Until access control lands (milestone M5), lan-coders only listens on loopback. Run it
-on the Pi:
+lan-coders listens on the LAN over HTTPS, on port 8443 (`--listen` changes it), and
+asks every browser for a code from an authenticator app. Run it on the Pi:
 
 ```bash
 ./lan-coders
 ```
 
-It keeps its database in `~/.local/share/lan-coders` (`--data-dir` to change it). From
-your computer:
+It keeps its database, and the certificate it makes, in `~/.local/share/lan-coders`
+(`--data-dir` to change it). It answers to its hostname, `<hostname>.local` and any of
+its addresses; give other names it should answer to with `--name`.
+
+### First run
+
+In another terminal on the Pi, with the same `--data-dir` and `--name` values if you
+gave any:
 
 ```bash
-ssh -L 8080:127.0.0.1:8080 pi@192.168.1.2
+./lan-coders setup-url
 ```
 
-Then open <http://localhost:8080> on your computer. Requests that change anything must
-come from the page itself: the server refuses them from other origins.
+It prints a link such as `https://pi.local:8443/#/setup/…` and the certificate's
+SHA-256 fingerprint. Open the link in the browser of a device on the LAN:
+
+1. The browser warns that the certificate is not trusted: the gateway made it itself.
+   Open the certificate's details, check that its SHA-256 fingerprint is the one
+   `setup-url` printed, and only then go on.
+2. Add the secret to an authenticator app (scan the QR code, or tap "Add it to the
+   app" on the phone that has the app), and enter the code it shows. That browser is
+   now signed in.
+
+The link works once, in one browser. Running `setup-url` again prints a new link and
+the old one stops working. Start lan-coders before you run `setup-url`, with the same
+names: when lan-coders starts with a name its certificate does not have, it makes a new
+certificate, and a fingerprint printed before no longer matches.
+
+### Other devices
+
+Open `https://<hostname>.local:8443` on them, compare the fingerprint the same way, and
+enter a code. The sign-in page shows the gateway's clock: the Pi has no battery-backed
+clock, and codes only match once it has the right time from a time server.
+
+The "Devices" tab lists the signed-in browsers. Signing one of them out takes a code.
+Five wrong codes in a row, from any browser, stop all codes for 30 seconds, and each
+further wrong code doubles the wait, up to an hour.
+
+### Lost the authenticator
+
+On the Pi:
+
+```bash
+./lan-coders totp reset
+```
+
+It removes the secret, signs every device out and prints a new setup link.
+

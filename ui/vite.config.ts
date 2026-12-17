@@ -1,8 +1,9 @@
 import { defineConfig } from "vite"
 import { jq79 } from "jq79/vite"
 
-// The lan-coders server `npm run dev` talks to (its default address).
-const SERVER = "http://127.0.0.1:8080"
+// The lan-coders server `npm run dev` talks to: its LAN listener, run with
+// `--listen 127.0.0.1:8443` (STACK.md, Commands).
+const SERVER = "https://localhost:8443"
 
 // The part of Vite's proxy used below. The UI has no Node types, so this
 // file declares what it touches instead.
@@ -33,6 +34,8 @@ export default defineConfig({
       "/api": {
         target: SERVER,
         changeOrigin: true,
+        // Its certificate is self-signed.
+        secure: false,
         ws: true,
         // The server refuses state changes from other origins. Requests from
         // the dev page itself are re-labelled as the server's own; anything

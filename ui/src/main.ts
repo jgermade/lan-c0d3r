@@ -1,4 +1,4 @@
-import App from "./App.html"
+import Gate from "./Gate.html"
 import { createApi } from "./api"
 
-App.mount("#app", { api: createApi() })
+Gate.mount("#app", { api: createApi() })

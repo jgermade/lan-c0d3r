@@ -1,10 +1,13 @@
-<script :setup="{ api }">
+<script :setup="{ api, auth = null, skew = 0 }">
+  // The signed-in app (Gate.html decides when). Emits `signedout` when the
+  // devices page signs this browser out.
+  const DevicesPage = await import("./DevicesPage.html")
   const LinksMenu = await import("./LinksMenu.html")
   const MachinesPage = await import("./MachinesPage.html")
   const ProfilesPage = await import("./ProfilesPage.html")
   const Terminal = await import("./Terminal.html")
-  const { PROFILES_HREF, parseRoute, sessionsHref, terminalHref } = await import("./routes")
-  const { MACHINES, PROFILES, close, follow, isPage, loadTabs, pageStorage, saveTabs, tabTitle, toneOf } =
+  const { DEVICES_HREF, PROFILES_HREF, parseRoute, sessionsHref, terminalHref } = await import("./routes")
+  const { DEVICES, MACHINES, PROFILES, close, follow, isPage, loadTabs, pageStorage, saveTabs, tabTitle, toneOf } =
     await import("./tabs")
 
   // Open terminals, as tabs next to the machines page. A terminal connects the
@@ -12,7 +15,7 @@
   // tab is in front: only closing its tab detaches it.
   const storage = pageStorage()
   let tabs = loadTabs(storage)
-  // MACHINES, PROFILES, or the key of the tab in front.
+  // MACHINES, PROFILES, DEVICES, or the key of the tab in front.
   let active = MACHINES
   // The machine whose sessions the machines page opens with.
   let sessionsFor = null
@@ -30,7 +33,9 @@
     const tab = tabFor(active)
     const name = tab ? names[tab.machine] : ""
     if (tab) document.title = `${tab.session}${name ? ` on ${name}` : ""} · lan-coders`
-    else document.title = active === PROFILES ? "Profiles · lan-coders" : "lan-coders"
+    else if (active === PROFILES) document.title = "Profiles · lan-coders"
+    else if (active === DEVICES) document.title = "Devices · lan-coders"
+    else document.title = "lan-coders"
   }
 
   const learnName = (id) => {
@@ -67,6 +72,7 @@
   }
   go()
   window.addEventListener("hashchange", go)
+  $destroyed(() => window.removeEventListener("hashchange", go))
 
   // From a terminal, the machines tab opens with that machine's sessions.
   const machinesHref = () => {
@@ -127,6 +133,15 @@
       >
         Profiles
       </a>
+      <a
+        class="tab"
+        :class.current="active === DEVICES"
+        :aria-current="active === DEVICES ? 'page' : null"
+        :href="DEVICES_HREF"
+        :title="auth && auth.device ? `Signed in as ${auth.device.name}` : null"
+      >
+        Devices
+      </a>
       <span :each="tab in tabs" :key="tab.key" class="tab terminal" :class.current="tab.key === active">
         <a
           :href="terminalHref(tab.machine, tab.session)"
@@ -163,6 +178,9 @@
   </div>
   <div :elseif="active === PROFILES" class="page">
     <ProfilesPage :api />
+  </div>
+  <div :elseif="active === DEVICES" class="page">
+    <DevicesPage :api :skew @signedout="$emit('signedout')" />
   </div>
   <div :each="tab in tabs" :key="tab.key" class="pane" :class.hidden="tab.key !== active">
     <Terminal

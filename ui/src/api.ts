@@ -2,6 +2,17 @@
 // a shape the UI does not expect fails loudly here instead of rendering
 // half a page.
 
+import {
+  type AuthState,
+  type Device,
+  type DeviceList,
+  type TotpEnrollment,
+  parseAuthState,
+  parseDevice,
+  parseDeviceList,
+  parseEnrollment as parseTotpEnrollment,
+} from "./auth"
+
 export interface Health {
   status: string
   version: string
@@ -198,21 +209,34 @@ export const SESSION_NAME_RULE =
 
 /**
  * An error the server reported, with the input field at fault if any, and a
- * code for SSH failures (`host_key_changed`, `key_refused`, `unreachable`…).
+ * code for SSH failures (`host_key_changed`, `key_refused`, `unreachable`…)
+ * and for signing in (`wrong_code`, `locked_out`, `signed_out`…).
  */
 export class ApiError extends Error {
   readonly status: number
   readonly field: string | null
   readonly code: string | null
+  /** After too many wrong codes: when the gateway checks codes again. */
+  readonly lockedUntil: number | null
 
-  constructor(status: number, message: string, field: string | null = null, code: string | null = null) {
+  constructor(
+    status: number,
+    message: string,
+    field: string | null = null,
+    code: string | null = null,
+    lockedUntil: number | null = null,
+  ) {
     super(message)
     this.name = "ApiError"
     this.status = status
     this.field = field
     this.code = code
+    this.lockedUntil = lockedUntil
   }
 }
+
+/** The codes that mean this browser must sign in (or set lan-coders up) again. */
+export const SIGNED_OUT_CODES: readonly string[] = ["signed_out", "setup_required"]
 
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>
 
@@ -509,6 +533,7 @@ export function errorFrom(status: number, body: unknown): ApiError {
       body.error,
       typeof body.field === "string" ? body.field : null,
       typeof body.code === "string" ? body.code : null,
+      typeof body.locked_until === "number" ? body.locked_until : null,
     )
   }
   return new ApiError(status, `the server answered HTTP ${status}`)
@@ -520,6 +545,7 @@ async function send<T>(
   path: string,
   parse: (value: unknown) => T,
   body?: unknown,
+  signedOut: () => void = () => undefined,
 ): Promise<T> {
   const headers: Record<string, string> = { accept: "application/json" }
   const init: RequestInit = { method, headers }
@@ -542,7 +568,11 @@ async function send<T>(
       payload = null
     }
   }
-  if (!response.ok) throw errorFrom(response.status, payload)
+  if (!response.ok) {
+    const error = errorFrom(response.status, payload)
+    if (response.status === 401 && error.code !== null && SIGNED_OUT_CODES.includes(error.code)) signedOut()
+    throw error
+  }
   return parse(payload)
 }
 
@@ -583,42 +613,90 @@ export interface Api {
   deleteProfile(id: number): Promise<void>
   /** Puts a built-in profile back as lan-coders ships it. */
   resetProfile(id: number): Promise<Profile>
+  /** Whether this browser is signed in, and the gateway's clock. */
+  authState(): Promise<AuthState>
+  /** Spends the setup link's token; this browser gets the secret to enroll. */
+  claimSetup(token: string): Promise<TotpEnrollment>
+  setupEnrollment(): Promise<TotpEnrollment>
+  /** A code from the new secret ends setup; this browser becomes the first device. */
+  confirmSetup(code: string, device: string): Promise<Device>
+  signIn(code: string, device: string): Promise<Device>
+  /** Forgets this device. */
+  signOut(): Promise<void>
+  listDevices(): Promise<DeviceList>
+  /** Needs a code entered now. */
+  revokeDevice(id: number, code: string): Promise<void>
+  /** A new secret to enroll (needs a code from the current one); the old one works until it is confirmed. */
+  startReplace(code: string): Promise<TotpEnrollment>
+  replaceEnrollment(): Promise<TotpEnrollment>
+  /** A code from the new secret makes it the secret. */
+  confirmReplace(code: string): Promise<void>
+  /** Called when a request finds this browser signed out (or lan-coders not set up). */
+  onSignedOut(listener: () => void): () => void
 }
 
-export function createApi(fetchFn: Fetch = browserFetch): Api {
+const device = (value: unknown) => {
+  if (typeof value !== "object" || value === null) throw new Error("unexpected response from the server: no device")
+  return parseDevice((value as { device?: unknown }).device)
+}
+
+export function createApi(rawFetch: Fetch = browserFetch): Api {
+  const listeners = new Set<() => void>()
+  const signedOut = () => {
+    for (const listener of listeners) listener()
+  }
+  // Every request reports finding this browser signed out.
+  const call = <T>(method: string, path: string, parse: (value: unknown) => T, body?: unknown) =>
+    send(rawFetch, method, path, parse, body, signedOut)
   const machine = (id: number) => `/api/machines/${encodeURIComponent(String(id))}`
   const session = (id: number, name: string) => `${machine(id)}/sessions/${encodeURIComponent(name)}`
   const profile = (id: number) => `/api/profiles/${encodeURIComponent(String(id))}`
   return {
-    health: () => send(fetchFn, "GET", "/api/health", parseHealth),
-    listMachines: () => send(fetchFn, "GET", "/api/machines", parseMachines),
-    getMachine: (id) => send(fetchFn, "GET", machine(id), parseMachine),
-    createMachine: (input) => send(fetchFn, "POST", "/api/machines", parseMachine, input),
-    updateMachine: (id, input) => send(fetchFn, "PUT", machine(id), parseMachine, input),
+    health: () => call("GET", "/api/health", parseHealth),
+    listMachines: () => call("GET", "/api/machines", parseMachines),
+    getMachine: (id) => call("GET", machine(id), parseMachine),
+    createMachine: (input) => call("POST", "/api/machines", parseMachine, input),
+    updateMachine: (id, input) => call("PUT", machine(id), parseMachine, input),
     deleteMachine: (id, removeLine = false) =>
-      send(fetchFn, "DELETE", removeLine ? `${machine(id)}?remove_line=true` : machine(id), nothing),
-    wakeMachine: (id) => send(fetchFn, "POST", `${machine(id)}/wake`, parseWakeReport),
-    checkMachine: (id) => send(fetchFn, "POST", `${machine(id)}/check`, parseMachine),
-    sleepMachine: (id) => send(fetchFn, "POST", `${machine(id)}/sleep`, nothing),
-    getSsh: (id) => send(fetchFn, "GET", `${machine(id)}/ssh`, parseEnrollment),
-    scanHostKey: (id) => send(fetchFn, "POST", `${machine(id)}/ssh/scan`, parseEnrollment),
+      call("DELETE", removeLine ? `${machine(id)}?remove_line=true` : machine(id), nothing),
+    wakeMachine: (id) => call("POST", `${machine(id)}/wake`, parseWakeReport),
+    checkMachine: (id) => call("POST", `${machine(id)}/check`, parseMachine),
+    sleepMachine: (id) => call("POST", `${machine(id)}/sleep`, nothing),
+    getSsh: (id) => call("GET", `${machine(id)}/ssh`, parseEnrollment),
+    scanHostKey: (id) => call("POST", `${machine(id)}/ssh/scan`, parseEnrollment),
     pinHostKey: (id, fingerprint) =>
-      send(fetchFn, "POST", `${machine(id)}/ssh/pin`, parseEnrollment, { fingerprint }),
-    detect: (id) => send(fetchFn, "POST", `${machine(id)}/ssh/detect`, parseEnrollment),
-    rotateKey: (id) => send(fetchFn, "POST", `${machine(id)}/ssh/rotate`, parseRotation),
-    resetKey: (id) => send(fetchFn, "POST", `${machine(id)}/ssh/reset`, parseEnrollment),
-    listSessions: (id) => send(fetchFn, "GET", `${machine(id)}/sessions`, parseSessions),
+      call("POST", `${machine(id)}/ssh/pin`, parseEnrollment, { fingerprint }),
+    detect: (id) => call("POST", `${machine(id)}/ssh/detect`, parseEnrollment),
+    rotateKey: (id) => call("POST", `${machine(id)}/ssh/rotate`, parseRotation),
+    resetKey: (id) => call("POST", `${machine(id)}/ssh/reset`, parseEnrollment),
+    listSessions: (id) => call("GET", `${machine(id)}/sessions`, parseSessions),
     createSession: (id, { name, profile = null, folder = null }) =>
-      send(fetchFn, "POST", `${machine(id)}/sessions`, parseSession, { name, profile, folder }),
-    killSession: (id, name) => send(fetchFn, "DELETE", session(id, name), nothing),
-    restartSession: (id, name) => send(fetchFn, "POST", `${session(id, name)}/restart`, nothing),
-    sessionLinks: (id, name) => send(fetchFn, "GET", `${session(id, name)}/links`, parseLinks),
-    listProfiles: () => send(fetchFn, "GET", "/api/profiles", parseProfiles),
-    getProfile: (id) => send(fetchFn, "GET", profile(id), parseProfile),
-    createProfile: (input) => send(fetchFn, "POST", "/api/profiles", parseProfile, input),
-    updateProfile: (id, input) => send(fetchFn, "PUT", profile(id), parseProfile, input),
-    deleteProfile: (id) => send(fetchFn, "DELETE", profile(id), nothing),
-    resetProfile: (id) => send(fetchFn, "POST", `${profile(id)}/reset`, parseProfile),
+      call("POST", `${machine(id)}/sessions`, parseSession, { name, profile, folder }),
+    killSession: (id, name) => call("DELETE", session(id, name), nothing),
+    restartSession: (id, name) => call("POST", `${session(id, name)}/restart`, nothing),
+    sessionLinks: (id, name) => call("GET", `${session(id, name)}/links`, parseLinks),
+    listProfiles: () => call("GET", "/api/profiles", parseProfiles),
+    getProfile: (id) => call("GET", profile(id), parseProfile),
+    createProfile: (input) => call("POST", "/api/profiles", parseProfile, input),
+    updateProfile: (id, input) => call("PUT", profile(id), parseProfile, input),
+    deleteProfile: (id) => call("DELETE", profile(id), nothing),
+    resetProfile: (id) => call("POST", `${profile(id)}/reset`, parseProfile),
+    authState: () => call("GET", "/api/auth", parseAuthState),
+    claimSetup: (token) => call("POST", "/api/auth/setup/claim", parseTotpEnrollment, { token }),
+    setupEnrollment: () => call("GET", "/api/auth/setup", parseTotpEnrollment),
+    confirmSetup: (code, name) => call("POST", "/api/auth/setup/confirm", device, { code, device: name }),
+    signIn: (code, name) => call("POST", "/api/auth/sign-in", device, { code, device: name }),
+    signOut: () => call("POST", "/api/auth/sign-out", nothing),
+    listDevices: () => call("GET", "/api/devices", parseDeviceList),
+    revokeDevice: (id, code) =>
+      call("POST", `/api/devices/${encodeURIComponent(String(id))}/revoke`, nothing, { code }),
+    startReplace: (code) => call("POST", "/api/totp/replace", parseTotpEnrollment, { code }),
+    replaceEnrollment: () => call("GET", "/api/totp/replace", parseTotpEnrollment),
+    confirmReplace: (code) => call("POST", "/api/totp/replace/confirm", nothing, { code }),
+    onSignedOut: (listener) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
   }
 }
 

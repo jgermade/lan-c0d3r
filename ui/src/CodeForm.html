@@ -1,0 +1,170 @@
+<script
+  :setup="{ submit, button = 'Continue', label = 'Code from your authenticator app', askName = false, lockedUntil = null, skew = 0, cancel = null }"
+>
+  // A six-digit code, and a name for this device if `askName`. Calls
+  // `submit(code, name)`; shows wrong codes and the lockout. `skew` is how
+  // far the gateway's clock is ahead of this one, for the lockout countdown.
+  const { deviceName, lockoutText, normalizeCode } = await import("./auth")
+
+  let code = ""
+  let name = askName ? deviceName(navigator.userAgent) : ""
+  let error = ""
+  let nameError = ""
+  let busy = false
+  let locked = lockedUntil
+  const serverNow = () => Math.floor(Date.now() / 1000) + skew
+  let now = serverNow()
+  const timer = setInterval(() => {
+    now = serverNow()
+  }, 1000)
+  $destroyed(() => clearInterval(timer))
+
+  $: lockout = lockoutText(locked, now)
+
+  const setName = (event) => {
+    name = event.target.value
+    nameError = ""
+  }
+  const setCode = (event) => {
+    code = event.target.value
+    error = ""
+  }
+
+  const go = async () => {
+    error = ""
+    nameError = ""
+    const value = normalizeCode(code)
+    if (!value) {
+      error = "Enter the 6 digits the app shows."
+      return
+    }
+    if (askName && !name.trim()) {
+      nameError = "Name this device, to tell it apart in the device list."
+      return
+    }
+    busy = true
+    try {
+      await submit(value, name.trim())
+    } catch (failure) {
+      if (failure.field === "device") nameError = failure.message
+      else if (failure.code === "wrong_code") {
+        locked = failure.lockedUntil
+        error = locked ? "Wrong code." : "Wrong code. A code works once: if you just used this one, wait for the next."
+      } else if (failure.code === "locked_out") {
+        locked = failure.lockedUntil
+      } else error = failure.message
+    } finally {
+      busy = false
+      code = ""
+    }
+  }
+
+  await $mounted()
+  $self("input.code")?.focus()
+</script>
+
+<form class="code-form" novalidate @submit.prevent="go">
+  <label :if="askName">
+    <span>This device</span>
+    <input
+      class="name"
+      maxlength="60"
+      autocomplete="off"
+      :value="name"
+      :class.invalid="nameError"
+      :aria-invalid="!!nameError"
+      @input="setName"
+    />
+    <small :if="nameError" class="error">{{ nameError }}</small>
+    <small :else>How the device list will name it.</small>
+  </label>
+  <label>
+    <span>{{ label }}</span>
+    <input
+      class="code"
+      inputmode="numeric"
+      autocomplete="one-time-code"
+      maxlength="9"
+      placeholder="123456"
+      :value="code"
+      :class.invalid="error"
+      :aria-invalid="!!error"
+      :disabled="!!lockout"
+      @input="setCode"
+    />
+  </label>
+  <p :if="lockout" class="error" role="alert">{{ lockout }}</p>
+  <p :elseif="error" class="error" role="alert">{{ error }}</p>
+  <div class="buttons">
+    <button type="submit" class="primary" :disabled="busy || !!lockout">{{ busy ? "Checking…" : button }}</button>
+    <button :if="cancel" type="button" :disabled="busy" @click="cancel()">Cancel</button>
+  </div>
+</form>
+
+<style scoped>
+  .code-form {
+    display: grid;
+    gap: 0.75rem;
+    max-width: 20rem;
+  }
+  label {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    font-size: 0.875rem;
+  }
+  label > span:first-child {
+    font-weight: 600;
+  }
+  input {
+    font: inherit;
+    padding: 0.375rem 0.5rem;
+    border: 1px solid #d1d5db;
+    border-radius: 0.375rem;
+    background: #fff;
+  }
+  input.code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 1.25rem;
+    letter-spacing: 0.2em;
+    width: 9rem;
+  }
+  .invalid {
+    border-color: #dc2626 !important;
+  }
+  small {
+    color: #6b7280;
+    font-size: 0.75rem;
+  }
+  .error {
+    color: #b91c1c;
+    font-size: 0.875rem;
+    margin: 0;
+  }
+  small.error {
+    font-size: 0.75rem;
+  }
+  .buttons {
+    display: flex;
+    gap: 0.5rem;
+  }
+  button {
+    font: inherit;
+    font-size: 0.875rem;
+    padding: 0.375rem 0.75rem;
+    border: 1px solid #d1d5db;
+    border-radius: 0.375rem;
+    background: #fff;
+    color: #1f2937;
+    cursor: pointer;
+  }
+  button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  button.primary {
+    background: #1d4ed8;
+    border-color: #1d4ed8;
+    color: #fff;
+  }
+</style>

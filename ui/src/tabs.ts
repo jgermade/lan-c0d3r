@@ -18,10 +18,11 @@ export type Active = string
 
 export const MACHINES: Active = "machines"
 export const PROFILES: Active = "profiles"
+export const DEVICES: Active = "devices"
 
-/** The machines or the profiles page (not a terminal) is in front. */
+/** A page (machines, profiles or devices), not a terminal, is in front. */
 export function isPage(active: Active): boolean {
-  return active === MACHINES || active === PROFILES
+  return active === MACHINES || active === PROFILES || active === DEVICES
 }
 const STORAGE_KEY = "lan-coders.tabs"
 
@@ -33,6 +34,7 @@ export function tabKey(machine: number, session: string): string {
 export function follow(tabs: Tab[], route: Route): { tabs: Tab[]; active: Active } {
   if (route.page === "machines") return { tabs, active: MACHINES }
   if (route.page === "profiles") return { tabs, active: PROFILES }
+  if (route.page === "devices") return { tabs, active: DEVICES }
   const key = tabKey(route.machine, route.session)
   if (tabs.some((tab) => tab.key === key)) return { tabs, active: key }
   return { tabs: [...tabs, { key, machine: route.machine, session: route.session }], active: key }

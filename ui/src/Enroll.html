@@ -1,0 +1,85 @@
+<script :setup="{ enrollment, qr }">
+  // A secret to add to an authenticator app: as a QR code, as a link that
+  // opens the app on this phone, and typed in.
+  const { groupSecret, when } = await import("./auth")
+  const { copyText } = await import("./clipboard")
+
+  let copied = ""
+  const copy = async () => {
+    copied = (await copyText(enrollment.secret)) ? "Copied." : "Select it and copy it by hand."
+  }
+</script>
+
+<div class="enroll">
+  <img
+    class="qr"
+    width="240"
+    height="240"
+    :src="`${qr}?v=${enrollment.expires_at}`"
+    alt="QR code of the secret, for an authenticator app"
+  />
+  <div class="ways">
+    <p>
+      Scan it with an authenticator app (such as 1Password, Google Authenticator, Microsoft
+      Authenticator or Aegis).
+    </p>
+    <p>On the phone with the app? <a :href="enrollment.uri">Add it to the app</a>.</p>
+    <details>
+      <summary>Type the key in instead</summary>
+      <p class="secret"><code>{{ groupSecret(enrollment.secret) }}</code></p>
+      <p class="small">
+        Time-based, {{ enrollment.digits }} digits, every {{ enrollment.period }} seconds, SHA-1.
+        <button type="button" @click="copy">Copy the key</button>
+        <span :if="copied" role="status">{{ copied }}</span>
+      </p>
+    </details>
+    <p class="small">Confirm it before {{ when(enrollment.expires_at) }}, or start again.</p>
+  </div>
+</div>
+
+<style scoped>
+  .enroll {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1rem 1.5rem;
+    align-items: flex-start;
+    margin: 0.75rem 0 1rem;
+  }
+  .qr {
+    background: #fff;
+    border: 1px solid #e5e7eb;
+    border-radius: 0.5rem;
+    padding: 0.5rem;
+  }
+  .ways {
+    flex: 1;
+    min-width: 14rem;
+    font-size: 0.875rem;
+  }
+  .ways p {
+    margin: 0 0 0.5rem;
+  }
+  .secret code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 1rem;
+    overflow-wrap: anywhere;
+    user-select: all;
+  }
+  .small {
+    color: #4b5563;
+    font-size: 0.8125rem;
+  }
+  summary {
+    cursor: pointer;
+    margin-bottom: 0.5rem;
+  }
+  button {
+    font: inherit;
+    font-size: 0.8125rem;
+    padding: 0.125rem 0.5rem;
+    border: 1px solid #d1d5db;
+    border-radius: 0.375rem;
+    background: #fff;
+    cursor: pointer;
+  }
+</style>

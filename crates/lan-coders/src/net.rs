@@ -196,6 +196,72 @@ pub fn source_address(target: IpAddr) -> std::io::Result<IpAddr> {
     Ok(socket.local_addr()?.ip())
 }
 
+/// This host's name, as `uname -n` prints it, in lower case: `lan-coders`
+/// if it cannot be read or is not a valid DNS label.
+pub fn hostname() -> String {
+    let name = std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .ok()
+        .or_else(|| {
+            std::process::Command::new("uname")
+                .arg("-n")
+                .output()
+                .ok()
+                .and_then(|output| String::from_utf8(output.stdout).ok())
+        })
+        .unwrap_or_default();
+    let name = name.trim().to_ascii_lowercase();
+    // macOS reports `name.local`; the `.local` name is added separately.
+    let name = name.strip_suffix(".local").unwrap_or(&name).to_string();
+    if is_dns_name(&name) {
+        name
+    } else {
+        "lan-coders".into()
+    }
+}
+
+/// A DNS name in lower case: labels of letters, digits and inner hyphens,
+/// 1 to 63 characters each, 253 at most in all, no trailing dot.
+pub fn is_dns_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 253
+        && name.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        })
+}
+
+/// The addresses this host has on its connected IPv4 subnets, the default
+/// route's first, then loopback.
+pub fn local_addresses() -> Vec<IpAddr> {
+    let mut addresses = Vec::new();
+    let mut add = |address: IpAddr| {
+        if !addresses.contains(&address) {
+            addresses.push(address);
+        }
+    };
+    // Any public address: the route to it is the default one.
+    if let Ok(address) = source_address(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1))) {
+        add(address);
+    }
+    for route in read_routes()
+        .iter()
+        .filter(|route| route.is_connected_subnet())
+    {
+        let first_host = Ipv4Addr::from(u32::from(route.destination) | 1);
+        if let Ok(address) = source_address(IpAddr::V4(first_host)) {
+            add(address);
+        }
+    }
+    add(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    add(IpAddr::V6(Ipv6Addr::LOCALHOST));
+    addresses
+}
+
 pub fn read_routes() -> Vec<Route> {
     std::fs::read_to_string("/proc/net/route")
         .map(|content| parse_routes(&content))
@@ -211,6 +277,34 @@ pub fn read_neighbors() -> Vec<Neighbor> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dns_names() {
+        for name in ["pi", "pi-gate", "pi-gate.local", "a1.b2", &"a".repeat(63)] {
+            assert!(is_dns_name(name), "{name}");
+        }
+        for name in [
+            "",
+            "Pi",
+            "-pi",
+            "pi-",
+            "pi..local",
+            "pi.local.",
+            "pi_gate",
+            "p i",
+            &"a".repeat(64),
+        ] {
+            assert!(!is_dns_name(name), "{name}");
+        }
+        assert!(is_dns_name(&hostname()));
+    }
+
+    #[test]
+    fn local_addresses_end_with_loopback() {
+        let addresses = local_addresses();
+        assert!(addresses.contains(&IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        assert_eq!(addresses.last(), Some(&IpAddr::V6(Ipv6Addr::LOCALHOST)));
+    }
 
     #[test]
     fn mac_addresses_in_every_common_spelling() {

@@ -1,6 +1,6 @@
 // Copying text. The Clipboard API exists only in secure contexts (HTTPS or
-// localhost), and the gateway is reached over plain HTTP on the LAN, so
-// there is a fallback: select the text in a hidden textarea and copy it.
+// localhost), and a browser may refuse it even there, so there is a
+// fallback: select the text in a hidden textarea and copy it.
 
 export interface ClipboardHost {
   isSecureContext: boolean

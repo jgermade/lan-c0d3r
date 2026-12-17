@@ -7,11 +7,15 @@
 //!   HEAD, and WebSocket upgrades) must come from this server's own origin,
 //!   so another site cannot make the browser act on the user's behalf.
 //!
-//! Until the LAN and tunnel listeners land (M5), the server only listens on
-//! loopback: the allowed names are `localhost` and loopback addresses, on any
-//! port (an SSH port forward may use another one).
+//! Each listener has its own policy. The LAN listener answers to the
+//! gateway's names and to any IP address literal: a DNS-rebinding page always
+//! sends its own name, never a bare address, and the gateway's DHCP address
+//! may change. The loopback policy (plain HTTP, for tests) answers only to
+//! `localhost` and loopback addresses. Any port is fine: an SSH port forward
+//! may use another one.
 
 use std::net::IpAddr;
+use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{Request, State};
@@ -20,16 +24,48 @@ use axum::middleware::Next;
 use axum::response::Response;
 
 use super::static_files::CACHE_NONE;
+use crate::auth::Via;
 
 #[derive(Clone, Debug)]
 pub struct AccessPolicy {
     scheme: &'static str,
+    via: Via,
+    /// Host names this server answers to, in lower case.
+    names: Arc<[String]>,
+    /// Whether any IP address literal is a fine Host, or only loopback ones.
+    any_address: bool,
 }
 
 impl AccessPolicy {
-    /// For a server that listens on loopback over plain HTTP.
+    /// For a server that listens on loopback over plain HTTP: tests, and
+    /// nothing else. It counts as the LAN, so TOTP applies.
     pub fn loopback() -> Self {
-        AccessPolicy { scheme: "http" }
+        AccessPolicy {
+            scheme: "http",
+            via: Via::Lan,
+            names: Arc::from(["localhost".to_string()]),
+            any_address: false,
+        }
+    }
+
+    /// The LAN listener: HTTPS, the gateway's `names` (and `localhost`), and
+    /// any IP address.
+    pub fn lan(names: &[String]) -> Self {
+        let mut all: Vec<String> = names.iter().map(|name| name.to_ascii_lowercase()).collect();
+        all.push("localhost".into());
+        all.sort();
+        all.dedup();
+        AccessPolicy {
+            scheme: "https",
+            via: Via::Lan,
+            names: Arc::from(all),
+            any_address: true,
+        }
+    }
+
+    /// The listener this policy guards.
+    pub fn via(&self) -> Via {
+        self.via
     }
 
     /// Whether `host` (a Host header value) names this server.
@@ -37,12 +73,16 @@ impl AccessPolicy {
         let Some(name) = host_name(host) else {
             return false;
         };
-        name.eq_ignore_ascii_case("localhost")
-            || name
-                .trim_start_matches('[')
-                .trim_end_matches(']')
-                .parse::<IpAddr>()
-                .is_ok_and(|address| address.is_loopback())
+        if let Ok(address) = name
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
+        {
+            return self.any_address || address.is_loopback();
+        }
+        self.names
+            .iter()
+            .any(|allowed| allowed.eq_ignore_ascii_case(name))
     }
 
     /// Decides on a request: `Err` holds why it is refused.
@@ -243,6 +283,56 @@ mod tests {
             ),
             Ok(())
         );
+    }
+
+    #[test]
+    fn the_lan_answers_to_its_names_and_any_address() {
+        let policy = AccessPolicy::lan(&["Pi-Gate".into(), "pi-gate.local".into()]);
+        let get = |host: &str| policy.check(&Method::GET, &headers(&[("host", host)]));
+        for host in [
+            "pi-gate:8443",
+            "PI-GATE.local:8443",
+            "pi-gate.local",
+            "localhost:8443",
+            "192.168.1.20:8443",
+            "10.0.0.7",
+            "[fe80::1]:8443",
+            "127.0.0.1:8443",
+        ] {
+            assert_eq!(get(host), Ok(()), "{host}");
+        }
+        for host in [
+            "evil.example:8443",
+            "pi-gate.local.evil.example",
+            "pi-gate.local.:8443",
+            "192.168.1.20.nip.io",
+            "other.local",
+        ] {
+            assert!(get(host).is_err(), "{host}");
+        }
+    }
+
+    #[test]
+    fn the_lan_wants_https_origins() {
+        let policy = AccessPolicy::lan(&["pi-gate.local".into()]);
+        let post = |origin: &str| {
+            policy.check(
+                &Method::POST,
+                &headers(&[("host", "pi-gate.local:8443"), ("origin", origin)]),
+            )
+        };
+        assert_eq!(post("https://pi-gate.local:8443"), Ok(()));
+        for origin in [
+            "http://pi-gate.local:8443",
+            "https://pi-gate.local",
+            "https://192.168.1.20:8443",
+        ] {
+            assert_eq!(
+                post(origin),
+                Err("cross-origin request refused"),
+                "{origin}"
+            );
+        }
     }
 
     #[test]

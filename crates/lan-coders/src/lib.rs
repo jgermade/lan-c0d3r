@@ -3,17 +3,21 @@
 
 pub mod access;
 pub mod agents;
+pub mod auth;
 pub mod cli;
 pub mod db;
 pub mod detect;
 pub mod keys;
+pub mod lan;
 pub mod machines;
 pub mod net;
 pub mod power;
 pub mod probe;
 pub mod remote;
 pub mod ssh;
+pub mod tls;
 pub mod tmux;
+pub mod totp;
 pub mod web;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

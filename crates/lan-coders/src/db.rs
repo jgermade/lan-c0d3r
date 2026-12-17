@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 /// Schema migrations, in order. `PRAGMA user_version` records how many have
 /// been applied. Never edit one that has shipped: add a new one.
@@ -70,6 +70,26 @@ const MIGRATIONS: &[&str] = &[
         remote_hint TEXT    NOT NULL,
         created_at  INTEGER NOT NULL,
         updated_at  INTEGER NOT NULL
+    ) STRICT;",
+    // 4: access control (M5). Signed-in browsers (`token_hash` is the hash of
+    // their cookie's nonce) and enrollments waiting for their first code: the
+    // first-run setup (`session_hash` names the browser that claimed the
+    // link) or a new secret (`device_id` asked for it). The secret itself,
+    // the last accepted step and the cookie key are in `settings`.
+    "CREATE TABLE devices (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        name         TEXT    NOT NULL,
+        token_hash   TEXT    NOT NULL,
+        via          TEXT    NOT NULL CHECK (via IN ('lan', 'tunnel')),
+        created_at   INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE totp_pending (
+        purpose      TEXT    PRIMARY KEY CHECK (purpose IN ('setup', 'replace')),
+        secret       BLOB    NOT NULL,
+        session_hash TEXT,
+        device_id    INTEGER REFERENCES devices (id) ON DELETE CASCADE,
+        created_at   INTEGER NOT NULL
     ) STRICT;",
 ];
 
@@ -172,6 +192,37 @@ impl Db {
     /// The schema version, for tests and diagnostics.
     pub async fn schema_version(&self) -> Result<i64, DbError> {
         self.call(|connection| Ok(schema_version(connection)?))
+            .await
+    }
+}
+
+/// A value from the `settings` table.
+pub fn setting(connection: &Connection, name: &str) -> Result<Option<String>, DbError> {
+    Ok(connection
+        .query_row(
+            "SELECT value FROM settings WHERE name = ?1",
+            [name],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+pub fn set_setting(connection: &Connection, name: &str, value: &str) -> Result<(), DbError> {
+    connection.execute(
+        "INSERT INTO settings (name, value) VALUES (?1, ?2) \
+         ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+        rusqlite::params![name, value],
+    )?;
+    Ok(())
+}
+
+impl Db {
+    pub async fn setting(&self, name: &'static str) -> Result<Option<String>, DbError> {
+        self.call(move |connection| setting(connection, name)).await
+    }
+
+    pub async fn set_setting(&self, name: &'static str, value: String) -> Result<(), DbError> {
+        self.call(move |connection| set_setting(connection, name, &value))
             .await
     }
 }

@@ -4,6 +4,7 @@ pub mod api;
 #[allow(dead_code)] // its constants are also used by build.rs
 pub mod asset_meta;
 pub mod assets;
+pub mod auth;
 pub mod guard;
 pub mod profiles;
 pub mod sessions;
@@ -17,14 +18,18 @@ use axum::extract::Request;
 use axum::http::{HeaderMap, Method, Uri};
 use axum::middleware::{self, Next};
 use axum::response::Response;
-use tokio::net::TcpListener;
 
 pub use api::AppState;
 pub use assets::Assets;
 pub use guard::AccessPolicy;
 
-/// The whole application. Every request passes the access policy first.
+/// The whole application, as one listener serves it. Every request passes
+/// the Host and Origin checks first, then API requests need a device.
 pub fn router(assets: Assets, state: AppState, policy: AccessPolicy) -> Router {
+    let gate = auth::Gate {
+        auth: state.auth.clone(),
+        via: policy.via(),
+    };
     Router::new()
         .nest("/api", api::router(state))
         .fallback(
@@ -32,16 +37,22 @@ pub fn router(assets: Assets, state: AppState, policy: AccessPolicy) -> Router {
                 static_files::serve(&assets, &method, uri.path(), &headers)
             },
         )
+        .layer(middleware::from_fn_with_state(gate, auth::middleware))
         .layer(middleware::from_fn_with_state(policy, guard::middleware))
         .layer(middleware::from_fn(log_request))
 }
 
-/// Serves `router` on `listener` until `shutdown` completes.
-pub async fn serve(
-    listener: TcpListener,
+/// Serves `router` on `listener` (plain TCP in tests, TLS on the LAN) until
+/// `shutdown` completes.
+pub async fn serve<L>(
+    listener: L,
     router: Router,
     shutdown: impl Future<Output = ()> + Send + 'static,
-) -> std::io::Result<()> {
+) -> std::io::Result<()>
+where
+    L: axum::serve::Listener,
+    L::Addr: std::fmt::Debug,
+{
     axum::serve(listener, router)
         .with_graceful_shutdown(shutdown)
         .await

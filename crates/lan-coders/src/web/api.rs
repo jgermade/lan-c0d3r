@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
 use super::static_files::CACHE_NONE;
-use super::{profiles, sessions, terminal};
+use super::{auth, profiles, sessions, terminal};
 use crate::access::{Access, AccessError, Enrollment, Rotation, Summary};
 use crate::db::{Db, DbError};
 use crate::keys::PinError;
@@ -33,6 +33,8 @@ use crate::ssh::SshError;
 #[derive(Clone)]
 pub struct AppState {
     pub db: Db,
+    /// Access control: the TOTP secret and the devices.
+    pub auth: crate::auth::Auth,
     pub status: StatusBoard,
     pub wol: WolSender,
     pub access: Access,
@@ -41,9 +43,10 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new(db: Db, status: StatusBoard, wol: WolSender) -> Self {
+    pub fn new(db: Db, status: StatusBoard, wol: WolSender, auth: crate::auth::Auth) -> Self {
         AppState {
             access: Access::new(db.clone()),
+            auth,
             db,
             status,
             wol,
@@ -55,6 +58,21 @@ impl AppState {
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
+        .route("/auth", get(auth::state))
+        .route("/auth/setup", get(auth::setup))
+        .route("/auth/setup/claim", post(auth::claim))
+        .route("/auth/setup/qr.svg", get(auth::setup_qr))
+        .route("/auth/setup/confirm", post(auth::confirm_setup))
+        .route("/auth/sign-in", post(auth::sign_in))
+        .route("/auth/sign-out", post(auth::sign_out))
+        .route("/devices", get(auth::devices))
+        .route("/devices/{id}/revoke", post(auth::revoke))
+        .route(
+            "/totp/replace",
+            get(auth::replace).post(auth::start_replace),
+        )
+        .route("/totp/replace/qr.svg", get(auth::replace_qr))
+        .route("/totp/replace/confirm", post(auth::confirm_replace))
         .route("/machines", get(list_machines).post(create_machine))
         .route(
             "/machines/{id}",
@@ -115,19 +133,36 @@ pub enum ApiError {
         code: &'static str,
         message: String,
     },
+    /// A coded failure with more fields in its body, such as `locked_until`.
+    CodedWith {
+        status: StatusCode,
+        code: &'static str,
+        message: String,
+        extra: serde_json::Map<String, Value>,
+    },
     Internal,
 }
 
 impl ApiError {
     /// The status and the JSON body this error is answered with.
     pub fn parts(self) -> (StatusCode, Value) {
-        if let ApiError::Coded {
-            status,
-            code,
-            message,
-        } = self
-        {
-            return (status, json!({ "error": message, "code": code }));
+        match self {
+            ApiError::Coded {
+                status,
+                code,
+                message,
+            } => return (status, json!({ "error": message, "code": code })),
+            ApiError::CodedWith {
+                status,
+                code,
+                message,
+                mut extra,
+            } => {
+                extra.insert("error".into(), message.into());
+                extra.insert("code".into(), code.into());
+                return (status, Value::Object(extra));
+            }
+            _ => {}
         }
         let (status, message, field) = match self {
             ApiError::NotFound => (StatusCode::NOT_FOUND, "not found".to_string(), None),
@@ -139,7 +174,7 @@ impl ApiError {
             ),
             ApiError::Conflict { message, field } => (StatusCode::CONFLICT, message, field),
             ApiError::BadGateway(message) => (StatusCode::BAD_GATEWAY, message, None),
-            ApiError::Coded { .. } | ApiError::Internal => (
+            ApiError::Coded { .. } | ApiError::CodedWith { .. } | ApiError::Internal => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal error: see the server log".to_string(),
                 None,

@@ -1,5 +1,8 @@
 //! A lan-coders server on a free loopback port, with an in-memory database
 //! and a Wake-on-LAN sender that records packets instead of sending them.
+//!
+//! `start` sets TOTP up and signs its client in, as the setup page would, so
+//! the tests of other features need not; `start_unenrolled` does not.
 
 #![allow(dead_code)] // each test file uses part of it
 
@@ -8,9 +11,11 @@ pub mod sshd;
 
 use std::net::SocketAddr;
 
+use lan_coders::auth::{Auth, COOKIE, Clock, Via};
 use lan_coders::db::Db;
 use lan_coders::power::{SentPackets, WolSender};
 use lan_coders::probe::StatusBoard;
+use lan_coders::totp;
 use lan_coders::web::{self, AccessPolicy, AppState, Assets, assets::Asset};
 use reqwest::{Client, Method, RequestBuilder, StatusCode, header};
 use serde_json::Value;
@@ -36,31 +41,91 @@ pub static TABLE: &[Asset] = &[
 
 pub struct TestApp {
     pub address: SocketAddr,
+    /// Signed in, if `start` made the app: it sends the device cookie.
     pub client: Client,
     pub sent: SentPackets,
     /// The server's database, for setting up states the API cannot reach.
     pub db: Db,
+    /// The server's access control; its clock moves with `fresh_code`.
+    pub auth: Auth,
+    /// The TOTP secret, once set up.
+    pub secret: Option<Vec<u8>>,
+    /// The value of the client's device cookie, once signed in.
+    pub cookie: Option<String>,
 }
 
+/// A client that sends no cookie unless told to.
+pub fn anonymous_client() -> Client {
+    // No proxy: the environment may set one, and this is loopback.
+    Client::builder().no_proxy().build().unwrap()
+}
+
+/// A server with TOTP set up, and a client signed in to it.
 pub async fn start() -> TestApp {
+    let mut app = start_unenrolled().await;
+    let auth = &app.auth;
+    let token = auth.new_setup_token().await.unwrap();
+    let session = auth.claim_setup(&token).await.unwrap();
+    let secret = auth.setup_enrollment(&session).await.unwrap().secret;
+    let code = totp::code(&secret, totp::step_at(auth.now()));
+    let signed_in = auth
+        .confirm_setup(&session, &code, "tests", Via::Lan)
+        .await
+        .unwrap();
+    let mut headers = header::HeaderMap::new();
+    headers.insert(
+        header::COOKIE,
+        format!("{COOKIE}={}", signed_in.cookie).parse().unwrap(),
+    );
+    app.client = Client::builder()
+        .no_proxy()
+        .default_headers(headers)
+        .build()
+        .unwrap();
+    app.secret = Some(secret);
+    app.cookie = Some(signed_in.cookie);
+    app
+}
+
+/// A server on first run: no secret, no device.
+pub async fn start_unenrolled() -> TestApp {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (wol, sent) = WolSender::recording();
     let db = Db::open_in_memory().unwrap();
-    let state = AppState::new(db.clone(), StatusBoard::default(), wol);
+    let auth = Auth::new(db.clone(), Clock::default(), "test-gw");
+    let state = AppState::new(db.clone(), StatusBoard::default(), wol, auth.clone());
     let router = web::router(Assets::new(TABLE), state, AccessPolicy::loopback());
     tokio::spawn(web::serve(listener, router, std::future::pending()));
-    // No proxy: the environment may set one, and this is loopback.
-    let client = Client::builder().no_proxy().build().unwrap();
     TestApp {
         address,
-        client,
+        client: anonymous_client(),
         sent,
         db,
+        auth,
+        secret: None,
+        cookie: None,
     }
 }
 
 impl TestApp {
+    /// A code nobody used yet: moves the server's clock to the next step.
+    pub fn fresh_code(&self) -> String {
+        self.auth.clock().advance(totp::STEP_SECONDS);
+        self.code_now()
+    }
+
+    /// The code for the server's current step.
+    pub fn code_now(&self) -> String {
+        let secret = self.secret.as_ref().expect("TOTP is set up");
+        totp::code(secret, totp::step_at(self.auth.now()))
+    }
+
+    /// The `Cookie` header value the signed-in client sends.
+    pub fn cookie_header(&self) -> String {
+        format!("{COOKIE}={}", self.cookie.as_ref().expect("signed in"))
+    }
+
     pub fn url(&self, path: &str) -> String {
         format!("http://{}{path}", self.address)
     }

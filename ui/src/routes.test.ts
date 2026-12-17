@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { PROFILES_HREF, parseRoute, sessionsHref, terminalHref } from "./routes"
+import { DEVICES_HREF, PROFILES_HREF, parseRoute, sessionsHref, terminalHref } from "./routes"
 import { agentState, runsLabel, sessionInfo, sessionsBlocker, suggestName } from "./sessions"
 import { capabilitiesJson, profileJson } from "./fixtures"
 import { parseCapabilities, parseProfile, type Machine, type TmuxSession } from "./api"
@@ -11,10 +11,11 @@ describe("routes", () => {
     expect(parseRoute(sessionsHref(4))).toEqual({ page: "machines", sessionsFor: 4 })
     expect(parseRoute("")).toEqual({ page: "machines", sessionsFor: null })
     expect(parseRoute(PROFILES_HREF)).toEqual({ page: "profiles" })
+    expect(parseRoute(DEVICES_HREF)).toEqual({ page: "devices" })
   })
 
   it("send anything odd to the machines page", () => {
-    for (const hash of ["#/profiles/1", "#/m/x/s/work", "#/m/3/s/a%20b", "#/m/3/s/%E0", "#/m/3/s/", "#/m/3/s/a/b", "#/m/1234567890"]) {
+    for (const hash of ["#/profiles/1", "#/devices/1", "#/setup/abc", "#/m/x/s/work", "#/m/3/s/a%20b", "#/m/3/s/%E0", "#/m/3/s/", "#/m/3/s/a/b", "#/m/1234567890"]) {
       expect(parseRoute(hash), hash).toEqual({ page: "machines", sessionsFor: null })
     }
   })

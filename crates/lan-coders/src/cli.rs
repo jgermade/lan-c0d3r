@@ -3,21 +3,34 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-pub const DEFAULT_LISTEN: &str = "127.0.0.1:8080";
+use crate::net::is_dns_name;
+
+pub const DEFAULT_LISTEN: &str = "0.0.0.0:8443";
 
 pub const USAGE: &str = "\
-Usage: lan-coders [serve] [--listen ADDRESS] [--data-dir DIR]
+Usage: lan-coders [serve] [--listen ADDRESS] [--name NAME]... [--data-dir DIR]
+       lan-coders setup-url [--listen ADDRESS] [--name NAME]... [--data-dir DIR]
+       lan-coders totp reset [--yes] [--data-dir DIR]
        lan-coders --version | --help
 
 Commands:
   serve                Run the web server (the default)
+  setup-url            Print a new first-run setup link; it replaces any
+                       earlier one
+  totp reset           Remove the authenticator secret and every signed-in
+                       device, then print a new setup link
 
 Options:
-  --listen ADDRESS     Address and port to listen on [default: 127.0.0.1:8080].
-                       Loopback only until access control lands (milestone M5).
-  --data-dir DIR       Where the database lives [default: $LAN_CODERS_DATA_DIR,
-                       else $XDG_DATA_HOME/lan-coders, else
+  --listen ADDRESS     Where the LAN listener (HTTPS) listens
+                       [default: 0.0.0.0:8443]. setup-url and totp reset
+                       default to what serve last used.
+  --name NAME          A name the gateway answers to on the LAN besides its
+                       hostname and <hostname>.local; repeat for more
+  --data-dir DIR       Where the database and the certificate live
+                       [default: $LAN_CODERS_DATA_DIR, else
+                       $XDG_DATA_HOME/lan-coders, else
                        ~/.local/share/lan-coders]
+  --yes                totp reset: do not ask first
   -V, --version        Print the version
   -h, --help           Print this help
 
@@ -25,12 +38,19 @@ Environment:
   LAN_CODERS_LOG       Log level: error, warn, info (default), debug or trace
   LAN_CODERS_DATA_DIR  Default for --data-dir";
 
+/// The LAN listener's options, as given.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct LanOptions {
+    pub listen: Option<SocketAddr>,
+    /// `--name` values, in lower case.
+    pub names: Vec<String>,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
-    Serve {
-        listen: SocketAddr,
-        data_dir: PathBuf,
-    },
+    Serve { lan: LanOptions, data_dir: PathBuf },
+    SetupUrl { lan: LanOptions, data_dir: PathBuf },
+    TotpReset { yes: bool, data_dir: PathBuf },
     Version,
     Help,
 }
@@ -42,11 +62,33 @@ pub fn parse(
     env: impl Fn(&str) -> Option<String>,
 ) -> Result<Command, String> {
     let mut args = args.into_iter().peekable();
-    if args.peek().map(String::as_str) == Some("serve") {
-        args.next();
+    #[derive(PartialEq)]
+    enum Which {
+        Serve,
+        SetupUrl,
+        TotpReset,
     }
-    let mut listen = None;
+    let which = match args.peek().map(String::as_str) {
+        Some("serve") => {
+            args.next();
+            Which::Serve
+        }
+        Some("setup-url") => {
+            args.next();
+            Which::SetupUrl
+        }
+        Some("totp") => {
+            args.next();
+            match args.next().as_deref() {
+                Some("reset") => Which::TotpReset,
+                _ => return Err("totp needs a command: reset".into()),
+            }
+        }
+        _ => Which::Serve,
+    };
+    let mut lan = LanOptions::default();
     let mut data_dir = None;
+    let mut yes = false;
     while let Some(arg) = args.next() {
         let (name, inline) = match arg.split_once('=') {
             Some((name, value)) if name.starts_with("--") => (name, Some(value.to_string())),
@@ -59,23 +101,31 @@ pub fn parse(
                 .filter(|value| !value.is_empty())
                 .ok_or(format!("{name} needs {what}"))
         };
+        let lan_option = which != Which::TotpReset;
         match name {
             "-V" | "--version" if inline.is_none() => return Ok(Command::Version),
             "-h" | "--help" if inline.is_none() => return Ok(Command::Help),
-            "--listen" => listen = Some(parse_listen(&value("an address")?)?),
+            "--listen" if lan_option => lan.listen = Some(parse_listen(&value("an address")?)?),
+            "--name" if lan_option => lan.names.push(parse_name(&value("a host name")?)?),
             "--data-dir" => data_dir = Some(PathBuf::from(value("a directory")?)),
+            "--yes" if which == Which::TotpReset && inline.is_none() => yes = true,
             _ => return Err(format!("unexpected argument: {arg}")),
         }
     }
-    let listen = match listen {
-        Some(listen) => listen,
-        None => parse_listen(DEFAULT_LISTEN)?,
-    };
     let data_dir = match data_dir {
         Some(data_dir) => data_dir,
         None => default_data_dir(&env)?,
     };
-    Ok(Command::Serve { listen, data_dir })
+    Ok(match which {
+        Which::Serve => Command::Serve { lan, data_dir },
+        Which::SetupUrl => Command::SetupUrl { lan, data_dir },
+        Which::TotpReset => Command::TotpReset { yes, data_dir },
+    })
+}
+
+/// The address `serve` listens on when not told.
+pub fn default_listen() -> SocketAddr {
+    DEFAULT_LISTEN.parse().expect("a valid default")
 }
 
 /// `$LAN_CODERS_DATA_DIR`, else `$XDG_DATA_HOME/lan-coders`, else
@@ -99,19 +149,22 @@ fn default_data_dir(env: &impl Fn(&str) -> Option<String>) -> Result<PathBuf, St
     Err("no data directory: pass --data-dir or set LAN_CODERS_DATA_DIR".into())
 }
 
-/// An address to listen on. There is no access control yet, so anything but
-/// a loopback address is refused (STACK.md, security invariant 1).
+/// An address to listen on: any, now that the LAN listener has HTTPS and
+/// TOTP (STACK.md, security invariant 1).
 fn parse_listen(value: &str) -> Result<SocketAddr, String> {
-    let address: SocketAddr = value
+    value
         .parse()
-        .map_err(|_| format!("not an address and port: {value} (such as 127.0.0.1:8080)"))?;
-    if !address.ip().is_loopback() {
+        .map_err(|_| format!("not an address and port: {value} (such as 0.0.0.0:8443)"))
+}
+
+fn parse_name(value: &str) -> Result<String, String> {
+    let name = value.to_ascii_lowercase();
+    if !is_dns_name(&name) || name.parse::<std::net::IpAddr>().is_ok() {
         return Err(format!(
-            "refusing to listen on {address}: until access control lands (M5), \
-             lan-coders only listens on loopback addresses"
+            "not a host name: {value} (addresses need no --name: any works)"
         ));
     }
-    Ok(address)
+    Ok(name)
 }
 
 #[cfg(test)]
@@ -128,39 +181,82 @@ mod tests {
 
     const DATA_DIR: &str = "/home/coder/.local/share/lan-coders";
 
-    fn serve_on(address: &str) -> Result<Command, String> {
+    fn serve(listen: Option<&str>, names: &[&str]) -> Result<Command, String> {
         Ok(Command::Serve {
-            listen: address.parse().unwrap(),
+            lan: LanOptions {
+                listen: listen.map(|listen| listen.parse().unwrap()),
+                names: names.iter().map(|name| name.to_string()).collect(),
+            },
             data_dir: DATA_DIR.into(),
         })
     }
 
     #[test]
-    fn serves_on_loopback_by_default() {
-        assert_eq!(parse_args(&[]), serve_on("127.0.0.1:8080"));
-        assert_eq!(parse_args(&["serve"]), serve_on("127.0.0.1:8080"));
+    fn serves_by_default() {
+        assert_eq!(parse_args(&[]), serve(None, &[]));
+        assert_eq!(parse_args(&["serve"]), serve(None, &[]));
+        assert_eq!(default_listen(), "0.0.0.0:8443".parse().unwrap());
     }
 
     #[test]
-    fn takes_a_listen_address() {
+    fn takes_a_listen_address_and_names() {
         assert_eq!(
-            parse_args(&["--listen", "127.0.0.1:9000"]),
-            serve_on("127.0.0.1:9000")
+            parse_args(&["--listen", "192.168.1.20:443"]),
+            serve(Some("192.168.1.20:443"), &[])
         );
         assert_eq!(
-            parse_args(&["serve", "--listen=[::1]:9000"]),
-            serve_on("[::1]:9000")
+            parse_args(&[
+                "serve",
+                "--listen=[::]:9000",
+                "--name",
+                "Gate.Home",
+                "--name=pi.lan"
+            ]),
+            serve(Some("[::]:9000"), &["gate.home", "pi.lan"])
         );
-    }
-
-    #[test]
-    fn refuses_non_loopback_addresses() {
-        for address in ["0.0.0.0:8080", "192.168.1.10:8080", "[::]:8080"] {
-            let error = parse_args(&["--listen", address]).unwrap_err();
+        for bad in ["--name=-x", "--name=a_b", "--name=10.0.0.1", "--name=a..b"] {
             assert!(
-                error.contains("only listens on loopback"),
-                "{address}: {error}"
+                parse_args(&[bad]).unwrap_err().contains("not a host name"),
+                "{bad}"
             );
+        }
+    }
+
+    #[test]
+    fn setup_url_and_totp_reset() {
+        assert_eq!(
+            parse_args(&["setup-url", "--listen", "10.0.0.2:8443"]),
+            Ok(Command::SetupUrl {
+                lan: LanOptions {
+                    listen: Some("10.0.0.2:8443".parse().unwrap()),
+                    names: vec![],
+                },
+                data_dir: DATA_DIR.into(),
+            })
+        );
+        assert_eq!(
+            parse_args(&["totp", "reset"]),
+            Ok(Command::TotpReset {
+                yes: false,
+                data_dir: DATA_DIR.into(),
+            })
+        );
+        assert_eq!(
+            parse_args(&["totp", "reset", "--yes", "--data-dir", "/srv"]),
+            Ok(Command::TotpReset {
+                yes: true,
+                data_dir: "/srv".into(),
+            })
+        );
+        for bad in [
+            &["totp"][..],
+            &["totp", "show"],
+            &["totp", "reset", "--listen", "0.0.0.0:1"],
+            &["setup-url", "--yes"],
+            &["--yes"],
+            &["totp", "reset", "--yes=1"],
+        ] {
+            assert!(parse_args(bad).is_err(), "{bad:?}");
         }
     }
 

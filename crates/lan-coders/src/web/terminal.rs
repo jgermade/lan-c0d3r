@@ -12,6 +12,10 @@
 //! the machine takes it, output until the browser does. Closing the
 //! WebSocket closes the SSH connection, which detaches the tmux client; the
 //! session goes on.
+//!
+//! A terminal opened by a device closes when that device is revoked, at
+//! once, or within a minute if another process removed it (`lan-coders totp
+//! reset`). It then sends `{"type":"error","code":"signed_out",...}`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,18 +24,20 @@ use axum::body::Bytes;
 use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
-use axum::extract::{Path, Query, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use russh::{ChannelMsg, ChannelWriteHalf, client};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 use tokio::time::Instant;
 
 use super::api::{ApiError, ApiResult, AppState};
+use super::auth::Caller;
 use super::sessions;
 use crate::access::{Access, AccessError};
+use crate::auth::Auth;
 use crate::machines::Machine;
 use crate::ssh::{Session, Terminal};
 use crate::tmux::{self, TmuxError};
@@ -48,6 +54,8 @@ const PING_EVERY: Duration = Duration::from_secs(30);
 const SILENCE_LIMIT: Duration = Duration::from_secs(75);
 /// Inputs waiting for the machine to take them.
 const INPUT_QUEUE: usize = 16;
+/// How often an open terminal checks that its device still exists.
+const DEVICE_CHECK_EVERY: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -83,6 +91,7 @@ enum Input {
 
 pub async fn attach(
     State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
     path: Result<Path<(i64, String)>, PathRejection>,
     size: Result<Query<Size>, QueryRejection>,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
@@ -108,13 +117,67 @@ pub async fn attach(
             message: format!("{MAX_TERMINALS} terminals are open already: close one first"),
         })?;
     let access = state.access.clone();
+    // Subscribed before the upgrade, so no revocation falls in between.
+    let watch = caller
+        .device
+        .map(|device| DeviceWatch::new(state.auth.clone(), device.id));
     Ok(upgrade
         .max_message_size(MAX_MESSAGE)
         .max_frame_size(MAX_MESSAGE)
         .on_upgrade(move |socket| async move {
             let _permit = permit;
-            run(socket, access, machine, tmux, name, size).await;
+            run(socket, access, watch, machine, tmux, name, size).await;
         }))
+}
+
+/// Watches for the end of the device that opened a terminal.
+struct DeviceWatch {
+    auth: Auth,
+    device: i64,
+    revocations: broadcast::Receiver<i64>,
+}
+
+impl DeviceWatch {
+    fn new(auth: Auth, device: i64) -> Self {
+        DeviceWatch {
+            revocations: auth.revocations(),
+            auth,
+            device,
+        }
+    }
+
+    /// Completes when the device is gone.
+    async fn gone(mut self) {
+        let mut check = tokio::time::interval(DEVICE_CHECK_EVERY);
+        check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            let recheck = tokio::select! {
+                revoked = self.revocations.recv() => match revoked {
+                    Ok(id) if id == self.device => return,
+                    Ok(_) => false,
+                    Err(broadcast::error::RecvError::Lagged(_)) => true,
+                    Err(broadcast::error::RecvError::Closed) => {
+                        // Only at shutdown: keep checking now and then.
+                        self.revocations = self.auth.revocations();
+                        true
+                    }
+                },
+                _ = check.tick() => true,
+            };
+            // A failed check keeps the terminal: the next one decides.
+            if recheck && matches!(self.auth.is_device(self.device).await, Ok(false)) {
+                return;
+            }
+        }
+    }
+}
+
+/// A future that completes when the terminal's device is gone, or never.
+async fn signed_out(watch: Option<DeviceWatch>) {
+    match watch {
+        Some(watch) => watch.gone().await,
+        None => std::future::pending().await,
+    }
 }
 
 /// Connects, checks that the session is there, and attaches to it.
@@ -155,6 +218,8 @@ enum End {
     /// The channel closed: tmux detached or the session ended, or the
     /// connection dropped.
     Machine,
+    /// The device that opened the terminal was revoked.
+    SignedOut,
 }
 
 impl End {
@@ -163,6 +228,7 @@ impl End {
             End::Browser(reason) => reason,
             End::BadMessage => "bad message",
             End::Machine => "channel closed",
+            End::SignedOut => "device signed out",
         }
     }
 }
@@ -170,6 +236,7 @@ impl End {
 async fn run(
     mut socket: WebSocket,
     access: Access,
+    watch: Option<DeviceWatch>,
     machine: Machine,
     tmux: String,
     name: String,
@@ -190,7 +257,7 @@ async fn run(
         }
     };
     tracing::info!(machine = machine.name, session = name, "terminal attached");
-    let (end, status) = bridge(&mut socket, terminal).await;
+    let (end, status) = bridge(&mut socket, terminal, signed_out(watch)).await;
     tracing::info!(
         machine = machine.name,
         session = name,
@@ -204,6 +271,14 @@ async fn run(
                 "type": "error",
                 "code": "bad_message",
                 "error": "the browser sent a message the terminal does not understand",
+            });
+            finish(&mut socket, body, close_code::POLICY).await;
+        }
+        End::SignedOut => {
+            let body = json!({
+                "type": "error",
+                "code": "signed_out",
+                "error": "this device was signed out",
             });
             finish(&mut socket, body, close_code::POLICY).await;
         }
@@ -247,7 +322,12 @@ async fn finish(socket: &mut WebSocket, body: Value, code: u16) {
 
 /// Moves bytes between the WebSocket and the terminal until either ends.
 /// Returns how, and the command's exit status if it reported one.
-async fn bridge(socket: &mut WebSocket, terminal: Terminal) -> (End, Option<u32>) {
+async fn bridge(
+    socket: &mut WebSocket,
+    terminal: Terminal,
+    signed_out: impl Future<Output = ()>,
+) -> (End, Option<u32>) {
+    let mut signed_out = std::pin::pin!(signed_out);
     let Terminal {
         mut reader,
         writer,
@@ -312,6 +392,7 @@ async fn bridge(socket: &mut WebSocket, terminal: Terminal) -> (End, Option<u32>
                     Some(ChannelMsg::Close) | None => break End::Machine,
                     Some(_) => {}
                 },
+                () = &mut signed_out => break End::SignedOut,
                 _ = ping.tick() => {
                     if last_heard.elapsed() > SILENCE_LIMIT {
                         break End::Browser("silent");
