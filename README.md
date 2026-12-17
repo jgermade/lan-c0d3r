@@ -7,9 +7,11 @@ A single Rust binary on a Raspberry Pi Zero 2 W serves a web UI to register mach
 Antigravity CLI sessions in tmux, isolated in containers, from the LAN or from anywhere
 through a sish-compatible tunnel such as [intergate](https://github.com/jgermade/intergate).
 
-**Status:** early development: milestone M5, part 1 (access control on the LAN: HTTPS,
-an authenticator app's codes set up from a single-use link, signed-in devices that can
-be signed out; the tunnel comes next), on top of M4 (agent profiles: Claude Code and
+**Status:** early development: milestone M5 (access control: HTTPS on the LAN, an
+authenticator app's codes set up from a single-use link, signed-in devices that can be
+signed out, and the tunnel to intergate or another sish server, set up from the web UI,
+with codes over it unless the tunnel server keeps strangers out), on top of M4 (agent
+profiles: Claude Code and
 Antigravity CLI sessions with Remote Control, usable from the browser terminal too,
 keeping the machine awake while they run), M3 (tmux sessions in a browser
 terminal that survives closing the page), M2 (SSH access with a key per machine and

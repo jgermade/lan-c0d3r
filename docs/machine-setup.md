@@ -401,5 +401,72 @@ On the Pi:
 ./lan-coders totp reset
 ```
 
-It removes the secret, signs every device out and prints a new setup link.
+It removes the secret, signs every device out and prints a new setup link. If the code
+was off for the tunnel, it is back on.
+
+## Reaching lan-coders from anywhere: the tunnel
+
+lan-coders can also answer on a subdomain of an
+[intergate](https://github.com/jgermade/intergate) server, or of another sish-compatible
+server. The gateway connects out to the server over SSH, with a key pair of its own, and
+the server hands it the visitors of `https://<subdomain>.<domain>`: no port to open on
+the router. The tunnel is set up in the "Tunnel" tab, from a browser on the LAN, and
+each change takes a code.
+
+The gateway must reach the server's SSH port, and, for intergate, its dashboard over
+HTTPS. It checks the dashboard's certificate against the system's certificate store
+(`/etc/ssl/certs`); Raspberry Pi OS has it, and `sudo apt install ca-certificates`
+adds it where it is missing.
+
+### With intergate
+
+1. In the intergate dashboard, register a subdomain for lan-coders, such as `coders`,
+   and choose who may open it (see [Signing in over the tunnel](#signing-in-over-the-tunnel)).
+2. In the "Tunnel" tab, choose intergate, type the dashboard's address, such as
+   `https://gate.example.com`, and press "Look it up". lan-coders asks the dashboard,
+   over HTTPS, for its SSH server, its host key and the domain tunnels are on.
+3. Type the subdomain and a code, and press "Save and connect".
+4. The first try is refused: the server does not know lan-coders' key yet. Copy the key
+   the page shows, add it to the subdomain in the dashboard, and press "Retry now". The
+   status turns to "Connected", with the tunnel's address.
+
+### With another sish server
+
+Choose "another sish server", type its SSH address (`host:port`) and press "Fetch its
+host key". Compare the fingerprint shown with the one the server's operator gives you,
+taken on the server itself, and tick "It matches" only if they are the same: lan-coders
+refuses any other host key from then on, so this comparison is what keeps something else
+from passing for the server. Type the domain the server puts tunnels on and the
+subdomain, save, and give lan-coders' key to the operator to allow it.
+
+### Signing in over the tunnel
+
+Visitors through the tunnel sign in with a code, as on the LAN, and their browsers show
+up in the "Devices" tab.
+
+The code can be turned off for the tunnel ("Turn it off…", with a code) when the tunnel
+server keeps strangers out itself: an intergate subdomain that is private, or only for
+the dashboard's signed-in users. Never with a public subdomain: anyone with the address
+would get in. The LAN always asks for a code.
+
+While the code is off, lan-coders checks that strangers do not get in: when the tunnel
+connects and every 15 minutes, it requests a one-off address on the tunnel, without a
+sign-in, and watches whether the request reaches it. When it does, every page shows a
+warning, and the log has one, until the code is back on or the subdomain is closed
+again. After changing the subdomain's access in the dashboard, "Check now" checks at
+once.
+
+### Keys and host keys
+
+- A dropped connection comes back by itself, after 1 second at first and up to 30
+  seconds between tries.
+- "Make a new key", once the server accepts the current one, makes a second key: add it
+  to the subdomain too, and press "Try the new key". lan-coders moves to it only once the
+  server accepts it; then remove the old one from the server.
+- If the server shows a host key other than the one set up, lan-coders stops connecting
+  and shows both fingerprints. Servers that are rebuilt do that, but so does something
+  else answering in the server's place: ask its operator before "Set it up again…".
+- "Remove…" disconnects the tunnel. Its key stays, so setting it up again needs nothing
+  new on the server. Removing it from a page opened through the tunnel cuts that page
+  off; the LAN still works.
 

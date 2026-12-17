@@ -2,9 +2,10 @@
 
 Second snapshot of the plan. Changes since 2026-12-16:
 
-- **Progress:** M0–M3 are implemented and verified in the sandbox; their checks on the
-  real hardware are pending (see their records). Terminal tabs were added after M3 at
-  the user's request.
+- **Progress:** M0–M5 are implemented and verified in the sandbox; their checks on the
+  real hardware are pending (see their records). M5's tunnel was also checked against a
+  real intergate, built from its source. Terminal tabs were added after M3 at the user's
+  request; the Makefile and the build and release workflows ahead of M6.
 - **M4 settled:** agents run interactively inside tmux, so the same conversation can be
   used from the web terminal and from the vendor's app. Keep-awake wraps the agent's
   process instead of holding an SSH channel. Exit status, restart, and links taken from
@@ -128,8 +129,8 @@ storing agent credentials on the gateway; a hosted service; audio on the remote 
 
 ## Schedule
 
-Estimates in working days. M0–M3 were done ahead of the first plan's schedule; the
-rest starts on 2026-12-17.
+Estimates in working days. M0–M5 were done ahead of the first plan's schedule; the
+rest starts on 2026-12-18.
 
 ```mermaid
 gantt
@@ -138,11 +139,10 @@ gantt
     excludes weekends
     section Done, hardware checks pending
     M0 to M3 and terminal tabs         :done, d0, 2026-12-16, 1d
-    section Sessions
-    M4 Agent profiles                  :m4, 2026-12-17, 3d
-    section Access and install
-    M5 Access with TOTP, LAN, tunnel   :m5, after m4, 7d
-    M11 Remote screen (VNC)            :m11, after m5, 5d
+    M4 Agent profiles                  :done, m4, 2026-12-17, 1d
+    M5 Access with TOTP, LAN, tunnel   :done, m5, 2026-12-17, 1d
+    section Remote screen and install
+    M11 Remote screen (VNC)            :m11, 2026-12-18, 5d
     M6 Installer and releases          :m6, after m11, 4d
     section Containers
     M7 Colima, accounts, workspaces    :m7, after m6, 8d
