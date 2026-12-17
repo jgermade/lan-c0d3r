@@ -120,6 +120,21 @@ export interface WakeReport {
   failed: { target: string; error: string }[]
 }
 
+/** A tmux session on a machine. Times are Unix seconds. */
+export interface TmuxSession {
+  name: string
+  created_at: number
+  activity_at: number
+  /** How many clients (terminals) are attached right now. */
+  attached: number
+  windows: number
+}
+
+/** The session names lan-coders makes and accepts (the server checks too). */
+export const SESSION_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/
+export const SESSION_NAME_RULE =
+  "a letter or digit, then up to 39 letters, digits, _ or -"
+
 /**
  * An error the server reported, with the input field at fault if any, and a
  * code for SSH failures (`host_key_changed`, `key_refused`, `unreachable`…).
@@ -334,6 +349,42 @@ export function parseWakeReport(value: unknown): WakeReport {
   }
 }
 
+export function parseSession(value: unknown): TmuxSession {
+  if (!isObject(value)) fail("a session is not an object")
+  const name = field(value, "name", isString, "a string")
+  if (!SESSION_NAME.test(name)) fail("a session name is not valid")
+  return {
+    name,
+    created_at: field(value, "created_at", isNumber, "a number"),
+    activity_at: field(value, "activity_at", isNumber, "a number"),
+    attached: field(value, "attached", isNumber, "a number"),
+    windows: field(value, "windows", isNumber, "a number"),
+  }
+}
+
+export function parseSessions(value: unknown): TmuxSession[] {
+  if (!Array.isArray(value)) fail("the session list is not an array")
+  return value.map(parseSession)
+}
+
+/**
+ * The WebSocket address that attaches a terminal of `cols` × `rows` to a
+ * session, on the server the page came from.
+ */
+export function attachUrl(
+  page: { protocol: string; host: string },
+  machineId: number,
+  name: string,
+  cols: number,
+  rows: number,
+): string {
+  const scheme = page.protocol === "https:" ? "wss:" : "ws:"
+  const path =
+    `/api/machines/${encodeURIComponent(String(machineId))}` +
+    `/sessions/${encodeURIComponent(name)}/attach`
+  return `${scheme}//${page.host}${path}?cols=${cols}&rows=${rows}`
+}
+
 /** Turns an error response into an `ApiError`. */
 export function errorFrom(status: number, body: unknown): ApiError {
   if (isObject(body) && typeof body.error === "string") {
@@ -399,6 +450,11 @@ export interface Api {
   detect(id: number): Promise<Enrollment>
   rotateKey(id: number): Promise<Rotation>
   resetKey(id: number): Promise<Enrollment>
+  listSessions(id: number): Promise<TmuxSession[]>
+  /** Starts a detached session running the SSH user's shell. */
+  createSession(id: number, name: string): Promise<TmuxSession>
+  /** Ends the session and everything running in it. */
+  killSession(id: number, name: string): Promise<void>
 }
 
 export function createApi(fetchFn: Fetch = browserFetch): Api {
@@ -421,6 +477,11 @@ export function createApi(fetchFn: Fetch = browserFetch): Api {
     detect: (id) => send(fetchFn, "POST", `${machine(id)}/ssh/detect`, parseEnrollment),
     rotateKey: (id) => send(fetchFn, "POST", `${machine(id)}/ssh/rotate`, parseRotation),
     resetKey: (id) => send(fetchFn, "POST", `${machine(id)}/ssh/reset`, parseEnrollment),
+    listSessions: (id) => send(fetchFn, "GET", `${machine(id)}/sessions`, parseSessions),
+    createSession: (id, name) =>
+      send(fetchFn, "POST", `${machine(id)}/sessions`, parseSession, { name }),
+    killSession: (id, name) =>
+      send(fetchFn, "DELETE", `${machine(id)}/sessions/${encodeURIComponent(name)}`, nothing),
   }
 }
 

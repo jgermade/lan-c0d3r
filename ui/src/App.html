@@ -1,5 +1,19 @@
 <script :setup="{ api }">
   const MachinesPage = await import("./MachinesPage.html")
+  const TerminalView = await import("./TerminalView.html")
+  const { parseRoute } = await import("./routes")
+
+  let route = parseRoute(window.location.hash)
+  // One terminal to another: the old one goes first, so the new one starts
+  // fresh instead of taking over the old one's connection.
+  window.addEventListener("hashchange", async () => {
+    const next = parseRoute(window.location.hash)
+    if (route.page === "terminal" && next.page === "terminal") {
+      route = { page: "none" }
+      await $tick()
+    }
+    route = next
+  })
 
   let version = ""
   let serverDown = false
@@ -14,13 +28,14 @@
     })
 </script>
 
-<div class="app">
+<TerminalView :if="route.page === 'terminal'" :api :machine="route.machine" :session="route.session" />
+<div :elseif="route.page === 'machines'" class="app">
   <header>
     <h1>lan-coders</h1>
     <span :if="version" class="version">v{{ version }}</span>
     <span :elseif="serverDown" class="down">server unreachable</span>
   </header>
-  <MachinesPage :api />
+  <MachinesPage :api :sessionsFor="route.sessionsFor" />
 </div>
 
 <style scoped>

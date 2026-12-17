@@ -8,7 +8,8 @@ const SERVER = "http://127.0.0.1:8080"
 // file declares what it touches instead.
 interface ProxyRequestEvents {
   on(
-    event: "proxyReq",
+    // proxyReqWs: the same, for WebSocket upgrades (terminals).
+    event: "proxyReq" | "proxyReqWs",
     listener: (
       proxyReq: { setHeader(name: string, value: string): void },
       req: { headers: Record<string, string | string[] | undefined> },
@@ -21,7 +22,7 @@ interface ProxyRequestEvents {
 // serves that directory as immutable.
 export default defineConfig({
   // safeEval: no 'unsafe-eval' needed, so the page runs under
-  // `script-src 'self'; style-src 'self'` (STACK.md, Content Security Policy).
+  // `script-src 'self'` (STACK.md, Content Security Policy).
   plugins: [jq79({ safeEval: true })],
   build: {
     target: "es2022",
@@ -32,16 +33,20 @@ export default defineConfig({
       "/api": {
         target: SERVER,
         changeOrigin: true,
+        ws: true,
         // The server refuses state changes from other origins. Requests from
         // the dev page itself are re-labelled as the server's own; anything
         // else keeps its Origin and is refused, as it would be in production.
         configure: (proxy) => {
-          ;(proxy as unknown as ProxyRequestEvents).on("proxyReq", (proxyReq, req) => {
-            const origin = req.headers.origin
-            if (origin && origin === `http://${req.headers.host}`) {
-              proxyReq.setHeader("origin", SERVER)
-            }
-          })
+          const events = proxy as unknown as ProxyRequestEvents
+          for (const event of ["proxyReq", "proxyReqWs"] as const) {
+            events.on(event, (proxyReq, req) => {
+              const origin = req.headers.origin
+              if (origin && origin === `http://${req.headers.host}`) {
+                proxyReq.setHeader("origin", SERVER)
+              }
+            })
+          }
         },
       },
     },

@@ -4,3 +4,6 @@ declare module "*.html" {
   const component: Component79
   export default component
 }
+
+// Stylesheets imported for their side effect (xterm.js's), bundled by Vite.
+declare module "*.css"

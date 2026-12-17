@@ -1,6 +1,8 @@
-<script :setup="{ api }">
+<script :setup="{ api, sessionsFor = null }">
   const MachineForm = await import("./MachineForm.html")
   const SshPanel = await import("./SshPanel.html")
+  const SessionsPanel = await import("./SessionsPanel.html")
+  const { sessionsBlocker } = await import("./sessions")
   const {
     canRemoveLine,
     inputWith,
@@ -26,6 +28,9 @@
   let busy = {}
   // The machine whose SSH panel is open, by id.
   let sshFor = null
+  // The machine whose sessions are open, by id: coming back from a terminal
+  // opens that machine's.
+  let sessionsOpen = sessionsFor
   let now = Date.now() / 1000
 
   const say = (message, isError = false) => {
@@ -148,6 +153,7 @@
       }
       if (editing && editing !== "new" && editing.id === machine.id) editing = null
       if (sshFor === machine.id) sshFor = null
+      if (sessionsOpen === machine.id) sessionsOpen = null
       say(`${machine.name} deleted.`)
       await refresh()
     })
@@ -155,6 +161,10 @@
 
   const toggleSsh = (machine) => {
     sshFor = sshFor === machine.id ? null : machine.id
+  }
+
+  const toggleSessions = (machine) => {
+    sessionsOpen = sessionsOpen === machine.id ? null : machine.id
   }
 
   // Closing the form first makes a fresh one, filled from this machine.
@@ -254,6 +264,15 @@
         </button>
         <button
           type="button"
+          :disabled="!!sessionsBlocker(machine)"
+          :title="sessionsBlocker(machine) || 'tmux sessions on this machine'"
+          :aria-expanded="sessionsOpen === machine.id"
+          @click="toggleSessions(machine)"
+        >
+          Sessions
+        </button>
+        <button
+          type="button"
           :class.primary="machine.ssh.state !== 'ready' && sshFor !== machine.id"
           :aria-expanded="sshFor === machine.id"
           @click="toggleSsh(machine)"
@@ -264,6 +283,12 @@
         <button type="button" class="danger" :disabled="!!busy[machine.id]" @click="remove(machine)">Delete</button>
       </div>
 
+      <SessionsPanel
+        :if="sessionsOpen === machine.id && !sessionsBlocker(machine)"
+        :api
+        :machine
+        @close="sessionsOpen = null"
+      />
       <SshPanel :if="sshFor === machine.id" :api :machine @changed="refresh()" @close="sshFor = null" />
     </li>
   </ul>

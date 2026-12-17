@@ -1,0 +1,248 @@
+<script :setup="{ api, machine }">
+  // A machine's tmux sessions: list, start (and open), open, kill.
+  const { SESSION_NAME, SESSION_NAME_RULE } = await import("./api")
+  const { ago } = await import("./machines")
+  const { terminalHref } = await import("./routes")
+  const { sessionInfo, suggestName } = await import("./sessions")
+
+  let sessions = []
+  let loaded = false
+  let error = ""
+  // "", "list", "create", or "kill:<name>".
+  let busy = ""
+  let name = ""
+  let nameError = ""
+  let now = Date.now() / 1000
+
+  const load = async () => {
+    busy = "list"
+    try {
+      sessions = await api.listSessions(machine.id)
+      loaded = true
+      error = ""
+      now = Date.now() / 1000
+      if (!name) name = suggestName(sessions)
+    } catch (failure) {
+      error = failure.message
+    } finally {
+      busy = ""
+    }
+  }
+  load()
+
+  const setName = (event) => {
+    name = event.target.value
+    nameError = ""
+  }
+
+  // Starting a session opens it.
+  const create = async () => {
+    const wanted = name.trim()
+    if (!SESSION_NAME.test(wanted)) {
+      nameError = `A session name is ${SESSION_NAME_RULE}.`
+      return
+    }
+    busy = "create"
+    error = ""
+    try {
+      const created = await api.createSession(machine.id, wanted)
+      window.location.hash = terminalHref(machine.id, created.name)
+    } catch (failure) {
+      if (failure.field === "name") nameError = failure.message
+      else error = failure.message
+      busy = ""
+    }
+  }
+
+  const kill = async (session) => {
+    const question = `Kill the session ${session.name} on ${machine.name}? Everything running in it stops.`
+    if (!window.confirm(question)) return
+    busy = `kill:${session.name}`
+    try {
+      await api.killSession(machine.id, session.name)
+    } catch (failure) {
+      error = failure.message
+    }
+    busy = ""
+    await load()
+  }
+</script>
+
+<section class="sessions" aria-label="tmux sessions">
+  <div class="top">
+    <h4>Sessions</h4>
+    <span class="links">
+      <button type="button" class="link" :disabled="!!busy" @click="load()">
+        {{ busy === "list" ? "Loading…" : "Refresh" }}
+      </button>
+      <button type="button" class="link" @click="$emit('close')">Close</button>
+    </span>
+  </div>
+
+  <p :if="error" class="alarm" role="alert">{{ error }}</p>
+  <p :if="loaded && !sessions.length" class="muted">No tmux sessions on this machine yet.</p>
+
+  <ul :if="sessions.length" class="list">
+    <li :each="session in sessions" :key="session.name">
+      <code class="name">{{ session.name }}</code>
+      <span class="info">{{ sessionInfo(session) }} · active {{ ago(session.activity_at, now) }}</span>
+      <span class="row-actions">
+        <a class="button primary" :href="terminalHref(machine.id, session.name)">Open</a>
+        <button type="button" class="danger" :disabled="!!busy" @click="kill(session)">
+          {{ busy === "kill:" + session.name ? "Killing…" : "Kill" }}
+        </button>
+      </span>
+    </li>
+  </ul>
+
+  <form class="new" novalidate @submit.prevent="create()">
+    <label :for="'new-session-' + machine.id">New session</label>
+    <input
+      :id="'new-session-' + machine.id"
+      name="name"
+      :value="name"
+      maxlength="40"
+      autocomplete="off"
+      autocapitalize="off"
+      spellcheck="false"
+      :aria-invalid="nameError ? 'true' : 'false'"
+      @input="setName"
+    />
+    <button type="submit" class="primary" :disabled="!!busy">
+      {{ busy === "create" ? "Starting…" : "Start and open" }}
+    </button>
+  </form>
+  <p :if="nameError" class="field-error" role="alert">{{ nameError }}</p>
+  <p class="muted">
+    A session runs the login shell of <code>{{ machine.ssh_user }}</code> and goes on after you close the
+    terminal. In the terminal, Ctrl-b d detaches.
+  </p>
+</section>
+
+<style scoped>
+  .sessions {
+    margin-top: 0.75rem;
+    border-top: 1px solid #e5e7eb;
+    padding-top: 0.75rem;
+    font-size: 0.875rem;
+  }
+  .top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .links {
+    display: flex;
+    gap: 0.75rem;
+  }
+  h4 {
+    margin: 0;
+    font-size: 0.9375rem;
+  }
+  p {
+    margin: 0.375rem 0;
+  }
+  .list {
+    list-style: none;
+    margin: 0.5rem 0;
+    padding: 0;
+    display: grid;
+    gap: 0.375rem;
+  }
+  .list li {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.25rem 0.75rem;
+    padding: 0.375rem 0.5rem;
+    border: 1px solid #e5e7eb;
+    border-radius: 0.375rem;
+  }
+  .name {
+    font-weight: 600;
+  }
+  .info {
+    flex: 1;
+    min-width: 12rem;
+    color: #6b7280;
+    font-size: 0.8125rem;
+  }
+  .row-actions {
+    display: flex;
+    gap: 0.375rem;
+  }
+  .new {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-top: 0.5rem;
+  }
+  label {
+    font-weight: 600;
+  }
+  input {
+    font: inherit;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.8125rem;
+    width: 12rem;
+    padding: 0.3125rem 0.5rem;
+    border: 1px solid #d1d5db;
+    border-radius: 0.375rem;
+  }
+  input[aria-invalid="true"] {
+    border-color: #dc2626;
+  }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  .muted {
+    color: #6b7280;
+    font-size: 0.8125rem;
+  }
+  .alarm {
+    background: #fef2f2;
+    border: 1px solid #fecaca;
+    color: #991b1b;
+    border-radius: 0.375rem;
+    padding: 0.25rem 0.625rem;
+  }
+  .field-error {
+    color: #b91c1c;
+    font-size: 0.8125rem;
+  }
+  button,
+  .button {
+    font: inherit;
+    font-size: 0.8125rem;
+    padding: 0.3125rem 0.625rem;
+    border: 1px solid #d1d5db;
+    border-radius: 0.375rem;
+    background: #fff;
+    color: #1f2937;
+    cursor: pointer;
+    white-space: nowrap;
+    text-decoration: none;
+    display: inline-block;
+    line-height: normal;
+  }
+  button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  .primary {
+    background: #1d4ed8;
+    border-color: #1d4ed8;
+    color: #fff;
+  }
+  .danger {
+    color: #b91c1c;
+  }
+  button.link {
+    border: none;
+    background: none;
+    padding: 0;
+    color: #1d4ed8;
+    text-decoration: underline;
+  }
+</style>
