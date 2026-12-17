@@ -25,6 +25,13 @@ export default defineConfig({
   // safeEval: no 'unsafe-eval' needed, so the page runs under
   // `script-src 'self'` (STACK.md, Content Security Policy).
   plugins: [jq79({ safeEval: true })],
+  // Vite's dependency scan starts from every .html file and cannot load jq79
+  // components (`?jq79`): it would log a failed build on each start. The only
+  // npm packages the pages import are listed instead.
+  optimizeDeps: {
+    noDiscovery: true,
+    include: ["@xterm/xterm", "@xterm/addon-fit"],
+  },
   build: {
     target: "es2022",
     assetsDir: "assets",
