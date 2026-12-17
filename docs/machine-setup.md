@@ -5,7 +5,7 @@ needs a few settings, done once by hand, so that the gateway can wake it and rea
 over SSH. This guide covers the network, the Mac minis (macOS 26) and the Intel N100
 mini PCs (Linux).
 
-Later milestones add to it: tmux in M3, container runtimes in M4 and M7.
+Later milestones add to it: container runtimes in M4 and M7.
 
 ## The network
 
@@ -61,7 +61,16 @@ never shut it down.
    user, over SSH. That a Standard user may do this over SSH is still to be confirmed
    on a Mac mini; if it may not, the UI shows the error.
 
-4. **FileVault.** With FileVault on, a Mac that restarts (a power cut, an update) waits
+4. **tmux**, for terminal sessions. As your admin user, with
+   [Homebrew](https://brew.sh):
+
+   ```bash
+   brew install tmux
+   ```
+
+   Homebrew's tools are usable by every user of the Mac, the dedicated one included.
+
+5. **FileVault.** With FileVault on, a Mac that restarts (a power cut, an update) waits
    at the unlock screen, and nothing runs until someone unlocks it. macOS 26 can unlock
    it over SSH: connect as a FileVault-enabled user and enter that user's password.
    Keep password authentication on in the SSH server for this. lan-coders never asks
@@ -87,10 +96,10 @@ card powered and the operating system arms it before shutting down.
    - turn on Intel virtualization (VT-x), which the container runtimes need later;
    - optionally, set "Restore on AC power loss" to "Power On".
 
-2. **SSH server and tools.**
+2. **SSH server and tools** (tmux, for terminal sessions).
 
    ```bash
-   sudo apt install openssh-server ethtool
+   sudo apt install openssh-server ethtool tmux
    ```
 
    ```bash
@@ -221,6 +230,26 @@ Later:
   reachable. If it is not, the UI asks before deleting it anyway; the line then stays on
   the machine until you remove it (it ends in `lan-coders:…:<machine id>`). Without the
   gateway's key, the line is useless.
+
+### Terminal sessions
+
+With SSH set up and tmux found, select "Sessions" on the machine. Each session is a
+tmux session of the machine's user, running that user's login shell. "Start and open"
+starts one and opens it in a full-page terminal in the browser; "Open" attaches to one
+that is already there. Session names are letters, digits, `_` and `-`, starting with a
+letter or digit.
+
+- A session goes on when you close the terminal, the browser, or lose the connection:
+  open it again and it is as you left it. If the connection drops, the terminal
+  reconnects by itself.
+- Several browsers can be attached to one session at once; they see and type into the
+  same screen. The window takes the size of the one that typed last.
+- In the terminal, **Ctrl-b d** detaches (tmux's own key); "Kill" in the sessions list
+  ends a session and everything running in it.
+- Sessions live in the machine's memory: they survive sleep, not a restart or a
+  shutdown (an N100 woken from shutdown has none).
+- lan-coders can only list, open and kill sessions whose names it would make itself.
+  Sessions you start by hand with other names keep working, but do not show up.
 
 ### What the status check does
 

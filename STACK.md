@@ -50,8 +50,9 @@ Implemented in this order, behind one runtime abstraction:
 
 ### Dependencies
 
-The user approved this list on 2026-12-16 (record `2026-12-16.m0-scaffolding`).
-Anything not listed still needs asking.
+The user approved this list on 2026-12-16 (record `2026-12-16.m0-scaffolding`), and
+the additions marked M3 on 2026-12-17 (record `2026-12-17.m3-terminal-tmux`). Anything
+not listed still needs asking.
 
 - Rust runtime: tokio, axum, russh, rusqlite (`bundled`), serde, serde_json, tracing,
   tracing-subscriber, hmac, sha1 and sha2 (TOTP, cookie signing), getrandom, qrcode
@@ -60,7 +61,9 @@ Anything not listed still needs asking.
   requests: intergate's `/client.json` and the tunnel self-check).
 - Rust build (`build.rs`): sha2, brotli, flate2.
 - Rust, optional: ts-rs (TypeScript types generated from the API types).
-- npm: vite, typescript, jq79, @xterm/xterm, vitest.
+- Rust, tests only: tokio-tungstenite (WebSocket client; M3, the version axum's `ws`
+  feature already uses).
+- npm: vite, typescript, jq79, @xterm/xterm, @xterm/addon-fit (M3), vitest.
 - Tools that are not linked into the binary: cargo-zigbuild with zig (cross-compiling),
   shellcheck.
 
@@ -80,13 +83,18 @@ crates/lan-coders/          # library + the `lan-coders` binary
   src/power.rs              # powering on: Wake-on-LAN magic packets
   src/probe.rs              # reachability: SSH port probe, status board
   src/remote.rs             # remote commands: quoting, fixed scripts (invariant 11)
-  src/ssh.rs                # SSH client: host key pinning, commands, scripts
+  src/ssh.rs                # SSH client: host key pinning, commands, scripts, PTYs
+  src/tmux.rs               # tmux sessions: strict names, exact-match commands
   src/web/                  # HTTP server: API, embedded UI, caching
   src/web/guard.rs          # Host and Origin checks on every request
+  src/web/sessions.rs       # /api/machines/{id}/sessions
+  src/web/terminal.rs       # WebSocket <-> SSH PTY bridge (browser terminals)
   tests/                    # end-to-end tests over TCP
-  tests/common/sshd.rs      # a test SSH server: real authorized_keys and sh
+  tests/common/sshd.rs      # a test SSH server: real authorized_keys, sh, PTYs, tmux
 ui/                         # Vite + TypeScript + jq79
   src/                      # components (.html) and TypeScript
+  src/terminal.ts           # terminal protocol and reconnecting (no DOM)
+  src/screen.ts             # xterm.js, loaded when a terminal opens
   public/                   # copied as is (favicon); served with no-cache
 docs/machine-setup.md       # preparing the Macs and N100s (WoL, SSH set-up, users)
 .github/workflows/ci.yml    # every command below, on pull requests and main
@@ -112,6 +120,8 @@ cargo zigbuild --release --target aarch64-unknown-linux-musl
 - Without a UI build, `build.rs` embeds a placeholder page and warns, so Rust-only
   work still builds. With `LAN_CODERS_REQUIRE_UI=1` (set in CI and for releases) it
   fails instead. `LAN_CODERS_UI_DIST` points it at another build directory.
+- The session and terminal tests run the real tmux, and on Linux util-linux `script`
+  for PTYs; without tmux they skip themselves (CI installs it).
 - Cross-compiling tools, once per machine: `rustup target add
   aarch64-unknown-linux-musl`, `pip install ziglang`, `cargo install cargo-zigbuild
   --locked`.
@@ -196,9 +206,11 @@ each one needs tests.
 8. **Host check.** Requests whose `Host` is not a configured name are rejected (DNS
    rebinding).
 9. **Content Security Policy.** HTML is served with `script-src 'self'` (no
-   `'unsafe-eval'`: jq79 runs with `safeEval`), `frame-ancestors 'none'` and
-   `X-Content-Type-Options: nosniff`. `style-src` is as strict as xterm.js allows
-   (settled in M3).
+   `'unsafe-eval'` and no `'unsafe-inline'`: jq79 runs with `safeEval`),
+   `frame-ancestors 'none'` and `X-Content-Type-Options: nosniff`. `style-src` is
+   `'self' 'unsafe-inline'`: xterm.js draws with `<style>` elements and `style`
+   attributes (settled in M3, record `2026-12-17.m3-terminal-tmux`). Templates escape
+   everything they render, so inline styles do not open a way in by themselves.
 10. **SSH keys and host keys.**
     - One ed25519 key pair per machine and one per tunnel, generated on the gateway,
       stored with mode `0600`. Private keys never leave the gateway; the UI shows only
