@@ -171,6 +171,24 @@ async fn exited(app: &TestApp, id: i64, name: &str) -> Value {
     panic!("{name} did not exit: {:?}", session(app, id, name).await);
 }
 
+/// What an agent session on this machine reports for keep-awake, from what
+/// detection found there. The machine is the host running the test: without
+/// systemd nothing keeps it awake; a CI runner's systemd lets an SSH session
+/// hold idle sleep only; a machine with the polkit rule holds both.
+async fn expected_keep_awake(app: &TestApp, id: i64) -> &'static str {
+    let (status, ssh) = app
+        .json(Method::GET, &format!("/api/machines/{id}/ssh"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{ssh}");
+    let detected = &ssh["capabilities"]["keep_awake"];
+    match (detected["method"].as_str(), detected["what"].as_str()) {
+        (None, _) => "no",
+        (Some("caffeinate"), _) | (Some("systemd_inhibit"), Some("sleep_and_idle")) => "full",
+        (Some("systemd_inhibit"), Some("idle")) => "idle",
+        _ => panic!("unexpected keep-awake: {detected}"),
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_runs_exits_and_restarts() {
     if !have_tmux() {
@@ -212,8 +230,7 @@ async fn an_agent_runs_exits_and_restarts() {
     let done = exited(&app, id, "agent").await;
     assert_eq!(done["exit_status"], 3);
     assert_eq!(done["profile"], profile_id);
-    // The test SSH server has no systemd: nothing keeps it awake.
-    assert_eq!(done["keep_awake"], "no");
+    assert_eq!(done["keep_awake"], expected_keep_awake(&app, id).await);
 
     let (status, links) = app
         .json(
