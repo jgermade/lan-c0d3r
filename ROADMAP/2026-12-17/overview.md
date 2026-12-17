@@ -2,16 +2,20 @@
 
 Second snapshot of the plan. Changes since 2026-12-16:
 
-- **Progress:** M0–M5 are implemented and verified in the sandbox; their checks on the
+- **Progress:** M0–M6 are implemented and verified in the sandbox; their checks on the
   real hardware are pending (see their records). M5's tunnel was also checked against a
-  real intergate, built from its source. Terminal tabs were added after M3 at the user's
-  request; the Makefile and the build and release workflows ahead of M6.
+  real intergate, built from its source, and M6's installer under a real systemd.
+  Terminal tabs were added after M3 at the user's request; the Makefile and the build
+  and release workflows ahead of M6.
+- **M6 moved ahead of M11,** at the user's request. `setup.sh` is published with each
+  release and on GitHub Pages (`https://jgermade.github.io/lan-coders/setup.sh`); the
+  repository's owner turns Pages on once.
 - **M4 settled:** agents run interactively inside tmux, so the same conversation can be
   used from the web terminal and from the vendor's app. Keep-awake wraps the agent's
   process instead of holding an SSH channel. Exit status, restart, and links taken from
   the session's output (for sign-in and Remote Control) were added.
 - **New milestone M11, remote screen (VNC):** the machines' desktops in a browser tab,
-  through the gateway. It runs after M5. Milestone numbers are names, not order: the
+  through the gateway. It runs after M6. Milestone numbers are names, not order: the
   schedule below gives the order.
 
 Design decisions and the evidence behind them are in `RECORD/2026-12-16.project-design`
@@ -129,7 +133,7 @@ storing agent credentials on the gateway; a hosted service; audio on the remote 
 
 ## Schedule
 
-Estimates in working days. M0–M5 were done ahead of the first plan's schedule; the
+Estimates in working days. M0–M6 were done ahead of the first plan's schedule; the
 rest starts on 2026-12-18.
 
 ```mermaid
@@ -141,11 +145,11 @@ gantt
     M0 to M3 and terminal tabs         :done, d0, 2026-12-16, 1d
     M4 Agent profiles                  :done, m4, 2026-12-17, 1d
     M5 Access with TOTP, LAN, tunnel   :done, m5, 2026-12-17, 1d
-    section Remote screen and install
+    M6 Installer and releases          :done, m6, 2026-12-17, 1d
+    section Remote screen
     M11 Remote screen (VNC)            :m11, 2026-12-18, 5d
-    M6 Installer and releases          :m6, after m11, 4d
     section Containers
-    M7 Colima, accounts, workspaces    :m7, after m6, 8d
+    M7 Colima, accounts, workspaces    :m7, after m11, 8d
     v0.1 MVP                           :milestone, v01, after m7, 0d
     M8 Apple container backend         :m8, after m7, 5d
     M9 Kiri backend                    :m9, after m8, 3d

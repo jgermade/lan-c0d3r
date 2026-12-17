@@ -73,6 +73,8 @@ not listed still needs asking.
 Cargo.toml                  # workspace; release profile tuned for size
 Makefile                    # install, test, up, build, tools, dist (the commands below)
 scripts/bump-version.sh     # sets the version in Cargo.toml and Cargo.lock (releases)
+scripts/test-releases.sh    # two debug builds of different versions, as releases (make test-setup)
+scripts/test-setup.sh       # setup.sh for real, as root under systemd (make test-setup)
 crates/lan-coders/          # library + the `lan-coders` binary
   build.rs                  # embeds ui/dist: ETags and precompressed variants
   src/access.rs             # SSH access: enrollment, pinning, detection, rotation, sleep
@@ -88,6 +90,7 @@ crates/lan-coders/          # library + the `lan-coders` binary
   src/power.rs              # powering on: Wake-on-LAN magic packets
   src/probe.rs              # reachability: SSH port probe, status board
   src/remote.rs             # remote commands: quoting, fixed scripts (invariant 11)
+  src/service.rs            # as systemd's service: READY=1, the data directory's owner
   src/ssh.rs                # SSH client: host key pinning, commands, scripts, PTYs
   src/tls.rs                # the LAN certificate, TLS 1.3 listener (invariant 1)
   src/tmux.rs               # tmux sessions: strict names, exact-match commands
@@ -104,7 +107,7 @@ crates/lan-coders/          # library + the `lan-coders` binary
   src/web/tunnel.rs         # /api/tunnel: set-up, state, TOTP over it, key rotation
   tests/                    # end-to-end tests over TCP (signed in as a device)
   tests/access.rs           # setup, sign-in, devices, lockout, a new secret
-  tests/cli.rs, tests/tls.rs # the binary itself, and the LAN listener over real TLS
+  tests/cli.rs, tests/tls.rs # the binary itself (and as systemd starts it), the LAN listener over real TLS
   tests/common/sshd.rs      # a test SSH server: real authorized_keys, sh, PTYs, tmux
   tests/common/gate.rs      # a fake intergate: SSH forwards, /client.json, HTTPS front
   tests/tunnel.rs           # the tunnel end to end, against the fake intergate
@@ -116,7 +119,7 @@ ui/                         # Vite + TypeScript + jq79
 docs/machine-setup.md       # preparing the Macs and N100s (WoL, SSH set-up, users)
 .github/workflows/build.yml # make test and the release archives: main, pull requests
 .github/workflows/release.yml # by hand: version, build.yml, then the GitHub release
-setup.sh                    # one-line installer, POSIX sh (M6)
+setup.sh                    # the one-line installer, POSIX sh: the service, updates, uninstall
 ```
 
 ## Commands
@@ -128,6 +131,7 @@ All of them must pass before a task is done. The Makefile runs them, and so does
 make install                 # npm --prefix ui ci; cargo fetch --locked
 make test                    # the checks below, with the UI built first
 make build                   # the release binaries (cross tools: make tools, once)
+make test-setup              # setup.sh as root under systemd (CI; see below)
 ```
 
 `make test` is, in order (`build.rs` embeds `ui/dist`, so the UI comes first):
@@ -138,7 +142,7 @@ npm --prefix ui test
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 LAN_CODERS_REQUIRE_UI=1 cargo test --workspace --locked
-shellcheck scripts/*.sh      # and setup.sh, once it exists (M6)
+shellcheck setup.sh scripts/*.sh
 ```
 
 and `make build` runs `cargo zigbuild --release --locked --target <target>` for
@@ -153,6 +157,12 @@ TARGETS=aarch64-unknown-linux-musl` builds one. `make dist` packs each into
   for PTYs; without tmux they skip themselves (CI installs it).
 - Tests never start a real agent: agent sessions in tests run `/bin/sh` profiles, and a
   built-in profile is only started where detection did not find its program.
+- `make test-setup` installs, updates, rolls back and uninstalls the real service, with
+  two debug builds of different versions as releases (`LAN_CODERS_DOWNLOAD_URL=file://…`).
+  It needs root (it uses sudo) and systemd, and refuses to run where lan-coders is
+  installed. CI runs it on GitHub's runner. Elsewhere, run it only on a machine you can
+  throw away: it creates and deletes the user `lan-coders`, the unit and
+  `/var/lib/lan-coders`.
 - Cross-compiling tools, once per machine (`make tools`): `rustup target add` for each
   target, `cargo install cargo-zigbuild --locked`, and zig (`pip install ziglang`) if
   there is none.
@@ -163,7 +173,9 @@ TARGETS=aarch64-unknown-linux-musl` builds one. `make dist` packs each into
   the browser warns. Ctrl-C stops both.
 - By hand: `cargo run -- setup-url --data-dir .tmp/data --listen 127.0.0.1:8443`, then
   `cargo run -- serve` with the same flags. Without `--data-dir` the database goes to
-  `~/.local/share/lan-coders`. `LAN_CODERS_LOG=debug` logs every request.
+  `~/.local/share/lan-coders`, or, where the service is installed, to its
+  `/var/lib/lan-coders` (which only its user may open). `LAN_CODERS_LOG=debug` logs
+  every request.
 - The device cookie is `Secure`: Chromium keeps it on `http://localhost` (checked); a
   browser that drops it there cannot stay signed in, so open the server itself with it.
 - Requests other than `GET` and `HEAD` need the page's own `Origin`: with curl, add
@@ -284,10 +296,13 @@ each one needs tests.
   `fix:`, `docs:`, `chore:`, `test:`).
 - Small, focused commits, one task each.
 - Never commit `ui/dist/`, `target/` or anything in `.tmp/`.
-- Releases are built only by GitHub Actions: an archive per target, `SHA256SUMS`, and a
-  build provenance attestation. Never publish binaries built by hand.
+- Releases are built only by GitHub Actions: an archive per target, `setup.sh`,
+  `SHA256SUMS`, and a build provenance attestation. Never publish binaries built by
+  hand.
 - To release: Actions → Release → Run workflow, from `main`, choosing `patch`, `minor`
   or `major` (and whether it is a pre-release). It runs `build.yml` at that commit as
   the new version, and only if that passes commits `chore: release vX.Y.Z`, tags
-  `vX.Y.Z`, pushes both to `main` and publishes the release. The version lives only in
-  `crates/lan-coders/Cargo.toml` (and `Cargo.lock`).
+  `vX.Y.Z`, pushes both to `main` and publishes the release. Then it publishes that
+  release's `setup.sh` on GitHub Pages (`https://jgermade.github.io/lan-coders/setup.sh`),
+  which needs Pages on, with "GitHub Actions" as its source (Settings → Pages, once).
+  The version lives only in `crates/lan-coders/Cargo.toml` (and `Cargo.lock`).

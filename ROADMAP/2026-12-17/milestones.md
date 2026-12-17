@@ -3,11 +3,12 @@
 Details for each milestone in [`overview.md`](./overview.md). Each milestone ends with
 every command in [`STACK.md`](../../STACK.md) passing, and its record in `RECORD/`
 updated. Before M5, the server listened on `127.0.0.1` only. Milestone numbers are
-names: M11 runs after M5 (see the schedule).
+names: M6 ran right after M5, on request, and M11 runs after M6 (see the schedule).
 
-M0–M5 are implemented and verified in the sandbox; their "done when" on the real
+M0–M6 are implemented and verified in the sandbox; their "done when" on the real
 hardware is still to be checked. M5's tunnel was also checked against a real intergate
-(record `2026-12-17.m5-access`). The Makefile and the build and release workflows came
+(record `2026-12-17.m5-access`), and M6's installer under a real systemd (record
+`2026-12-17.m6-installer`). The Makefile and the build and release workflows came
 ahead of M6, on request (record `2026-12-17.make-and-workflows`).
 
 ## M0: Scaffolding and static server
@@ -136,9 +137,36 @@ up from the UI and works through an intergate private subdomain (terminal includ
 warning shows when that subdomain is made public with TOTP off, and invariants 1 to 8
 in STACK.md have tests.
 
+## M6: Installer and releases
+
+Moved ahead of M11 on request. Implemented and checked in the sandbox, under a real
+systemd (record `2026-12-17.m6-installer`); the "done when" on a fresh Pi is pending,
+and needs GitHub Pages turned on and a first pre-release.
+
+- `setup.sh` in POSIX sh: OS and architecture detection, download, `SHA256SUMS` check,
+  trial run before replacing anything, prompts read from `/dev/tty`, `-y`.
+- Actions: `install`, `update`, `reinstall`, `uninstall`, and `uninstall --purge`
+  (offers to remove lan-coders' line from every machine's `authorized_keys` first,
+  through `lan-coders remove-machines`). Without an action it installs, or offers the
+  others when lan-coders is already installed.
+- `install` asks almost nothing: it creates the service user and a hardened systemd
+  unit (`Type=notify`), keeps data in `/var/lib/lan-coders`, starts the service and
+  prints the setup link (with `<hostname>.local` and the IP address).
+- `update` keeps a copy of the binary and the data, and puts them back if the new
+  version does not start.
+- Release workflow: `linux-arm64` and `linux-amd64` archives, `SHA256SUMS`, build
+  provenance attestation. Done ahead of M6 (`.github/workflows/release.yml`); M6 adds
+  `setup.sh` to each release and to GitHub Pages
+  (`https://jgermade.github.io/lan-coders/setup.sh`), which downloads those archives.
+- `make test-setup`, also a job of the build workflow: install, update, rollback,
+  checksum and version refusals, uninstall and purge, under systemd.
+
+**Done when** `curl -fsSL …/setup.sh | sh` installs a pre-release on a fresh Pi and
+prints a working setup link, and update, reinstall and uninstall work on it.
+
 ## M11: Remote screen (VNC)
 
-Runs after M5. Needs, when it starts: approval of noVNC as a dependency, and of the
+Runs after M6. Needs, when it starts: approval of noVNC as a dependency, and of the
 change to security invariant 10.
 
 - Bridge: WebSocket ↔ SSH `direct-tcpip` channel to `127.0.0.1:5900` on the machine,
@@ -157,23 +185,6 @@ change to security invariant 10.
 **Done when** a Mac's and an N100's desktops are usable from a phone through the tunnel,
 nothing new listens on the N100's LAN interface, and the bandwidth through the Pi is
 measured.
-
-## M6: Installer and releases
-
-- `setup.sh` in POSIX sh: OS and architecture detection, download, `SHA256SUMS` check,
-  trial run before replacing anything, prompts read from `/dev/tty`, `-y`.
-- Actions: `install`, `update`, `reinstall`, `uninstall`, and `uninstall --purge`
-  (offers to remove lan-coders' line from every machine's `authorized_keys` first). Without an action
-  it installs, or offers the others when lan-coders is already installed.
-- `install` asks almost nothing: it creates the service user and a hardened systemd
-  unit, keeps data in `/var/lib/lan-coders`, starts the service and prints the setup
-  link (with `<hostname>.local` and the IP address).
-- Release workflow: `linux-arm64` and `linux-amd64` archives, `SHA256SUMS`, build
-  provenance attestation. Done ahead of M6 (`.github/workflows/release.yml`); M6 adds
-  `setup.sh`, published on GitHub Pages, which downloads those archives.
-
-**Done when** `curl -fsSL …/setup.sh | sh` installs a pre-release on a fresh Pi and
-prints a working setup link, and update, reinstall and uninstall work on it.
 
 ## M7: Containers with Colima, accounts and workspaces (MVP)
 
@@ -228,14 +239,12 @@ gantt
     M4 Agents                          :done, e1, 2026-12-17, 1d
     M5 Access, LAN and tunnel          :done, f1, 2026-12-17, 1d
     Makefile, build and release workflows :done, b1, 2026-12-17, 1d
+    M6 setup.sh, systemd unit, Pages   :done, g1, 2026-12-17, 1d
     section M11 Remote screen
     VNC bridge over SSH                :l1, 2026-12-18, 2d
     noVNC tab and setup guide          :l2, after l1, 3d
-    section M6 Installer
-    setup.sh and systemd unit          :g1, after l2, 2d
-    setup.sh on GitHub Pages           :g2, after g1, 1d
     section M7 Colima
-    Runtime abstraction and image      :h1, after g2, 3d
+    Runtime abstraction and image      :h1, after l2, 3d
     Accounts, workspaces, sessions     :h2, after h1, 5d
     v0.1 MVP                           :milestone, v01, after h2, 0d
     section M8 Apple container

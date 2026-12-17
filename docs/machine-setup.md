@@ -346,42 +346,59 @@ no SSH server did: still booting, or SSH is off), **offline** (no answer: asleep
 or unreachable), **unknown host** (the name does not resolve) and **waking…** (a wake
 was sent and the machine is not online yet).
 
-## Trying it on the gateway
+## Installing lan-coders on the gateway
 
-lan-coders listens on the LAN over HTTPS, on port 8443 (`--listen` changes it), and
-asks every browser for a code from an authenticator app. Run it on the Pi:
+The gateway runs 64-bit Linux with systemd: Raspberry Pi OS Lite (64-bit) on the Pi
+Zero 2 W. On it, as a user that can use sudo:
 
 ```bash
-./lan-coders
+curl -fsSL https://jgermade.github.io/lan-coders/setup.sh | sh
 ```
 
-It keeps its database, and the certificate it makes, in `~/.local/share/lan-coders`
-(`--data-dir` to change it). It answers to its hostname, `<hostname>.local` and any of
-its addresses; give other names it should answer to with `--name`.
+(`wget -qO- https://jgermade.github.io/lan-coders/setup.sh | sh` where curl is
+missing.) The script:
+
+- downloads the latest release for the gateway (arm64, or x86-64) from GitHub, checks
+  it against the release's `SHA256SUMS`, and runs it once before it replaces anything;
+- creates the user `lan-coders`, and installs `/usr/local/bin/lan-coders` as the
+  systemd service `lan-coders`: started at boot and restarted if it fails, without
+  privileges, able to write only to its data directory;
+- keeps the data (the database, the keys, the certificate) in `/var/lib/lan-coders`,
+  and the options in `/etc/default/lan-coders`;
+- starts it, and prints the link to the first-run setup.
+
+lan-coders listens on the LAN over HTTPS, on port 8443, and asks every browser for a
+code from an authenticator app. It answers to its hostname, `<hostname>.local` and any
+of its addresses. To change the port, or to add names, at install:
+
+```bash
+curl -fsSL https://jgermade.github.io/lan-coders/setup.sh | sh -s -- --port 9443 --name gate.home
+```
+
+Later, edit `/etc/default/lan-coders`, then `sudo systemctl restart lan-coders`. A new
+name makes a new certificate, with a new fingerprint to compare. A pre-release
+installs with `--version`, such as `sh -s -- --version 0.2.0`.
 
 ### First run
 
-In another terminal on the Pi, with the same `--data-dir` and `--name` values if you
-gave any:
-
-```bash
-./lan-coders setup-url
-```
-
-It prints a link such as `https://pi.local:8443/#/setup/…` and the certificate's
-SHA-256 fingerprint. Open the link in the browser of a device on the LAN:
+The installer prints a link such as `https://pi.local:8443/#/setup/…` and the
+certificate's SHA-256 fingerprint. Open the link in the browser of a device on the LAN:
 
 1. The browser warns that the certificate is not trusted: the gateway made it itself.
-   Open the certificate's details, check that its SHA-256 fingerprint is the one
-   `setup-url` printed, and only then go on.
+   Open the certificate's details, check that its SHA-256 fingerprint is the one the
+   installer printed, and only then go on.
 2. Add the secret to an authenticator app (scan the QR code, or tap "Add it to the
    app" on the phone that has the app), and enter the code it shows. That browser is
    now signed in.
 
-The link works once, in one browser. Running `setup-url` again prints a new link and
-the old one stops working. Start lan-coders before you run `setup-url`, with the same
-names: when lan-coders starts with a name its certificate does not have, it makes a new
-certificate, and a fingerprint printed before no longer matches.
+The link works once, in one browser. A new one, which replaces it:
+
+```bash
+sudo -u lan-coders lan-coders setup-url
+```
+
+Commands on the gateway run as the service's user, `lan-coders`. Run as anyone else,
+lan-coders refuses, and prints the command to type instead.
 
 ### Other devices
 
@@ -395,14 +412,49 @@ further wrong code doubles the wait, up to an hour.
 
 ### Lost the authenticator
 
-On the Pi:
+On the gateway:
 
 ```bash
-./lan-coders totp reset
+sudo -u lan-coders lan-coders totp reset
 ```
 
 It removes the secret, signs every device out and prints a new setup link. If the code
 was off for the tunnel, it is back on.
+
+### Updating and uninstalling
+
+```bash
+curl -fsSL https://jgermade.github.io/lan-coders/setup.sh | sh -s -- update
+```
+
+It updates to the latest release and keeps the data and the options. It first stops
+the service, and copies the database and the old binary to
+`/var/lib/lan-coders/before-update`: if the new version does not start, it puts them
+back and starts the old one. With no command, on a gateway where lan-coders is
+installed, the script asks what to do.
+
+```bash
+curl -fsSL https://jgermade.github.io/lan-coders/setup.sh | sh -s -- uninstall
+```
+
+It removes the service and the binary, and keeps the data and the options: installing
+again picks them up. With `--purge` it also deletes them, and the user `lan-coders`.
+Before that, it offers to remove lan-coders' line from each machine's
+`authorized_keys`, over SSH: wake the machines first. It names the ones it could not
+reach, with the end of their line, to remove by hand. The tunnel's key stays on the
+tunnel server: remove it from the subdomain there.
+
+The service's log is in the journal: `journalctl -u lan-coders`. With
+`LAN_CODERS_LOG=debug` in `/etc/default/lan-coders`, it logs every request.
+
+### Without the installer
+
+For development, or on a system without systemd, run the binary by hand:
+`./lan-coders` serves, with its data in `~/.local/share/lan-coders` (`--data-dir`
+changes it; `--listen` and `--name` as above). Then, in another terminal, with the same
+options, `./lan-coders setup-url` prints the setup link. Start lan-coders first: when
+it starts with a name its certificate does not have, it makes a new certificate, and a
+fingerprint printed before no longer matches.
 
 ## Reaching lan-coders from anywhere: the tunnel
 
