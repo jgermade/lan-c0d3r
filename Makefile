@@ -7,6 +7,8 @@
 #
 #   make tools                cross-compiling tools: Rust targets, cargo-zigbuild, zig
 #   make dist                 make build, then one archive per target in target/dist/
+#   make test-setup           setup.sh for real, as root under systemd: it installs and
+#                             uninstalls the service (CI, or a machine you can throw away)
 
 # What `make build` compiles: the gateway (Raspberry Pi, 64-bit) and x86-64 Linux.
 # One of them: make build TARGETS=aarch64-unknown-linux-musl
@@ -19,8 +21,12 @@ DEV_LISTEN ?= 127.0.0.1:8443
 DEV_UI_PORT ?= 5173
 DEV_FLAGS = --data-dir $(DEV_DATA) --listen $(DEV_LISTEN)
 BINARY = ./target/debug/lan-coders
+# `make test-setup`: the two test releases it installs, one after the other, and sudo
+# unless this is root already.
+SETUP_TEST = target/setup-test/releases
+SUDO = $(shell test "$$(id -u)" = 0 || echo sudo)
 
-.PHONY: install i ui test up tools build dist
+.PHONY: install i ui test test-setup up tools build dist
 
 install:
 	npm --prefix ui ci
@@ -41,10 +47,14 @@ test: ui
 	cargo clippy --workspace --all-targets --locked -- -D warnings
 	cargo test --workspace --locked
 	@if command -v shellcheck >/dev/null 2>&1; then \
-		shellcheck scripts/*.sh; \
+		shellcheck setup.sh scripts/*.sh; \
 	else \
-		echo "shellcheck is not installed: scripts/*.sh not checked"; \
+		echo "shellcheck is not installed: setup.sh and scripts/*.sh not checked"; \
 	fi
+
+test-setup: ui
+	scripts/test-releases.sh $(SETUP_TEST)
+	$(SUDO) scripts/test-setup.sh $(SETUP_TEST)
 
 # The server on https://$(DEV_LISTEN), and Vite on http://localhost:$(DEV_UI_PORT),
 # which proxies /api to it. On the first run it prints the setup link; Ctrl-C stops both.
