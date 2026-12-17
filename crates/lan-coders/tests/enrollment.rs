@@ -4,80 +4,16 @@
 
 mod common;
 
-use common::sshd::{TestSshd, USER};
-use common::{TestApp, start};
+use common::enroll::{enrollment, install, machine_for, pin, post, ready_machine};
+use common::sshd::TestSshd;
+use common::start;
 use lan_coders::keys::{self, KeyRole};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
-async fn machine_for(app: &TestApp, sshd: &TestSshd) -> i64 {
-    let (status, created) = app
-        .json(
-            Method::POST,
-            "/api/machines",
-            Some(json!({ "name": "box", "host": "127.0.0.1", "ssh_port": sshd.port, "ssh_user": USER })),
-        )
-        .await;
-    assert_eq!(status, StatusCode::CREATED, "{created}");
-    assert_eq!(created["ssh"]["state"], "needs_host_key");
-    created["id"].as_i64().unwrap()
-}
-
-/// Runs the install command as the person would, on the "machine".
-fn install(sshd: &TestSshd, enrollment: &Value) {
-    let command = enrollment["install_command"].as_str().unwrap();
-    let status = std::process::Command::new("sh")
-        .arg("-c")
-        .arg(command)
-        .env("HOME", &sshd.home)
-        .status()
-        .unwrap();
-    assert!(status.success());
-}
-
-async fn post(app: &TestApp, id: i64, action: &str, body: Option<Value>) -> (StatusCode, Value) {
-    app.json(Method::POST, &format!("/api/machines/{id}/{action}"), body)
-        .await
-}
-
-async fn enrollment(app: &TestApp, id: i64) -> Value {
-    let (status, body) = app
-        .json(Method::GET, &format!("/api/machines/{id}/ssh"), None)
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    body
-}
-
-/// Fetches and pins the host key, as the user does after comparing it.
-async fn pin(app: &TestApp, id: i64, sshd: &TestSshd) {
-    let (status, scanned) = post(app, id, "ssh/scan", None).await;
-    assert_eq!(status, StatusCode::OK, "{scanned}");
-    let fingerprint = scanned["host_key"]["offered"].clone();
-    assert_eq!(fingerprint, keys::fingerprint(&sshd.host_key()));
-    let (status, pinned) = post(
-        app,
-        id,
-        "ssh/pin",
-        Some(json!({ "fingerprint": fingerprint })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{pinned}");
-    assert_eq!(pinned["host_key"]["pinned"], fingerprint);
-    assert_eq!(pinned["host_key"]["offered"], Value::Null);
-}
-
 /// The lines in the machine's `authorized_keys`.
 fn lines(sshd: &TestSshd) -> Vec<String> {
     sshd.authorized_keys().lines().map(str::to_string).collect()
-}
-
-async fn ready_machine(app: &TestApp, sshd: &TestSshd) -> i64 {
-    let id = machine_for(app, sshd).await;
-    pin(app, id, sshd).await;
-    install(sshd, &enrollment(app, id).await);
-    let (status, detected) = post(app, id, "ssh/detect", None).await;
-    assert_eq!(status, StatusCode::OK, "{detected}");
-    id
 }
 
 #[tokio::test]

@@ -506,6 +506,40 @@ impl Access {
             })
     }
 
+    /// An authenticated connection for work that does not touch keys, such
+    /// as tmux sessions. The machine's lock is held only while connecting,
+    /// so a long-lived terminal does not block rotation.
+    pub async fn session(&self, machine: &Machine) -> Result<Session, AccessError> {
+        let _guard = self.lock(machine.id).await;
+        let (session, key) = self.connect(machine).await?;
+        if let Err(error) = self.verified(machine, &session, &key).await {
+            session.close().await;
+            return Err(error);
+        }
+        Ok(session)
+    }
+
+    /// Where detection found tmux on the machine.
+    pub async fn tmux_path(&self, machine: &Machine) -> Result<String, AccessError> {
+        let detected = self.db.capabilities(machine.id).await?.ok_or_else(|| {
+            AccessError::Unsupported(
+                "detect the machine first: lan-coders looks for tmux then".into(),
+            )
+        })?;
+        detected
+            .capabilities
+            .tools
+            .tmux
+            .map(|tool| tool.path)
+            .ok_or_else(|| {
+                AccessError::Unsupported(
+                    "tmux was not found on this machine: install it (see docs/machine-setup.md), \
+                     then detect again"
+                        .into(),
+                )
+            })
+    }
+
     /// Puts the machine to sleep the way detection found.
     pub async fn sleep(&self, machine: &Machine) -> Result<(), AccessError> {
         let _guard = self.lock(machine.id).await;

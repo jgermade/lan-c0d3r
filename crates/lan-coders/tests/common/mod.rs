@@ -3,6 +3,7 @@
 
 #![allow(dead_code)] // each test file uses part of it
 
+pub mod enroll;
 pub mod sshd;
 
 use std::net::SocketAddr;
@@ -108,4 +109,17 @@ pub async fn read_json(request: RequestBuilder) -> (StatusCode, Value) {
         serde_json::from_str(&text).unwrap_or_else(|_| panic!("not JSON: {text}"))
     };
     (status, body)
+}
+
+/// Whether tmux is installed: tests that need it are skipped otherwise.
+pub fn have_tmux() -> bool {
+    let found = std::process::Command::new("sh")
+        .arg("-c")
+        .arg("command -v tmux")
+        .output()
+        .is_ok_and(|output| output.status.success());
+    if !found {
+        eprintln!("tmux is not installed: skipped");
+    }
+    found
 }

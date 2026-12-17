@@ -4,6 +4,8 @@
 //! names the input field at fault, when there is one; `code` tells SSH
 //! failures apart (`host_key_changed`, `key_refused`, `unreachable`, ...).
 
+use std::sync::Arc;
+
 use axum::Json;
 use axum::Router;
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
@@ -11,11 +13,13 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::sync::Semaphore;
 
 use super::static_files::CACHE_NONE;
+use super::{sessions, terminal};
 use crate::access::{Access, AccessError, Enrollment, Rotation, Summary};
 use crate::db::{Db, DbError};
 use crate::keys::PinError;
@@ -32,6 +36,8 @@ pub struct AppState {
     pub status: StatusBoard,
     pub wol: WolSender,
     pub access: Access,
+    /// One permit per open terminal.
+    pub terminals: Arc<Semaphore>,
 }
 
 impl AppState {
@@ -41,6 +47,7 @@ impl AppState {
             db,
             status,
             wol,
+            terminals: Arc::new(Semaphore::new(terminal::MAX_TERMINALS)),
         }
     }
 }
@@ -62,6 +69,15 @@ pub fn router(state: AppState) -> Router {
         .route("/machines/{id}/ssh/detect", post(detect))
         .route("/machines/{id}/ssh/rotate", post(rotate_key))
         .route("/machines/{id}/ssh/reset", post(reset_key))
+        .route(
+            "/machines/{id}/sessions",
+            get(sessions::list).post(sessions::create),
+        )
+        .route("/machines/{id}/sessions/{name}", delete(sessions::kill))
+        .route(
+            "/machines/{id}/sessions/{name}/attach",
+            get(terminal::attach),
+        )
         .fallback(not_found)
         .with_state(state)
         .layer(middleware::map_response(no_store))
@@ -89,15 +105,16 @@ pub enum ApiError {
     Internal,
 }
 
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
+impl ApiError {
+    /// The status and the JSON body this error is answered with.
+    pub fn parts(self) -> (StatusCode, Value) {
         if let ApiError::Coded {
             status,
             code,
             message,
         } = self
         {
-            return (status, Json(json!({ "error": message, "code": code }))).into_response();
+            return (status, json!({ "error": message, "code": code }));
         }
         let (status, message, field) = match self {
             ApiError::NotFound => (StatusCode::NOT_FOUND, "not found".to_string(), None),
@@ -119,6 +136,13 @@ impl IntoResponse for ApiError {
             Some(field) => json!({ "error": message, "field": field }),
             None => json!({ "error": message }),
         };
+        (status, body)
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let (status, body) = self.parts();
         (status, Json(body)).into_response()
     }
 }
@@ -196,7 +220,7 @@ impl From<PathRejection> for ApiError {
     }
 }
 
-type ApiResult<T> = Result<T, ApiError>;
+pub type ApiResult<T> = Result<T, ApiError>;
 
 async fn health() -> Json<Value> {
     Json(json!({ "status": "ok", "version": env!("CARGO_PKG_VERSION") }))
@@ -231,7 +255,7 @@ impl AppState {
         })
     }
 
-    async fn machine(&self, id: Result<Path<i64>, PathRejection>) -> ApiResult<Machine> {
+    pub async fn machine(&self, id: Result<Path<i64>, PathRejection>) -> ApiResult<Machine> {
         let Path(id) = id?;
         self.db.get_machine(id).await?.ok_or(ApiError::NotFound)
     }

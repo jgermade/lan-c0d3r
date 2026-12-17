@@ -8,7 +8,7 @@ publish = false
 build = "build.rs"
 
 [dependencies]
-axum = "0.8.9"
+axum = { version = "0.8.9", features = ["ws"] }
 # OS randomness for SSH keys and the gateway id.
 getrandom = { version = "0.4.4", features = ["sys_rng"] }
 rusqlite = { version = "0.40.2", features = ["bundled"] }
@@ -30,3 +30,6 @@ sha2 = "0.11.0"
 reqwest = { version = "0.13.5", default-features = false }
 # The test SSH server runs commands with a real `sh`.
 tokio = { version = "1.54.2", features = ["process"] }
+# A WebSocket client for the terminal tests: the version axum's `ws` uses.
+# The tests use its blocking client (`tokio_tungstenite::tungstenite`).
+tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["handshake"] }

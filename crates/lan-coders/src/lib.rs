@@ -12,6 +12,7 @@ pub mod power;
 pub mod probe;
 pub mod remote;
 pub mod ssh;
+pub mod tmux;
 pub mod web;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

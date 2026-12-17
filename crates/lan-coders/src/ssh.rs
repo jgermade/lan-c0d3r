@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use russh::client::{self, Handle};
 use russh::keys::{PrivateKey, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
-use russh::{ChannelMsg, Disconnect, SshId};
+use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf, Disconnect, Pty, SshId};
 use tokio::net::TcpStream;
 
 use crate::net;
@@ -21,6 +21,9 @@ use crate::remote::{RemoteCommand, Script};
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Each stream of a command's output is kept up to this size.
 pub const MAX_OUTPUT: usize = 1 << 20;
+/// The terminal type the browser's terminal (xterm.js) emulates.
+pub const TERM: &str = "xterm-256color";
+const TERMINAL_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug)]
 pub enum SshError {
@@ -309,6 +312,66 @@ impl Session {
         Ok(output)
     }
 
+    /// Runs `command` on a terminal of `cols` × `rows`, for a person to use.
+    /// Returns once the machine has accepted both the terminal and the
+    /// command.
+    pub async fn open_terminal(
+        &self,
+        command: &RemoteCommand,
+        cols: u32,
+        rows: u32,
+    ) -> Result<Terminal, SshError> {
+        tokio::time::timeout(
+            TERMINAL_TIMEOUT,
+            self.open_terminal_inner(command, cols, rows),
+        )
+        .await
+        .map_err(|_| SshError::Timeout("opening a terminal"))?
+    }
+
+    async fn open_terminal_inner(
+        &self,
+        command: &RemoteCommand,
+        cols: u32,
+        rows: u32,
+    ) -> Result<Terminal, SshError> {
+        let channel = self.handle.channel_open_session().await?;
+        // Backspace sends DEL, as xterm.js does; line editing is UTF-8.
+        let modes = [(Pty::VERASE, 0x7f), (Pty::IUTF8, 1)];
+        channel
+            .request_pty(true, TERM, cols, rows, 0, 0, &modes)
+            .await?;
+        channel.exec(true, command.as_str()).await?;
+        let (mut reader, writer) = channel.split();
+        let mut early = Vec::new();
+        // The machine answers the two requests in order.
+        for request in [
+            "a terminal (is `pty` in its authorized_keys line?)",
+            "the command",
+        ] {
+            loop {
+                match reader.wait().await {
+                    Some(ChannelMsg::Success) => break,
+                    Some(ChannelMsg::Failure) => {
+                        return Err(SshError::Protocol(format!("the machine refused {request}")));
+                    }
+                    Some(message @ ChannelMsg::Data { .. }) => early.push(message),
+                    Some(ChannelMsg::Eof | ChannelMsg::Close) | None => {
+                        return Err(SshError::Protocol(
+                            "the machine closed the terminal at once".into(),
+                        ));
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+        Ok(Terminal {
+            reader,
+            writer,
+            early,
+        })
+    }
+
     /// Runs a fixed script: `/bin/sh -s -- ARGS…`, the script on stdin.
     pub async fn run_script(&self, script: &Script, timeout: Duration) -> Result<Output, SshError> {
         self.exec(&script.command, Some(script.body.as_bytes()), timeout)
@@ -321,6 +384,17 @@ impl Session {
             .disconnect(Disconnect::ByApplication, "", "en")
             .await;
     }
+}
+
+/// A command running on a terminal on the machine.
+pub struct Terminal {
+    /// Output, the exit status, and the end of the channel.
+    pub reader: ChannelReadHalf,
+    /// Input and window changes.
+    pub writer: ChannelWriteHalf<client::Msg>,
+    /// Output that came before the machine accepted the command, to be
+    /// handled before what `reader` gives.
+    pub early: Vec<ChannelMsg>,
 }
 
 /// The address the machine sees the gateway connect from.

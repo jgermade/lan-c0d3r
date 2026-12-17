@@ -17,12 +17,17 @@ async fn index_then_revalidation() {
     let headers = response.headers().clone();
     assert_eq!(headers[header::CACHE_CONTROL], "no-cache");
     assert_eq!(headers[header::CONTENT_TYPE], "text/html; charset=utf-8");
-    assert!(
-        headers[header::CONTENT_SECURITY_POLICY]
-            .to_str()
-            .unwrap()
-            .contains("script-src 'self'")
-    );
+    let policy = headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+    let directives: Vec<&str> = policy.split(';').map(str::trim).collect();
+    assert!(directives.contains(&"script-src 'self'"), "{policy}");
+    for directive in directives {
+        if !directive.starts_with("style-src ") {
+            assert!(
+                !directive.contains("unsafe"),
+                "only styles may be inline: {policy}"
+            );
+        }
+    }
     let etag = headers[header::ETAG].to_str().unwrap().to_owned();
     assert_eq!(etag, "\"1111\"");
     assert_eq!(

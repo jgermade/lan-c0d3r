@@ -3,7 +3,12 @@
 //! It reads `authorized_keys` from its own temporary HOME on every attempt,
 //! as OpenSSH does, honors `from="…"`, and runs exec requests with a real
 //! `sh -c`, with HOME set to that directory. So the code under test edits a
-//! real file and runs real scripts.
+//! real file and runs real scripts. tmux gets a server of its own, with its
+//! socket in that HOME.
+//!
+//! A command asked for with a PTY runs under `script`, which gives it a real
+//! terminal of the size asked for. Later window changes are only recorded:
+//! `script` cannot pass them on.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -14,9 +19,10 @@ use lan_coders::keys;
 use russh::keys::{PrivateKey, PublicKey};
 use russh::server::{self, Auth, Msg, Session};
 use russh::{Channel, ChannelId};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::process::ChildStdin;
+use tokio::sync::oneshot;
 
 pub const USER: &str = "coder";
 
@@ -26,6 +32,9 @@ pub struct TestSshd {
     config: Arc<Mutex<Arc<server::Config>>>,
     /// Every command it was asked to run.
     pub commands: Arc<Mutex<Vec<String>>>,
+    /// Every terminal size asked for, with a PTY or a window change:
+    /// `(term, cols, rows)`.
+    pub sizes: Arc<Mutex<Vec<(String, u32, u32)>>>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -49,9 +58,14 @@ impl TestSshd {
         let port = listener.local_addr().unwrap().port();
         let config = Arc::new(Mutex::new(config(keys::generate())));
         let commands = Arc::new(Mutex::new(Vec::new()));
+        let sizes = Arc::new(Mutex::new(Vec::new()));
 
-        let (shared_config, shared_commands, shared_home) =
-            (Arc::clone(&config), Arc::clone(&commands), home.clone());
+        let (shared_config, shared_commands, shared_sizes, shared_home) = (
+            Arc::clone(&config),
+            Arc::clone(&commands),
+            Arc::clone(&sizes),
+            home.clone(),
+        );
         let task = tokio::spawn(async move {
             loop {
                 let Ok((stream, peer)) = listener.accept().await else {
@@ -61,7 +75,10 @@ impl TestSshd {
                     home: shared_home.clone(),
                     peer: peer.ip(),
                     stdins: HashMap::new(),
+                    ptys: HashMap::new(),
+                    kills: HashMap::new(),
                     commands: Arc::clone(&shared_commands),
+                    sizes: Arc::clone(&shared_sizes),
                 };
                 let config = Arc::clone(&shared_config.lock().unwrap());
                 tokio::spawn(async move {
@@ -76,6 +93,7 @@ impl TestSshd {
             home,
             config,
             commands,
+            sizes,
             task,
         }
     }
@@ -109,6 +127,12 @@ impl TestSshd {
 impl Drop for TestSshd {
     fn drop(&mut self) {
         self.task.abort();
+        // The tmux server outlives the connections that started it.
+        let _ = std::process::Command::new("tmux")
+            .arg("kill-server")
+            .env("TMUX_TMPDIR", &self.home)
+            .stderr(std::process::Stdio::null())
+            .status();
         let _ = std::fs::remove_dir_all(&self.home);
     }
 }
@@ -139,7 +163,13 @@ struct Connection {
     home: PathBuf,
     peer: IpAddr,
     stdins: HashMap<ChannelId, ChildStdin>,
+    /// The PTY asked for on a channel: `(term, cols, rows)`.
+    ptys: HashMap<ChannelId, (String, u32, u32)>,
+    /// Dropping one kills the channel's command, as closing the channel
+    /// (or the connection) does with OpenSSH.
+    kills: HashMap<ChannelId, oneshot::Sender<()>>,
     commands: Arc<Mutex<Vec<String>>>,
+    sizes: Arc<Mutex<Vec<(String, u32, u32)>>>,
 }
 
 impl Connection {
@@ -190,6 +220,42 @@ impl server::Handler for Connection {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
+    async fn pty_request(
+        &mut self,
+        channel: ChannelId,
+        term: &str,
+        cols: u32,
+        rows: u32,
+        _pix_width: u32,
+        _pix_height: u32,
+        _modes: &[(russh::Pty, u32)],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let size = (term.to_string(), cols, rows);
+        self.sizes.lock().unwrap().push(size.clone());
+        self.ptys.insert(channel, size);
+        session.channel_success(channel)?;
+        Ok(())
+    }
+
+    async fn window_change_request(
+        &mut self,
+        channel: ChannelId,
+        cols: u32,
+        rows: u32,
+        _pix_width: u32,
+        _pix_height: u32,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let term = self.ptys.get(&channel).map(|pty| pty.0.clone());
+        self.sizes
+            .lock()
+            .unwrap()
+            .push((term.unwrap_or_default(), cols, rows));
+        Ok(())
+    }
+
     async fn exec_request(
         &mut self,
         channel: ChannelId,
@@ -198,20 +264,41 @@ impl server::Handler for Connection {
     ) -> Result<(), Self::Error> {
         let command = String::from_utf8_lossy(data).into_owned();
         self.commands.lock().unwrap().push(command.clone());
-        let mut child = spawn(&command, &self.home);
+        let mut child = spawn(&command, &self.home, self.ptys.get(&channel));
         self.stdins.insert(channel, child.stdin.take().unwrap());
+        let (kill, killed) = oneshot::channel();
+        self.kills.insert(channel, kill);
         session.channel_success(channel)?;
         let handle = session.handle();
+        let (stdout, stderr) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
         tokio::spawn(async move {
-            let output = child.wait_with_output().await.unwrap();
-            let _ = handle.data(channel, output.stdout).await;
-            let _ = handle.extended_data(channel, 1, output.stderr).await;
-            let _ = handle
-                .exit_status_request(channel, output.status.code().unwrap_or(255) as u32)
-                .await;
+            let streams = async {
+                tokio::join!(
+                    forward(stdout, |chunk| handle.data(channel, chunk)),
+                    forward(stderr, |chunk| handle.extended_data(channel, 1, chunk)),
+                );
+                child.wait().await.ok()
+            };
+            let status = tokio::select! {
+                status = streams => status,
+                _ = killed => return,
+            };
+            let code = status.and_then(|status| status.code()).unwrap_or(255);
+            let _ = handle.exit_status_request(channel, code as u32).await;
             let _ = handle.eof(channel).await;
             let _ = handle.close(channel).await;
         });
+        Ok(())
+    }
+
+    async fn channel_close(
+        &mut self,
+        channel: ChannelId,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.kills.remove(&channel);
+        self.stdins.remove(&channel);
+        self.ptys.remove(&channel);
         Ok(())
     }
 
@@ -237,14 +324,50 @@ impl server::Handler for Connection {
     }
 }
 
-fn spawn(command: &str, home: &Path) -> tokio::process::Child {
-    tokio::process::Command::new("sh")
-        .arg("-c")
-        .arg(command)
-        .env_clear()
+/// Sends what `stream` gives, chunk by chunk, as it comes.
+async fn forward<F, Fut, E>(mut stream: impl AsyncRead + Unpin, send: F)
+where
+    F: Fn(Vec<u8>) -> Fut,
+    Fut: Future<Output = Result<(), E>>,
+{
+    let mut buffer = vec![0; 16 * 1024];
+    while let Ok(read @ 1..) = stream.read(&mut buffer).await {
+        if send(buffer[..read].to_vec()).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Runs `command` as the machine's shell would. With a PTY, under
+/// `script`, which gives it a terminal of that size.
+fn spawn(command: &str, home: &Path, pty: Option<&(String, u32, u32)>) -> tokio::process::Child {
+    let mut process = match pty {
+        None => {
+            let mut process = tokio::process::Command::new("sh");
+            process.arg("-c").arg(command);
+            process
+        }
+        Some((_, cols, rows)) => {
+            let inner = format!("stty cols {cols} rows {rows}; {command}");
+            let mut process = tokio::process::Command::new("script");
+            if cfg!(target_os = "macos") {
+                process.args(["-q", "/dev/null", "sh", "-c", &inner]);
+            } else {
+                process.args(["-qec", &inner, "/dev/null"]);
+            }
+            process
+        }
+    };
+    process.env_clear();
+    if let Some((term, ..)) = pty {
+        process.env("TERM", term);
+    }
+    process
         .env("HOME", home)
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("USER", USER)
+        .env("SHELL", "/bin/sh")
+        .env("TMUX_TMPDIR", home)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())

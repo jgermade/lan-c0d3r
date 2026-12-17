@@ -14,10 +14,13 @@ use axum::http::{HeaderMap, HeaderValue, Method, Response, StatusCode, header};
 use super::assets::{Asset, Assets};
 
 /// The policy for HTML (STACK.md, Content Security Policy). jq79 runs with
-/// `safeEval`, so neither `'unsafe-eval'` nor `'unsafe-inline'` is needed.
+/// `safeEval`, so scripts need neither `'unsafe-eval'` nor `'unsafe-inline'`.
+/// Styles allow inline: xterm.js draws with `<style>` elements and `style`
+/// attributes (approved in M3). `connect-src 'self'` covers the terminal's
+/// same-origin WebSocket.
 pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; \
-style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; \
-base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; \
+object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 pub const CACHE_IMMUTABLE: &str = "public, max-age=31536000, immutable";
 pub const CACHE_REVALIDATE: &str = "no-cache";

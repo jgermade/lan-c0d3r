@@ -5,7 +5,9 @@ pub mod api;
 pub mod asset_meta;
 pub mod assets;
 pub mod guard;
+pub mod sessions;
 pub mod static_files;
+pub mod terminal;
 
 use std::time::Instant;
 
