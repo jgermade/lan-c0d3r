@@ -136,6 +136,7 @@ as_service() {
 	elif need setpriv; then
 		as_root setpriv --reuid="$SERVICE_USER" --regid="$SERVICE_USER" --init-groups -- "$@"
 	else
+		# shellcheck disable=SC2016 # $0 and $@ are the inner shell's arguments
 		as_root su -s /bin/sh -c '"$0" "$@"' "$SERVICE_USER" -- "$@"
 	fi
 }
@@ -651,8 +652,9 @@ main() {
 		case "$PORT" in
 		"" | *[!0-9]* | 0*) die "not a port: $PORT" ;;
 		esac
-		[ "$PORT" -ge 1024 ] && [ "$PORT" -le 65535 ] ||
+		if [ "$PORT" -lt 1024 ] || [ "$PORT" -gt 65535 ]; then
 			die "--port takes 1024 to 65535: a lower port needs a capability (see $OPTIONS_FILE)"
+		fi
 	fi
 	for name in $NAMES; do check_name "$name"; done
 	NAMES=${NAMES# }

@@ -174,8 +174,8 @@ ok "a bad checksum, or an archive of another version, is refused"
 # --- Uninstall keeps the data; installing again picks it up.
 setup "$RELEASES/new" uninstall -y || fail "uninstall"
 said "Uninstalled lan-coders. Its data stays in $DATA"
-[ ! -e "$UNIT" ] && [ ! -e /usr/local/bin/lan-coders ] || fail "the unit or the binary is still there"
-[ -f "$DATA/lan-coders.db" ] && [ -f "$OPTIONS" ] || fail "the data or the options are gone"
+if [ -e "$UNIT" ] || [ -e /usr/local/bin/lan-coders ]; then fail "the unit or the binary is still there"; fi
+if [ ! -f "$DATA/lan-coders.db" ] || [ ! -f "$OPTIONS" ]; then fail "the data or the options are gone"; fi
 id -u lan-coders >/dev/null || fail "the user is gone"
 if systemctl is-active --quiet lan-coders; then fail "the service still runs"; fi
 ok "uninstall: the service and the binary are gone, the data and the options stay"
