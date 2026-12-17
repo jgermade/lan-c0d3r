@@ -6,7 +6,8 @@ updated. Before M5, the server listened on `127.0.0.1` only. Milestone numbers a
 names: M6 ran right after M5, on request, and M11 runs after M6 (see the schedule).
 
 M0–M6 are implemented and verified in the sandbox; their "done when" on the real
-hardware is still to be checked. M5's tunnel was also checked against a real intergate
+hardware is still to be checked, after the first pre-release (record
+`2026-12-17.hardware-checks` lists the steps and the checks). M5's tunnel was also checked against a real intergate
 (record `2026-12-17.m5-access`), and M6's installer under a real systemd (record
 `2026-12-17.m6-installer`). The Makefile and the build and release workflows came
 ahead of M6, on request (record `2026-12-17.make-and-workflows`).
@@ -188,6 +189,10 @@ measured.
 
 ## M7: Containers with Colima, accounts and workspaces (MVP)
 
+Runs after M11, or before it if M11's approvals are not given. Check first, on a Mac
+mini: Colima started over SSH after a reboot, with nobody logged in at the screen
+(record `2026-12-17.hardware-checks`, section M2).
+
 - Runtime abstraction; `DockerCompatible` backend through `docker --context colima`, on
   the Macs and the N100s (on Linux, Colima runs a QEMU/KVM VM).
 - lan-coders starts Colima on demand over SSH when it is not running.
@@ -240,6 +245,9 @@ gantt
     M5 Access, LAN and tunnel          :done, f1, 2026-12-17, 1d
     Makefile, build and release workflows :done, b1, 2026-12-17, 1d
     M6 setup.sh, systemd unit, Pages   :done, g1, 2026-12-17, 1d
+    section First release, hardware checks
+    Merge, Pages, pre-release v0.0.1   :r1, 2026-12-18, 1d
+    Checks on the hardware, M0 to M6   :r2, after r1, 3d
     section M11 Remote screen
     VNC bridge over SSH                :l1, 2026-12-18, 2d
     noVNC tab and setup guide          :l2, after l1, 3d

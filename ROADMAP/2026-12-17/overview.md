@@ -3,7 +3,7 @@
 Second snapshot of the plan. Changes since 2026-12-16:
 
 - **Progress:** M0–M6 are implemented and verified in the sandbox; their checks on the
-  real hardware are pending (see their records). M5's tunnel was also checked against a
+  real hardware are pending (record `2026-12-17.hardware-checks`). M5's tunnel was also checked against a
   real intergate, built from its source, and M6's installer under a real systemd.
   Terminal tabs were added after M3 at the user's request; the Makefile and the build
   and release workflows ahead of M6.
@@ -21,6 +21,24 @@ Second snapshot of the plan. Changes since 2026-12-16:
 Design decisions and the evidence behind them are in `RECORD/2026-12-16.project-design`
 and the milestone records; project rules are in [`STACK.md`](../../STACK.md). Milestone
 details are in [`milestones.md`](./milestones.md).
+
+## Where things stand (end of 2026-12-17)
+
+- **Code:** M0–M6 are on the branch `claude/jolly-curie-2rmaz8`, all the commits after
+  `main`'s initial commit (a fast-forward). The next milestone starts on a new branch,
+  from `main` once the branch is merged.
+- **Before the first release,** by the repository's owner: merge the branch into
+  `main` (the build workflow then runs on GitHub for the first time); turn GitHub Pages
+  on (Settings → Pages → Source: "GitHub Actions"); run the Release workflow on `main`
+  with `patch` and pre-release on, which makes v0.0.1.
+- **Then the checks on the real hardware** for M0–M6, listed by milestone in record
+  `2026-12-17.hardware-checks`, starting with installing v0.0.1 on a fresh Pi. They
+  need the user and the hardware, and can run alongside the next milestone. Each
+  milestone record closes when its checks pass.
+- **Next milestone:** M11, if noVNC and the change to invariant 10 are approved when it
+  starts; otherwise M7 first, then M11 (see the open questions).
+- **In a sandbox,** `make test-setup` needs root and systemd, and shellcheck is not
+  installed: record `2026-12-17.m6-installer` says how both were run.
 
 ## Goal
 
@@ -146,6 +164,9 @@ gantt
     M4 Agent profiles                  :done, m4, 2026-12-17, 1d
     M5 Access with TOTP, LAN, tunnel   :done, m5, 2026-12-17, 1d
     M6 Installer and releases          :done, m6, 2026-12-17, 1d
+    section First release, hardware checks
+    Merge, Pages, pre-release v0.0.1   :r1, 2026-12-18, 1d
+    Checks on the hardware, M0 to M6   :r2, after r1, 3d
     section Remote screen
     M11 Remote screen (VNC)            :m11, 2026-12-18, 5d
     section Containers
@@ -201,4 +222,8 @@ intergate already deployed; HTTPS with a self-signed certificate on the LAN list
 
 Pending for M11, when it starts: approving noVNC as a dependency, and the change to
 security invariant 10 (the machine's key line has to allow forwarding to
-`127.0.0.1:5900` only).
+`127.0.0.1:5900` only). Without those approvals, M7 goes first and M11 after it.
+
+Pending, raised in M2 for M5 and not done: should pinning a host key and resetting a
+machine's key ask for a fresh TOTP code? It would add both to security invariant 4's
+list, which needs the user's approval.
