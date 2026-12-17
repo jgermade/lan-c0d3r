@@ -4,7 +4,7 @@ mod common;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -34,6 +34,28 @@ impl DataDir {
 impl Drop for DataDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A server the test started: killed when the test ends, however it ends, so
+/// a failed assertion leaves no process behind.
+struct Server(Option<Child>);
+
+impl Server {
+    /// Stops it and gives what it printed.
+    fn stop(mut self) -> Output {
+        let mut child = self.0.take().unwrap();
+        child.kill().unwrap();
+        child.wait_with_output().unwrap()
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        if let Some(child) = self.0.as_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 
@@ -168,21 +190,23 @@ async fn serve_answers_over_https_and_never_logs_the_link() {
     ));
     let token = tokens(&printed).pop().unwrap();
 
-    let mut server = Command::new(BIN)
-        .args([
-            "serve",
-            "--listen",
-            &listen,
-            "--name",
-            "gate.test",
-            "--data-dir",
-        ])
-        .arg(dir.path())
-        .env("LAN_CODERS_LOG", "debug")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let server = Server(Some(
+        Command::new(BIN)
+            .args([
+                "serve",
+                "--listen",
+                &listen,
+                "--name",
+                "gate.test",
+                "--data-dir",
+            ])
+            .arg(dir.path())
+            .env("LAN_CODERS_LOG", "debug")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    ));
     let started = Instant::now();
     let stream = loop {
         match TcpStream::connect(("127.0.0.1", port)).await {
@@ -229,8 +253,7 @@ async fn serve_answers_over_https_and_never_logs_the_link() {
         "{response}"
     );
 
-    server.kill().unwrap();
-    let output = server.wait_with_output().unwrap();
+    let output = server.stop();
     let log = text(&output);
     assert!(log.contains("listening (HTTPS)"), "{log}");
     assert!(log.contains("setup link used"), "{log}");
