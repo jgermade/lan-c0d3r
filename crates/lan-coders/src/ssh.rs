@@ -33,8 +33,9 @@ pub enum SshError {
     Unreachable(String),
     /// A step took too long.
     Timeout(&'static str),
-    /// The machine showed a host key other than the pinned one.
-    HostKeyChanged { offered: PublicKey },
+    /// The machine showed a host key other than the pinned one. Boxed: a key
+    /// is large, and every `Result` with an `SshError` would carry its size.
+    HostKeyChanged { offered: Box<PublicKey> },
     /// The machine refused the key: its line is not in `authorized_keys`, or
     /// its `from=` does not match the gateway's address.
     KeyRefused,
@@ -161,9 +162,9 @@ async fn handshake(
 /// key: whichever step noticed, that is the reason.
 fn explain(error: SshError, seen: &Seen, pinned: &PublicKey) -> SshError {
     match take(seen) {
-        Some(offered) if offered.key_data() != pinned.key_data() => {
-            SshError::HostKeyChanged { offered }
-        }
+        Some(offered) if offered.key_data() != pinned.key_data() => SshError::HostKeyChanged {
+            offered: Box::new(offered),
+        },
         _ => error,
     }
 }

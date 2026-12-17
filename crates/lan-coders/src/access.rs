@@ -277,7 +277,9 @@ impl Access {
                     offered = %keys::fingerprint(&offered),
                     "host key changed: connection refused"
                 );
-                self.db.offer_host_key(machine.id, offered.clone()).await?;
+                self.db
+                    .offer_host_key(machine.id, (*offered).clone())
+                    .await?;
                 Err(SshError::HostKeyChanged { offered }.into())
             }
             Err(error) => Err(error.into()),

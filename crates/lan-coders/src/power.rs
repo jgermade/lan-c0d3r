@@ -14,8 +14,8 @@ const REPEATS: usize = 3;
 /// The magic packet: six `0xff` bytes, then the MAC address sixteen times.
 pub fn magic_packet(mac: MacAddress) -> [u8; 102] {
     let mut packet = [0xff; 102];
-    for chunk in packet[6..].chunks_exact_mut(6) {
-        chunk.copy_from_slice(&mac.0);
+    for chunk in packet[6..].as_chunks_mut::<6>().0 {
+        *chunk = mac.0;
     }
     packet
 }
