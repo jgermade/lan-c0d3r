@@ -1,0 +1,390 @@
+<script :setup="{ api, machine }">
+  const { copyText } = await import("./clipboard")
+  const { ago, capabilityNotes, platformLabel, sshErrorHint, toolViews } = await import("./machines")
+
+  let enrollment = null
+  let error = ""
+  let errorHint = ""
+  let notice = ""
+  // The action in flight, if any.
+  let busy = ""
+  // Once the key works, the command is folded away.
+  let showCommand = false
+  // What was just copied, or `<what>-failed`.
+  let copied = ""
+  let now = Date.now() / 1000
+
+  const load = async () => {
+    try {
+      enrollment = await api.getSsh(machine.id)
+      now = Date.now() / 1000
+    } catch (failure) {
+      error = failure.message
+    }
+  }
+  load()
+
+  const run = async (action, work) => {
+    busy = action
+    error = ""
+    errorHint = ""
+    notice = ""
+    try {
+      await work()
+      now = Date.now() / 1000
+    } catch (failure) {
+      // Step 2 explains a changed host key at length.
+      error =
+        failure.code === "host_key_changed"
+          ? "lan-coders refused to connect: the machine's host key changed. Check it in step 2."
+          : failure.message
+      errorHint = sshErrorHint(failure.code, machine)
+      await load()
+    } finally {
+      busy = ""
+      $emit("changed")
+    }
+  }
+
+  const scan = () =>
+    run("scan", async () => {
+      enrollment = await api.scanHostKey(machine.id)
+    })
+
+  const pin = () =>
+    run("pin", async () => {
+      enrollment = await api.pinHostKey(machine.id, enrollment.host_key.offered)
+      notice = "Host key pinned. lan-coders refuses any other key from this machine."
+    })
+
+  const test = () =>
+    run("detect", async () => {
+      enrollment = await api.detect(machine.id)
+      notice = "Connected. This is what the machine has."
+    })
+
+  const rotate = () =>
+    run("rotate", async () => {
+      const rotation = await api.rotateKey(machine.id)
+      await load()
+      notice = rotation.warning ?? "Key replaced: the new key works, and the old line is gone from the machine."
+    })
+
+  const reset = () => {
+    const message =
+      `Make a new key for ${machine.name}? lan-coders stops using the current one, and you will ` +
+      "need to run the new command on the machine. Use this only if the current key no longer works " +
+      "(otherwise, replace it)."
+    if (!window.confirm(message)) return
+    return run("reset", async () => {
+      enrollment = await api.resetKey(machine.id)
+      notice = "New key made: run the command in step 1 on the machine, then test the connection."
+    })
+  }
+
+  const copy = async (what, text) => {
+    copied = (await copyText(text)) ? what : `${what}-failed`
+    setTimeout(() => {
+      if (copied.startsWith(what)) copied = ""
+    }, 2500)
+  }
+
+  const copyLabel = (what) =>
+    copied === what ? "Copied" : copied === `${what}-failed` ? "Select and copy it by hand" : "Copy"
+</script>
+
+<section class="ssh" aria-label="SSH set-up">
+  <div class="top">
+    <h4>SSH access</h4>
+    <button type="button" class="link" @click="$emit('close')">Close</button>
+  </div>
+
+  <p :if="!enrollment && !error" class="muted">Loading…</p>
+  <div :if="error" class="notice error" role="alert">
+    <p>{{ error }}</p>
+    <p :if="errorHint">{{ errorHint }}</p>
+  </div>
+  <p :if="notice" class="notice" role="status">{{ notice }}</p>
+
+  <div :if="enrollment" class="steps">
+    <div class="step" :class.done="enrollment.key_verified_at !== null">
+      <h5>1. Add lan-coders' key on the machine</h5>
+      <p :if="enrollment.key_verified_at !== null" class="ok">✓ The machine accepted the key.</p>
+      <button
+        :if="enrollment.key_verified_at !== null && !showCommand"
+        type="button"
+        class="link"
+        @click="showCommand = true"
+      >
+        Show the command again
+      </button>
+      <div :elseif="enrollment.install_command">
+        <p>
+          Run this on <strong>{{ machine.name }}</strong>, logged in as <code>{{ machine.ssh_user }}</code>
+          (in Terminal on macOS). It adds one line to <code>~/.ssh/authorized_keys</code>.
+        </p>
+        <div class="copyable">
+          <pre class="command" data-copy="install">{{ enrollment.install_command }}</pre>
+          <button type="button" @click="copy('install', enrollment.install_command)">{{ copyLabel("install") }}</button>
+        </div>
+        <p class="small">
+          The line works only from the gateway's address ({{ enrollment.gateway_address }}), and allows no
+          forwarding. Key {{ enrollment.key_fingerprint }}.
+        </p>
+      </div>
+      <p :else class="notice error">
+        The gateway has no route to this machine, so it cannot write the line yet:
+        {{ enrollment.gateway_address_error }}
+      </p>
+    </div>
+
+    <div class="step" :class.done="enrollment.host_key.pinned && !enrollment.host_key.offered">
+      <h5>2. Check the machine's host key</h5>
+      <div :if="enrollment.state === 'host_key_changed'" class="alarm" role="alert">
+        <p>
+          <strong>The machine now shows a different host key.</strong> That happens when it is reinstalled or
+          its SSH keys are made again, but also when another device answers in its place. lan-coders will not
+          connect until you check the new key on the machine.
+        </p>
+        <p class="small">Pinned: <code>{{ enrollment.host_key.pinned }}</code></p>
+      </div>
+      <p>On the machine, run this and compare the <code>SHA256:…</code> it prints:</p>
+      <div class="copyable">
+        <pre class="command">{{ enrollment.fingerprint_command }}</pre>
+        <button type="button" @click="copy('fingerprint', enrollment.fingerprint_command)">
+          {{ copyLabel("fingerprint") }}
+        </button>
+      </div>
+      <div :if="enrollment.host_key.offered" class="offered">
+        <p>
+          The machine shows <code class="fingerprint">{{ enrollment.host_key.offered }}</code>
+          <span class="small">({{ ago(enrollment.host_key.offered_at, now) }})</span>
+        </p>
+        <div class="actions">
+          <button type="button" class="primary" :disabled="!!busy" @click="pin">
+            {{ busy === "pin" ? "Pinning…" : "It matches: pin it" }}
+          </button>
+          <button type="button" :disabled="!!busy" @click="scan">
+            {{ busy === "scan" ? "Fetching…" : "Fetch again" }}
+          </button>
+        </div>
+      </div>
+      <div :elseif="enrollment.host_key.pinned">
+        <p class="ok">
+          ✓ Pinned <code class="fingerprint">{{ enrollment.host_key.pinned }}</code>
+          <span class="small">({{ ago(enrollment.host_key.pinned_at, now) }})</span>
+        </p>
+      </div>
+      <div :else class="actions">
+        <button type="button" class="primary" :disabled="!!busy" @click="scan">
+          {{ busy === "scan" ? "Fetching…" : "Fetch the host key" }}
+        </button>
+      </div>
+    </div>
+
+    <div class="step" :class.done="enrollment.state === 'ready'">
+      <h5>3. Test the connection</h5>
+      <p :if="!enrollment.host_key.pinned" class="small">Pin the host key first.</p>
+      <div class="actions">
+        <button
+          type="button"
+          :class.primary="enrollment.state === 'needs_key'"
+          :disabled="!!busy || enrollment.state === 'needs_host_key' || enrollment.state === 'host_key_changed'"
+          @click="test"
+        >
+          {{ busy === "detect" ? "Connecting…" : enrollment.capabilities ? "Test and detect again" : "Test the connection" }}
+        </button>
+      </div>
+      <div :if="enrollment.capabilities" class="capabilities">
+        <p>
+          <strong>{{ platformLabel(enrollment.capabilities) }}</strong>
+          <span class="small">
+            · {{ enrollment.capabilities.user }}@{{ enrollment.capabilities.hostname }} · detected
+            {{ ago(enrollment.capabilities.detected_at, now) }}
+          </span>
+        </p>
+        <ul class="tools">
+          <li :each="tool in toolViews(enrollment.capabilities)" :key="tool.name" :class.missing="!tool.found" :title="tool.title">
+            {{ tool.label }}<span :if="tool.detail"> {{ tool.detail }}</span><span :if="!tool.found"> — not found</span>
+          </li>
+        </ul>
+        <ul :if="capabilityNotes(enrollment.capabilities).length" class="notes">
+          <li :each="note in capabilityNotes(enrollment.capabilities)">{{ note }}</li>
+        </ul>
+      </div>
+    </div>
+
+    <div :if="enrollment.key_verified_at !== null || enrollment.state === 'needs_key'" class="step keys">
+      <h5>Key</h5>
+      <div class="actions">
+        <button :if="enrollment.state === 'ready'" type="button" :disabled="!!busy" @click="rotate">
+          {{ busy === "rotate" ? "Replacing…" : "Replace the key" }}
+        </button>
+        <button type="button" class="danger" :disabled="!!busy" @click="reset">
+          {{ busy === "reset" ? "Resetting…" : "Reset the key…" }}
+        </button>
+      </div>
+      <p class="small">
+        Replacing adds a new key's line with the current key, checks that the new key works, and only then
+        removes the old line. Reset is for a key that no longer works, such as after the gateway's address
+        changed.
+      </p>
+    </div>
+  </div>
+</section>
+
+<style scoped>
+  .ssh {
+    margin-top: 0.75rem;
+    border-top: 1px solid #e5e7eb;
+    padding-top: 0.75rem;
+    font-size: 0.875rem;
+  }
+  .top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  h4 {
+    margin: 0;
+    font-size: 0.9375rem;
+  }
+  h5 {
+    margin: 0 0 0.375rem;
+    font-size: 0.875rem;
+  }
+  p {
+    margin: 0.375rem 0;
+  }
+  .steps {
+    display: grid;
+    gap: 0.75rem;
+    margin-top: 0.5rem;
+  }
+  .step {
+    border-left: 3px solid #d1d5db;
+    padding-left: 0.75rem;
+  }
+  .step.done {
+    border-left-color: #16a34a;
+  }
+  .copyable {
+    display: flex;
+    gap: 0.5rem;
+    align-items: flex-start;
+  }
+  .command {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    padding: 0.5rem 0.625rem;
+    background: #111827;
+    color: #f9fafb;
+    border-radius: 0.375rem;
+    font-size: 0.75rem;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: all;
+  }
+  code,
+  .command {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  .fingerprint {
+    overflow-wrap: anywhere;
+    background: #f3f4f6;
+    padding: 0 0.25rem;
+    border-radius: 0.25rem;
+  }
+  .small,
+  .muted {
+    color: #6b7280;
+    font-size: 0.8125rem;
+  }
+  .ok {
+    color: #166534;
+  }
+  .alarm {
+    background: #fef2f2;
+    border: 1px solid #fecaca;
+    color: #991b1b;
+    border-radius: 0.375rem;
+    padding: 0.25rem 0.625rem;
+    margin-bottom: 0.5rem;
+  }
+  .tools {
+    list-style: none;
+    padding: 0;
+    margin: 0.375rem 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.375rem;
+  }
+  .tools li {
+    background: #ecfdf5;
+    color: #065f46;
+    border-radius: 999px;
+    padding: 0.125rem 0.5rem;
+    font-size: 0.8125rem;
+  }
+  .tools li.missing {
+    background: #f3f4f6;
+    color: #6b7280;
+  }
+  .notes {
+    margin: 0.375rem 0 0;
+    padding-left: 1.125rem;
+    color: #92400e;
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-top: 0.375rem;
+  }
+  button {
+    font: inherit;
+    font-size: 0.8125rem;
+    padding: 0.3125rem 0.625rem;
+    border: 1px solid #d1d5db;
+    border-radius: 0.375rem;
+    background: #fff;
+    color: #1f2937;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  button.primary {
+    background: #1d4ed8;
+    border-color: #1d4ed8;
+    color: #fff;
+  }
+  button.danger {
+    color: #b91c1c;
+  }
+  button.link {
+    border: none;
+    background: none;
+    padding: 0;
+    color: #1d4ed8;
+    text-decoration: underline;
+    font-size: 0.8125rem;
+  }
+  .notice {
+    padding: 0.5rem 0.75rem;
+    border-radius: 0.375rem;
+    background: #f0fdf4;
+    color: #166534;
+    overflow-wrap: anywhere;
+  }
+  .notice.error {
+    background: #fef2f2;
+    color: #991b1b;
+  }
+  .notice p {
+    margin: 0.125rem 0;
+  }
+</style>

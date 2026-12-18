@@ -1,0 +1,61 @@
+<script :setup="{ api }">
+  // What this browser may see: the setup page (first run), the sign-in page,
+  // or the app once it is a signed-in device. Any request that finds it
+  // signed out (revoked, expired, `totp reset`) brings it back here.
+  const App = await import("./App.html")
+  const SetupPage = await import("./SetupPage.html")
+  const SignInPage = await import("./SignInPage.html")
+  const { clockSkew, isSetupHash, setupToken } = await import("./auth")
+
+  // A setup link's token, taken out of the address at once so it stays out
+  // of the history and of anything the address is copied into.
+  const token = setupToken(window.location.hash)
+  if (isSetupHash(window.location.hash)) {
+    window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}#/`)
+  }
+
+  let auth = null
+  // How far the gateway's clock is ahead of this one, in seconds.
+  let skew = 0
+  let loadError = ""
+
+  const refresh = async () => {
+    try {
+      const state = await api.authState()
+      skew = clockSkew(state.server_time, Date.now())
+      auth = state
+      loadError = ""
+    } catch (error) {
+      loadError = error.message
+    }
+  }
+  refresh()
+  $destroyed(api.onSignedOut(refresh))
+
+  const signedIn = () => auth && (auth.state === "signed_in" || auth.state === "open")
+</script>
+
+<div :if="!auth" class="waiting">
+  <p :if="loadError" role="alert">
+    Could not reach the gateway: {{ loadError }}
+    <button type="button" @click="refresh">Try again</button>
+  </p>
+  <p :else>Connecting…</p>
+</div>
+<SetupPage :elseif="auth.state === 'setup'" :api :auth :token @done="refresh" />
+<SignInPage :elseif="auth.state === 'sign_in'" :api :auth :skew @done="refresh" />
+<App :elseif="signedIn()" :api :auth :skew @signedout="refresh" />
+
+<style scoped>
+  .waiting {
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    max-width: 32rem;
+    margin: 3rem auto;
+    padding: 0 1rem;
+    color: #374151;
+  }
+  button {
+    font: inherit;
+    margin-left: 0.5rem;
+  }
+</style>

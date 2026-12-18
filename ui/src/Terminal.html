@@ -1,0 +1,101 @@
+<script :setup="{ machine, session, active = true }">
+  // A terminal attached to tmux session `session` on machine `machine` (its
+  // id). `active`: its tab is in front. It emits `state` (a TerminalState)
+  // whenever the connection changes.
+  const { stateText } = await import("./terminal")
+  const { attachUrl } = await import("./api")
+  const { openScreen } = await import("./screen")
+
+  let state = { kind: "connecting", attempt: 1 }
+  let loadError = ""
+  // Set once the terminal exists: what the template's buttons call.
+  let ready = false
+  let screen = null
+
+  const canRetry = (current) => current.kind === "detached" || current.kind === "failed"
+
+  await $mounted()
+
+  let gone = false
+  $destroyed(() => {
+    gone = true
+    screen?.dispose()
+  })
+  const url = (cols, rows) => attachUrl(window.location, machine, session, cols, rows)
+  openScreen($self(".screen"), url, (next) => {
+    state = next
+    $emit("state", next)
+  })
+    .then((opened) => {
+      // Kept out of the reactive state: it is not data to watch.
+      screen = $raw(opened)
+      if (gone) opened.dispose()
+      else ready = true
+    })
+    .catch((error) => {
+      loadError = `Could not load the terminal: ${error.message}`
+    })
+
+  // Back in front: the keyboard goes to this terminal (once it is on screen).
+  $: if (active && ready) requestAnimationFrame(() => screen?.focus())
+</script>
+
+<div class="terminal">
+  <div class="screen" @click="screen?.focus()"></div>
+  <div :if="loadError" class="overlay bad" role="alert">{{ loadError }}</div>
+  <div :elseif="state.kind !== 'open'" class="overlay" :class.bad="state.kind === 'failed'" role="status">
+    <span>{{ stateText(state) }}</span>
+    <button :if="ready && canRetry(state)" type="button" @click="screen.retry()">Attach again</button>
+  </div>
+</div>
+
+<style scoped>
+  .terminal {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    background: #111827;
+    border-radius: 0.375rem;
+    overflow: hidden;
+  }
+  .screen {
+    flex: 1;
+    min-width: 0;
+    padding: 0.25rem 0 0 0.375rem;
+  }
+  .overlay {
+    position: absolute;
+    top: 0.5rem;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    width: max-content;
+    max-width: calc(100% - 2rem);
+    box-sizing: border-box;
+    padding: 0.375rem 0.75rem;
+    border-radius: 0.375rem;
+    background: #1f2937;
+    border: 1px solid #374151;
+    color: #e5e7eb;
+    font-size: 0.8125rem;
+    box-shadow: 0 2px 8px rgb(0 0 0 / 40%);
+  }
+  .overlay.bad {
+    background: #450a0a;
+    border-color: #7f1d1d;
+    color: #fecaca;
+  }
+  button {
+    font: inherit;
+    padding: 0.25rem 0.625rem;
+    border: 1px solid #4b5563;
+    border-radius: 0.375rem;
+    background: #374151;
+    color: #f9fafb;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+</style>

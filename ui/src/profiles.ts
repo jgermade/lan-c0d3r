@@ -1,0 +1,171 @@
+// Agent profiles: what a session runs instead of the login shell. The server
+// checks every field; these helpers only shape the form and the previews.
+
+import type { Capabilities, Profile, ProfileInput } from "./api"
+
+export const PLACEHOLDERS_RULE = "{session} and {machine} stand for the session's and the machine's names"
+
+/** `text` with the session's and the machine's names in place of their placeholders. */
+export function fill(text: string, session: string, machine: string): string {
+  return text.replaceAll("{session}", session).replaceAll("{machine}", machine)
+}
+
+const PLAIN_WORD = /^[A-Za-z0-9_@%+=:,./{}~-]+$/
+
+/** A word as a POSIX shell would need it written, for display. */
+export function shellWord(word: string): string {
+  if (PLAIN_WORD.test(word)) return word
+  return `'${word.replaceAll("'", `'\\''`)}'`
+}
+
+/** The program and its arguments as one line, for display (no shell runs it). */
+export function commandLine(command: { program: string; args: string[] }): string {
+  return [command.program, ...command.args].map(shellWord).join(" ")
+}
+
+/** The command a session started with `profile` runs. */
+export function commandFor(profile: Profile, session: string, machine: string): string {
+  return commandLine({ program: profile.program, args: profile.args.map((arg) => fill(arg, session, machine)) })
+}
+
+/** What the profile editor holds: lists as text, one item per line. */
+export interface ProfileForm {
+  name: string
+  program: string
+  args: string
+  folder: string
+  env: string
+  keep_awake: boolean
+  login_hint: string
+  remote_hint: string
+}
+
+export type ProfileField = keyof ProfileForm
+
+export function emptyProfileForm(): ProfileForm {
+  return {
+    name: "",
+    program: "",
+    args: "",
+    folder: "~",
+    env: "",
+    keep_awake: true,
+    login_hint: "",
+    remote_hint: "",
+  }
+}
+
+export function formFromProfile(profile: Profile): ProfileForm {
+  return {
+    name: profile.name,
+    program: profile.program,
+    args: profile.args.join("\n"),
+    folder: profile.folder,
+    env: Object.entries(profile.env)
+      .map(([name, value]) => `${name}=${value}`)
+      .join("\n"),
+    keep_awake: profile.keep_awake,
+    login_hint: profile.login_hint,
+    remote_hint: profile.remote_hint,
+  }
+}
+
+const lines = (text: string) => text.split("\n").map((line) => line.replace(/\r$/, ""))
+
+/** One argument per line, as written; blank lines are skipped. */
+export function argsFromText(text: string): string[] {
+  return lines(text).filter((line) => line.trim() !== "")
+}
+
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
+
+/** `NAME=value` lines; blank lines are skipped. */
+export function envFromText(text: string): { env: Record<string, string> } | { error: string } {
+  const env: Record<string, string> = {}
+  let number = 0
+  for (const line of lines(text)) {
+    number++
+    if (line.trim() === "") continue
+    const equals = line.indexOf("=")
+    const name = equals < 0 ? "" : line.slice(0, equals).trim()
+    if (!ENV_NAME.test(name)) {
+      return { error: `line ${number}: write NAME=value, with a name of letters, digits and _` }
+    }
+    if (Object.hasOwn(env, name)) return { error: `${name} is set twice` }
+    env[name] = line.slice(equals + 1)
+  }
+  return { env }
+}
+
+export type ProfileFormResult =
+  | { input: ProfileInput }
+  | { error: { field: ProfileField; message: string } }
+
+export function inputFromProfileForm(form: ProfileForm): ProfileFormResult {
+  const name = form.name.trim()
+  if (!name) return { error: { field: "name", message: "Give the profile a name." } }
+  const program = form.program.trim()
+  if (!program) return { error: { field: "program", message: "Name the program it runs." } }
+  const env = envFromText(form.env)
+  if ("error" in env) return { error: { field: "env", message: env.error } }
+  return {
+    input: {
+      name,
+      program,
+      args: argsFromText(form.args),
+      folder: form.folder.trim() || "~",
+      env: env.env,
+      keep_awake: form.keep_awake,
+      login_hint: form.login_hint.trim(),
+      remote_hint: form.remote_hint.trim(),
+    },
+  }
+}
+
+/** The tools detection looks for: a profile naming one runs the path it found. */
+const DETECTED = ["claude", "agy"] as const
+
+/** The detected tool `profile` runs when the machine lacks it, else null. */
+export function missingProgram(profile: Profile, capabilities: Capabilities | null): string | null {
+  const program = DETECTED.find((name) => name === profile.program)
+  if (!program || !capabilities) return null
+  return capabilities.tools[program] ? null : program
+}
+
+/** Why `profile` cannot start on the machine, or null. */
+export function profileBlocker(profile: Profile, capabilities: Capabilities | null): string | null {
+  const missing = missingProgram(profile, capabilities)
+  if (!missing) return null
+  return `${missing} was not found on this machine: install it, then test the connection again (SSH, Test and detect again).`
+}
+
+/** What keeps the machine awake while `profile` runs on it. */
+export function awakeNote(profile: Profile, capabilities: Capabilities | null): string {
+  if (!profile.keep_awake) return "This profile does not keep the machine awake: it may sleep while the program works."
+  const awake = capabilities?.keep_awake ?? null
+  if (!awake) {
+    return (
+      "lan-coders found no way to keep this machine awake, so it may sleep while the program works. " +
+      "If it was detected by an older lan-coders, test the connection again."
+    )
+  }
+  if (awake.method === "caffeinate") return "caffeinate keeps the Mac awake while the program runs."
+  if (awake.what === "sleep_and_idle") return "systemd-inhibit keeps the machine awake while the program runs."
+  return (
+    "systemd-inhibit holds off idle sleep while the program runs, but a suspend asked for on the machine " +
+    "still happens: docs/machine-setup.md shows how to allow more."
+  )
+}
+
+/** A start for session names of `profile`: its built-in key, or its name made fit. */
+export function nameBase(profile: Profile | null): string {
+  if (!profile) return "main"
+  if (profile.builtin) return profile.builtin
+  const slug = profile.name
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^[-_]+/, "")
+    .slice(0, 30)
+    .replace(/[-_]+$/, "")
+  return slug || "agent"
+}

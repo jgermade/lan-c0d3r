@@ -1,0 +1,152 @@
+# Installs the dependencies, runs every check in STACK.md and builds the release
+# archives, with the Makefile's targets. Runs on commits to main and on pull requests,
+# and for each release (release.yml calls it with the version to build).
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+    inputs:
+      ref:
+        description: The commit to build (default, the one that triggered the run).
+        type: string
+        default: ""
+      version:
+        description: The version to build as (default, the one in Cargo.toml).
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Tests (make test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-test-${{ hashFiles('Cargo.lock') }}
+
+      # The session and terminal tests run the real tmux (and util-linux `script`,
+      # which the runner has); they skip themselves without it. shellcheck checks
+      # scripts/ (the runner has it).
+      - name: tmux
+        run: command -v tmux || (sudo apt-get update && sudo apt-get install -y tmux)
+
+      - run: make install
+      - run: make test
+
+  # setup.sh for real: the runner has systemd and passwordless sudo. It installs
+  # two builds one after the other, rolls back a broken one, and uninstalls.
+  setup:
+    name: Installer (make test-setup)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-setup-${{ hashFiles('Cargo.lock') }}
+
+      - run: make install
+      - run: make test-setup
+
+  build:
+    name: Build (${{ matrix.archive }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - target: aarch64-unknown-linux-musl
+            archive: lan-coders-linux-arm64
+          - target: x86_64-unknown-linux-musl
+            archive: lan-coders-linux-amd64
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      # zig, for cargo-zigbuild, comes from PyPI.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ matrix.target }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Release version
+        if: inputs.version != ''
+        env:
+          VERSION: ${{ inputs.version }}
+        run: scripts/bump-version.sh "$VERSION"
+
+      - run: make install
+      - run: make tools TARGETS=${{ matrix.target }}
+      - run: make dist TARGETS=${{ matrix.target }}
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.archive }}
+          path: target/dist/${{ matrix.archive }}.tar.gz
+          if-no-files-found: error

@@ -1,0 +1,114 @@
+import { describe, expect, it } from "vitest"
+import { ApiError, createApi, fetchHealth, parseHealth, parseMachine, type Fetch } from "./api"
+import { machineJson } from "./fixtures"
+
+const jsonResponse = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
+
+/** A fetch that records each request and answers with `response`. */
+function recorder(response: () => Response) {
+  const seen: { input: string; method: string; headers: Headers; body: unknown }[] = []
+  const fetchFn: Fetch = async (input, init) => {
+    seen.push({
+      input,
+      method: init?.method ?? "GET",
+      headers: new Headers(init?.headers),
+      body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+    })
+    return response()
+  }
+  return { seen, fetchFn }
+}
+
+describe("parseHealth", () => {
+  it("accepts a well-formed response", () => {
+    expect(parseHealth({ status: "ok", version: "0.1.0" })).toEqual({ status: "ok", version: "0.1.0" })
+  })
+
+  it("rejects values that are not objects", () => {
+    expect(() => parseHealth(null)).toThrow(/not a JSON object/)
+    expect(() => parseHealth("ok")).toThrow(/not a JSON object/)
+  })
+
+  it("rejects missing or mistyped fields", () => {
+    expect(() => parseHealth({ status: "ok" })).toThrow(/no status or version/)
+    expect(() => parseHealth({ status: 1, version: "0.1.0" })).toThrow(/no status or version/)
+  })
+})
+
+describe("fetchHealth", () => {
+  it("asks for JSON at /api/health", async () => {
+    const { seen, fetchFn } = recorder(() => jsonResponse({ status: "ok", version: "0.1.0" }))
+    const health = await fetchHealth(fetchFn)
+    expect(seen[0]?.input).toBe("/api/health")
+    expect(seen[0]?.headers.get("accept")).toBe("application/json")
+    expect(health.version).toBe("0.1.0")
+  })
+
+  it("fails on an HTTP error", async () => {
+    await expect(fetchHealth(async () => jsonResponse({}, 503))).rejects.toThrow(/HTTP 503/)
+  })
+})
+
+describe("parseMachine", () => {
+  it("accepts what the server sends", () => {
+    const machine = parseMachine(machineJson({ mac: "aa:bb:cc:00:11:22", wol_port: 9 }))
+    expect(machine.mac).toBe("aa:bb:cc:00:11:22")
+    expect(machine.status.state).toBe("unknown")
+  })
+
+  it("names the field it did not expect", () => {
+    expect(() => parseMachine(machineJson({ id: "1" }))).toThrow(/id is not a number/)
+    expect(() => parseMachine(machineJson({ power_method: "magic" }))).toThrow(/power_method/)
+    expect(() =>
+      parseMachine(machineJson({ status: { ...machineJson().status, state: "asleep" } })),
+    ).toThrow(/state is not a known state/)
+    expect(() => parseMachine(machineJson({ status: undefined }))).toThrow(/status is not an object/)
+  })
+})
+
+describe("createApi", () => {
+  it("sends JSON bodies with the right method and path", async () => {
+    const { seen, fetchFn } = recorder(() => jsonResponse(machineJson()))
+    const api = createApi(fetchFn)
+    const input = { name: "mac-mini-1", host: "192.168.1.20", ssh_user: "coder" }
+    await api.createMachine(input)
+    await api.updateMachine(1, input)
+    await api.checkMachine(1)
+    expect(seen.map(({ method, input }) => `${method} ${input}`)).toEqual([
+      "POST /api/machines",
+      "PUT /api/machines/1",
+      "POST /api/machines/1/check",
+    ])
+    expect(seen[0]?.headers.get("content-type")).toBe("application/json")
+    expect(seen[0]?.body).toEqual(input)
+    expect(seen[2]?.body).toBeUndefined()
+  })
+
+  it("reads deletes and wake reports", async () => {
+    const { seen, fetchFn } = recorder(() => new Response(null, { status: 204 }))
+    await expect(createApi(fetchFn).deleteMachine(3)).resolves.toBeUndefined()
+    expect(seen[0]?.method).toBe("DELETE")
+
+    const report = { sent_to: ["192.168.1.255:9"], failed: [{ target: "255.255.255.255:9", error: "x" }] }
+    const wake = createApi(async () => jsonResponse(report, 202))
+    await expect(wake.wakeMachine(3)).resolves.toEqual(report)
+  })
+
+  it("turns error bodies into ApiErrors that name the field", async () => {
+    const api = createApi(async () => jsonResponse({ error: "a name is required", field: "name" }, 422))
+    const error = await api.createMachine({ name: "", host: "h", ssh_user: "u" }).catch((e) => e)
+    expect(error).toBeInstanceOf(ApiError)
+    expect(error).toMatchObject({ status: 422, field: "name", message: "a name is required" })
+  })
+
+  it("copes with non-JSON errors and network failures", async () => {
+    const text = createApi(async () => new Response("403 Forbidden: nope", { status: 403 }))
+    await expect(text.listMachines()).rejects.toMatchObject({ status: 403, field: null })
+
+    const down = createApi(async () => {
+      throw new TypeError("Failed to fetch")
+    })
+    await expect(down.listMachines()).rejects.toMatchObject({ status: 0, message: "the server is unreachable" })
+  })
+})

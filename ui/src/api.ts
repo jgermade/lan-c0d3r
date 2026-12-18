@@ -1,0 +1,749 @@
+// Client for the lan-coders HTTP API. Responses are checked, not trusted:
+// a shape the UI does not expect fails loudly here instead of rendering
+// half a page.
+
+import {
+  type AuthState,
+  type Device,
+  type DeviceList,
+  type TotpEnrollment,
+  parseAuthState,
+  parseDevice,
+  parseDeviceList,
+  parseEnrollment as parseTotpEnrollment,
+} from "./auth"
+import {
+  type GateInfo,
+  type ScannedHostKey,
+  type TunnelCheck,
+  type TunnelInput,
+  type TunnelView,
+  parseCheck,
+  parseGateInfo,
+  parseScan,
+  parseTunnelView,
+} from "./tunnel"
+
+export interface Health {
+  status: string
+  version: string
+}
+
+export type Reachability = "unknown" | "online" | "no_ssh" | "offline" | "unresolved"
+export type PowerMethod = "wol" | "none"
+
+export interface MachineStatus {
+  state: Reachability
+  checked_at: number | null
+  latency_ms: number | null
+  address: string | null
+  ssh_banner: string | null
+  detail: string | null
+  seen_mac: string | null
+  waking: boolean
+}
+
+export type SshState = "needs_host_key" | "host_key_changed" | "needs_key" | "ready"
+
+export interface Tool {
+  path: string
+  version: string | null
+}
+
+export const TOOL_NAMES = ["tmux", "colima", "docker", "claude", "agy", "brew"] as const
+export type ToolName = (typeof TOOL_NAMES)[number]
+
+export type SleepCommand =
+  | { method: "pmset"; pmset: string }
+  | { method: "sudo_systemctl"; sudo: string; systemctl: string }
+
+/** `sleep_and_idle`: the machine stays up; `idle`: only idle sleep is held off. */
+export type InhibitWhat = "sleep_and_idle" | "idle"
+
+/** What keeps the machine awake while an agent runs. */
+export type KeepAwake =
+  | { method: "caffeinate"; caffeinate: string }
+  | { method: "systemd_inhibit"; inhibit: string; what: InhibitWhat }
+
+/** What detection found on a machine. */
+export interface Capabilities {
+  detected_at: number
+  os: string
+  os_name: string | null
+  os_version: string | null
+  kernel: string | null
+  arch: string
+  hostname: string | null
+  user: string | null
+  admin: boolean
+  shell: string | null
+  console_user: string | null
+  tools: Record<ToolName, Tool | null>
+  colima_running: boolean | null
+  docker_context: string | null
+  docker_contexts: string[]
+  sleep: SleepCommand | null
+  /** The UTF-8 locale sessions get as `LANG`. */
+  locale: string | null
+  keep_awake: KeepAwake | null
+}
+
+export interface SshSummary {
+  state: SshState
+  key_verified_at: number | null
+  capabilities: Capabilities | null
+}
+
+/** Fingerprints of the machine's host key: the pinned one, and the one it showed. */
+export interface HostKeyInfo {
+  pinned: string | null
+  pinned_at: number | null
+  offered: string | null
+  offered_at: number | null
+}
+
+/** Everything needed to set up a machine's SSH access. */
+export interface Enrollment extends SshSummary {
+  public_key: string
+  key_fingerprint: string
+  key_created_at: number
+  line: string | null
+  install_command: string | null
+  gateway_address: string | null
+  gateway_address_error: string | null
+  host_key: HostKeyInfo
+  fingerprint_command: string
+}
+
+export interface Rotation {
+  removed_lines: number
+  warning: string | null
+}
+
+export interface Machine {
+  id: number
+  name: string
+  host: string
+  ssh_port: number
+  ssh_user: string
+  mac: string | null
+  power_method: PowerMethod
+  wol_target: string | null
+  wol_port: number | null
+  created_at: number
+  updated_at: number
+  status: MachineStatus
+  ssh: SshSummary
+}
+
+/** What `POST /api/machines` and `PUT /api/machines/{id}` take. */
+export interface MachineInput {
+  name: string
+  host: string
+  ssh_user: string
+  ssh_port?: number
+  mac?: string | null
+  power_method?: PowerMethod
+  wol_target?: string | null
+  wol_port?: number | null
+}
+
+export interface WakeReport {
+  sent_to: string[]
+  failed: { target: string; error: string }[]
+}
+
+/** How an agent session keeps its machine awake: fully, idle sleep only, or not. */
+export type Awake = "full" | "idle" | "no"
+
+/** A tmux session on a machine. Times are Unix seconds. */
+export interface TmuxSession {
+  name: string
+  created_at: number
+  activity_at: number
+  /** How many clients (terminals) are attached right now. */
+  attached: number
+  windows: number
+  /** False once an agent has exited (a shell's session ends with its shell). */
+  running: boolean
+  /** Once exited; tmux can take a moment to know it. */
+  exit_status: number | null
+  /** The agent profile it was started with; null for a shell. */
+  profile: number | null
+  keep_awake: Awake | null
+}
+
+/** A command that runs in a session: an agent, or anything else. */
+export interface Profile {
+  id: number
+  /** `claude` or `agy` for a built-in profile, which can be reset but not deleted. */
+  builtin: string | null
+  name: string
+  /** An absolute path, or a command name the login shell finds. */
+  program: string
+  /** `{session}` and `{machine}` stand for the session's and the machine's names. */
+  args: string[]
+  /** `~`, `~/…` or an absolute path on the machine. */
+  folder: string
+  env: Record<string, string>
+  keep_awake: boolean
+  login_hint: string
+  remote_hint: string
+  created_at: number
+  updated_at: number
+}
+
+/** What `POST /api/profiles` and `PUT /api/profiles/{id}` take. */
+export interface ProfileInput {
+  name: string
+  program: string
+  args: string[]
+  folder: string
+  env: Record<string, string>
+  keep_awake: boolean
+  login_hint: string
+  remote_hint: string
+}
+
+/** A session to start: the login shell, or a profile's program. */
+export interface NewSession {
+  name: string
+  profile?: number | null
+  /** Where it starts; by default the profile's folder, or `~`. */
+  folder?: string | null
+}
+
+/** The session names lan-coders makes and accepts (the server checks too). */
+export const SESSION_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/
+export const SESSION_NAME_RULE =
+  "a letter or digit, then up to 39 letters, digits, _ or -"
+
+/**
+ * An error the server reported, with the input field at fault if any, and a
+ * code for SSH failures (`host_key_changed`, `key_refused`, `unreachable`…)
+ * and for signing in (`wrong_code`, `locked_out`, `signed_out`…).
+ */
+export class ApiError extends Error {
+  readonly status: number
+  readonly field: string | null
+  readonly code: string | null
+  /** After too many wrong codes: when the gateway checks codes again. */
+  readonly lockedUntil: number | null
+
+  constructor(
+    status: number,
+    message: string,
+    field: string | null = null,
+    code: string | null = null,
+    lockedUntil: number | null = null,
+  ) {
+    super(message)
+    this.name = "ApiError"
+    this.status = status
+    this.field = field
+    this.code = code
+    this.lockedUntil = lockedUntil
+  }
+}
+
+/** The codes that mean this browser must sign in (or set lan-coders up) again. */
+export const SIGNED_OUT_CODES: readonly string[] = ["signed_out", "setup_required"]
+
+export type Fetch = (input: string, init?: RequestInit) => Promise<Response>
+
+const browserFetch: Fetch = (input, init) => fetch(input, init)
+
+type Json = Record<string, unknown>
+
+function isObject(value: unknown): value is Json {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function fail(what: string): never {
+  throw new Error(`unexpected response from the server: ${what}`)
+}
+
+function field<T>(object: Json, name: string, check: (value: unknown) => value is T, what: string): T {
+  const value = object[name]
+  if (!check(value)) fail(`${name} is not ${what}`)
+  return value
+}
+
+const isString = (value: unknown): value is string => typeof value === "string"
+const isNumber = (value: unknown): value is number => typeof value === "number"
+const isBoolean = (value: unknown): value is boolean => typeof value === "boolean"
+const orNull =
+  <T>(check: (value: unknown) => value is T) =>
+  (value: unknown): value is T | null =>
+    value === null || check(value)
+
+const REACHABILITY: readonly string[] = ["unknown", "online", "no_ssh", "offline", "unresolved"]
+const isReachability = (value: unknown): value is Reachability =>
+  isString(value) && REACHABILITY.includes(value)
+const isPowerMethod = (value: unknown): value is PowerMethod => value === "wol" || value === "none"
+const isAwake = (value: unknown): value is Awake => value === "full" || value === "idle" || value === "no"
+
+/** Checks the shape of a health response. */
+export function parseHealth(value: unknown): Health {
+  if (!isObject(value)) fail("health is not a JSON object")
+  const { status, version } = value
+  if (typeof status !== "string" || typeof version !== "string") {
+    fail("health has no status or version")
+  }
+  return { status, version }
+}
+
+export function parseStatus(value: unknown): MachineStatus {
+  if (!isObject(value)) fail("status is not an object")
+  return {
+    state: field(value, "state", isReachability, "a known state"),
+    checked_at: field(value, "checked_at", orNull(isNumber), "a number or null"),
+    latency_ms: field(value, "latency_ms", orNull(isNumber), "a number or null"),
+    address: field(value, "address", orNull(isString), "a string or null"),
+    ssh_banner: field(value, "ssh_banner", orNull(isString), "a string or null"),
+    detail: field(value, "detail", orNull(isString), "a string or null"),
+    seen_mac: field(value, "seen_mac", orNull(isString), "a string or null"),
+    waking: field(value, "waking", isBoolean, "a boolean"),
+  }
+}
+
+const SSH_STATES: readonly string[] = ["needs_host_key", "host_key_changed", "needs_key", "ready"]
+const isSshState = (value: unknown): value is SshState => isString(value) && SSH_STATES.includes(value)
+const isStringList = (value: unknown): value is string[] => Array.isArray(value) && value.every(isString)
+
+function parseTool(value: unknown): Tool | null {
+  if (value === null) return null
+  if (!isObject(value)) fail("a tool is not an object")
+  return {
+    path: field(value, "path", isString, "a string"),
+    version: field(value, "version", orNull(isString), "a string or null"),
+  }
+}
+
+function parseSleep(value: unknown): SleepCommand | null {
+  if (value === null) return null
+  if (!isObject(value)) fail("sleep is not an object")
+  if (value.method === "pmset") return { method: "pmset", pmset: field(value, "pmset", isString, "a string") }
+  if (value.method === "sudo_systemctl") {
+    return {
+      method: "sudo_systemctl",
+      sudo: field(value, "sudo", isString, "a string"),
+      systemctl: field(value, "systemctl", isString, "a string"),
+    }
+  }
+  fail("sleep has an unknown method")
+}
+
+function parseKeepAwake(value: unknown): KeepAwake | null {
+  if (value === null) return null
+  if (!isObject(value)) fail("keep_awake is not an object")
+  if (value.method === "caffeinate") {
+    return { method: "caffeinate", caffeinate: field(value, "caffeinate", isString, "a string") }
+  }
+  if (value.method === "systemd_inhibit") {
+    const what = value.what
+    if (what !== "sleep_and_idle" && what !== "idle") fail("keep_awake has an unknown what")
+    return { method: "systemd_inhibit", inhibit: field(value, "inhibit", isString, "a string"), what }
+  }
+  fail("keep_awake has an unknown method")
+}
+
+export function parseCapabilities(value: unknown): Capabilities | null {
+  if (value === null) return null
+  if (!isObject(value)) fail("capabilities is not an object")
+  const tools = value.tools
+  if (!isObject(tools)) fail("tools is not an object")
+  const text = (name: string) => field(value, name, orNull(isString), "a string or null")
+  // Absent from what was detected before lan-coders looked for it.
+  const locale = value.locale ?? null
+  if (!orNull(isString)(locale)) fail("locale is not a string or null")
+  return {
+    detected_at: field(value, "detected_at", isNumber, "a number"),
+    os: field(value, "os", isString, "a string"),
+    os_name: text("os_name"),
+    os_version: text("os_version"),
+    kernel: text("kernel"),
+    arch: field(value, "arch", isString, "a string"),
+    hostname: text("hostname"),
+    user: text("user"),
+    admin: field(value, "admin", isBoolean, "a boolean"),
+    shell: text("shell"),
+    console_user: text("console_user"),
+    tools: Object.fromEntries(TOOL_NAMES.map((name) => [name, parseTool(tools[name] ?? null)])) as Record<
+      ToolName,
+      Tool | null
+    >,
+    colima_running: field(value, "colima_running", orNull(isBoolean), "a boolean or null"),
+    docker_context: text("docker_context"),
+    docker_contexts: field(value, "docker_contexts", isStringList, "a list of strings"),
+    sleep: parseSleep(value.sleep ?? null),
+    locale,
+    keep_awake: parseKeepAwake(value.keep_awake ?? null),
+  }
+}
+
+export function parseSshSummary(value: unknown): SshSummary {
+  if (!isObject(value)) fail("ssh is not an object")
+  return {
+    state: field(value, "state", isSshState, "a known SSH state"),
+    key_verified_at: field(value, "key_verified_at", orNull(isNumber), "a number or null"),
+    capabilities: parseCapabilities(value.capabilities ?? null),
+  }
+}
+
+export function parseEnrollment(value: unknown): Enrollment {
+  if (!isObject(value)) fail("enrollment is not an object")
+  const host = value.host_key
+  if (!isObject(host)) fail("host_key is not an object")
+  const text = (name: string) => field(value, name, orNull(isString), "a string or null")
+  return {
+    ...parseSshSummary(value),
+    public_key: field(value, "public_key", isString, "a string"),
+    key_fingerprint: field(value, "key_fingerprint", isString, "a string"),
+    key_created_at: field(value, "key_created_at", isNumber, "a number"),
+    line: text("line"),
+    install_command: text("install_command"),
+    gateway_address: text("gateway_address"),
+    gateway_address_error: text("gateway_address_error"),
+    host_key: {
+      pinned: field(host, "pinned", orNull(isString), "a string or null"),
+      pinned_at: field(host, "pinned_at", orNull(isNumber), "a number or null"),
+      offered: field(host, "offered", orNull(isString), "a string or null"),
+      offered_at: field(host, "offered_at", orNull(isNumber), "a number or null"),
+    },
+    fingerprint_command: field(value, "fingerprint_command", isString, "a string"),
+  }
+}
+
+export function parseRotation(value: unknown): Rotation {
+  if (!isObject(value)) fail("rotation is not an object")
+  return {
+    removed_lines: field(value, "removed_lines", isNumber, "a number"),
+    warning: field(value, "warning", orNull(isString), "a string or null"),
+  }
+}
+
+export function parseMachine(value: unknown): Machine {
+  if (!isObject(value)) fail("machine is not an object")
+  return {
+    id: field(value, "id", isNumber, "a number"),
+    name: field(value, "name", isString, "a string"),
+    host: field(value, "host", isString, "a string"),
+    ssh_port: field(value, "ssh_port", isNumber, "a number"),
+    ssh_user: field(value, "ssh_user", isString, "a string"),
+    mac: field(value, "mac", orNull(isString), "a string or null"),
+    power_method: field(value, "power_method", isPowerMethod, "wol or none"),
+    wol_target: field(value, "wol_target", orNull(isString), "a string or null"),
+    wol_port: field(value, "wol_port", orNull(isNumber), "a number or null"),
+    created_at: field(value, "created_at", isNumber, "a number"),
+    updated_at: field(value, "updated_at", isNumber, "a number"),
+    status: parseStatus(value.status),
+    ssh: parseSshSummary(value.ssh),
+  }
+}
+
+export function parseMachines(value: unknown): Machine[] {
+  if (!Array.isArray(value)) fail("machines is not a list")
+  return value.map(parseMachine)
+}
+
+export function parseWakeReport(value: unknown): WakeReport {
+  if (!isObject(value)) fail("wake report is not an object")
+  const sentTo = value.sent_to
+  const failed = value.failed
+  if (!Array.isArray(sentTo) || !sentTo.every(isString)) fail("sent_to is not a list of strings")
+  if (!Array.isArray(failed)) fail("failed is not a list")
+  return {
+    sent_to: sentTo,
+    failed: failed.map((failure) => {
+      if (!isObject(failure)) fail("a failure is not an object")
+      return {
+        target: field(failure, "target", isString, "a string"),
+        error: field(failure, "error", isString, "a string"),
+      }
+    }),
+  }
+}
+
+export function parseSession(value: unknown): TmuxSession {
+  if (!isObject(value)) fail("a session is not an object")
+  const name = field(value, "name", isString, "a string")
+  if (!SESSION_NAME.test(name)) fail("a session name is not valid")
+  return {
+    name,
+    created_at: field(value, "created_at", isNumber, "a number"),
+    activity_at: field(value, "activity_at", isNumber, "a number"),
+    attached: field(value, "attached", isNumber, "a number"),
+    windows: field(value, "windows", isNumber, "a number"),
+    running: field(value, "running", isBoolean, "a boolean"),
+    exit_status: field(value, "exit_status", orNull(isNumber), "a number or null"),
+    profile: field(value, "profile", orNull(isNumber), "a number or null"),
+    keep_awake: field(value, "keep_awake", orNull(isAwake), "full, idle, no or null"),
+  }
+}
+
+export function parseSessions(value: unknown): TmuxSession[] {
+  if (!Array.isArray(value)) fail("the session list is not an array")
+  return value.map(parseSession)
+}
+
+export function parseProfile(value: unknown): Profile {
+  if (!isObject(value)) fail("a profile is not an object")
+  const env = value.env
+  if (!isObject(env) || !Object.values(env).every(isString)) fail("env is not an object of strings")
+  return {
+    id: field(value, "id", isNumber, "a number"),
+    builtin: field(value, "builtin", orNull(isString), "a string or null"),
+    name: field(value, "name", isString, "a string"),
+    program: field(value, "program", isString, "a string"),
+    args: field(value, "args", isStringList, "a list of strings"),
+    folder: field(value, "folder", isString, "a string"),
+    env: { ...(env as Record<string, string>) },
+    keep_awake: field(value, "keep_awake", isBoolean, "a boolean"),
+    login_hint: field(value, "login_hint", isString, "a string"),
+    remote_hint: field(value, "remote_hint", isString, "a string"),
+    created_at: field(value, "created_at", isNumber, "a number"),
+    updated_at: field(value, "updated_at", isNumber, "a number"),
+  }
+}
+
+export function parseProfiles(value: unknown): Profile[] {
+  if (!Array.isArray(value)) fail("the profile list is not an array")
+  return value.map(parseProfile)
+}
+
+/** The links on a session's screen, latest first. */
+export function parseLinks(value: unknown): string[] {
+  if (!isObject(value)) fail("links is not an object")
+  return field(value, "links", isStringList, "a list of strings")
+}
+
+/**
+ * The WebSocket address that attaches a terminal of `cols` × `rows` to a
+ * session, on the server the page came from.
+ */
+export function attachUrl(
+  page: { protocol: string; host: string },
+  machineId: number,
+  name: string,
+  cols: number,
+  rows: number,
+): string {
+  const scheme = page.protocol === "https:" ? "wss:" : "ws:"
+  const path =
+    `/api/machines/${encodeURIComponent(String(machineId))}` +
+    `/sessions/${encodeURIComponent(name)}/attach`
+  return `${scheme}//${page.host}${path}?cols=${cols}&rows=${rows}`
+}
+
+/** Turns an error response into an `ApiError`. */
+export function errorFrom(status: number, body: unknown): ApiError {
+  if (isObject(body) && typeof body.error === "string") {
+    return new ApiError(
+      status,
+      body.error,
+      typeof body.field === "string" ? body.field : null,
+      typeof body.code === "string" ? body.code : null,
+      typeof body.locked_until === "number" ? body.locked_until : null,
+    )
+  }
+  return new ApiError(status, `the server answered HTTP ${status}`)
+}
+
+async function send<T>(
+  fetchFn: Fetch,
+  method: string,
+  path: string,
+  parse: (value: unknown) => T,
+  body?: unknown,
+  signedOut: () => void = () => undefined,
+): Promise<T> {
+  const headers: Record<string, string> = { accept: "application/json" }
+  const init: RequestInit = { method, headers }
+  if (body !== undefined) {
+    headers["content-type"] = "application/json"
+    init.body = JSON.stringify(body)
+  }
+  let response: Response
+  try {
+    response = await fetchFn(path, init)
+  } catch {
+    throw new ApiError(0, "the server is unreachable")
+  }
+  const text = await response.text()
+  let payload: unknown = null
+  if (text) {
+    try {
+      payload = JSON.parse(text)
+    } catch {
+      payload = null
+    }
+  }
+  if (!response.ok) {
+    const error = errorFrom(response.status, payload)
+    if (response.status === 401 && error.code !== null && SIGNED_OUT_CODES.includes(error.code)) signedOut()
+    throw error
+  }
+  return parse(payload)
+}
+
+const nothing = (): void => undefined
+
+export interface Api {
+  health(): Promise<Health>
+  listMachines(): Promise<Machine[]>
+  getMachine(id: number): Promise<Machine>
+  createMachine(input: MachineInput): Promise<Machine>
+  updateMachine(id: number, input: MachineInput): Promise<Machine>
+  /** With `removeLine`, lan-coders' line is removed from the machine first. */
+  deleteMachine(id: number, removeLine?: boolean): Promise<void>
+  wakeMachine(id: number): Promise<WakeReport>
+  checkMachine(id: number): Promise<Machine>
+  sleepMachine(id: number): Promise<void>
+  getSsh(id: number): Promise<Enrollment>
+  scanHostKey(id: number): Promise<Enrollment>
+  /** Pins the fetched host key; `fingerprint` is the one the user compared. */
+  pinHostKey(id: number, fingerprint: string): Promise<Enrollment>
+  detect(id: number): Promise<Enrollment>
+  rotateKey(id: number): Promise<Rotation>
+  resetKey(id: number): Promise<Enrollment>
+  listSessions(id: number): Promise<TmuxSession[]>
+  /** Starts a detached session running the SSH user's shell, or a profile's program. */
+  createSession(id: number, session: NewSession): Promise<TmuxSession>
+  /** Ends the session and everything running in it. */
+  killSession(id: number, name: string): Promise<void>
+  /** Runs an exited agent again, in the same session. */
+  restartSession(id: number, name: string): Promise<void>
+  /** The links on the session's screen and in its recent scrollback, latest first. */
+  sessionLinks(id: number, name: string): Promise<string[]>
+  listProfiles(): Promise<Profile[]>
+  getProfile(id: number): Promise<Profile>
+  createProfile(input: ProfileInput): Promise<Profile>
+  updateProfile(id: number, input: ProfileInput): Promise<Profile>
+  /** Built-in profiles cannot be deleted (409 `builtin_profile`). */
+  deleteProfile(id: number): Promise<void>
+  /** Puts a built-in profile back as lan-coders ships it. */
+  resetProfile(id: number): Promise<Profile>
+  /** Whether this browser is signed in, and the gateway's clock. */
+  authState(): Promise<AuthState>
+  /** Spends the setup link's token; this browser gets the secret to enroll. */
+  claimSetup(token: string): Promise<TotpEnrollment>
+  setupEnrollment(): Promise<TotpEnrollment>
+  /** A code from the new secret ends setup; this browser becomes the first device. */
+  confirmSetup(code: string, device: string): Promise<Device>
+  signIn(code: string, device: string): Promise<Device>
+  /** Forgets this device. */
+  signOut(): Promise<void>
+  listDevices(): Promise<DeviceList>
+  /** Needs a code entered now. */
+  revokeDevice(id: number, code: string): Promise<void>
+  /** A new secret to enroll (needs a code from the current one); the old one works until it is confirmed. */
+  startReplace(code: string): Promise<TotpEnrollment>
+  replaceEnrollment(): Promise<TotpEnrollment>
+  /** A code from the new secret makes it the secret. */
+  confirmReplace(code: string): Promise<void>
+  /** The tunnel: its settings, key pairs, state and self-check. */
+  getTunnel(): Promise<TunnelView>
+  /** What an intergate dashboard's `/client.json` says (the gateway asks it). */
+  discoverTunnel(dashboard: string): Promise<GateInfo>
+  /** A sish server's host key, for the user to compare. */
+  scanTunnel(server: string): Promise<ScannedHostKey>
+  /** Sets the tunnel up, or changes it; needs a code entered now. */
+  saveTunnel(input: TunnelInput, code: string): Promise<TunnelView>
+  /** Needs a code entered now. */
+  removeTunnel(code: string): Promise<TunnelView>
+  /** Turning TOTP off for the tunnel needs a code entered now. */
+  setTunnelTotp(on: boolean, code?: string): Promise<TunnelView>
+  retryTunnel(): Promise<TunnelView>
+  /** Runs the self-check now. */
+  checkTunnel(): Promise<TunnelCheck>
+  /** A new key pair, to add to the subdomain next to the one in use. */
+  newTunnelKey(): Promise<TunnelView>
+  /** Reconnects with the new key; 409 `key_refused` if the server does not take it. */
+  tryTunnelKey(): Promise<TunnelView>
+  discardTunnelKey(): Promise<TunnelView>
+  /** Called when a request finds this browser signed out (or lan-coders not set up). */
+  onSignedOut(listener: () => void): () => void
+}
+
+const device = (value: unknown) => {
+  if (typeof value !== "object" || value === null) throw new Error("unexpected response from the server: no device")
+  return parseDevice((value as { device?: unknown }).device)
+}
+
+export function createApi(rawFetch: Fetch = browserFetch): Api {
+  const listeners = new Set<() => void>()
+  const signedOut = () => {
+    for (const listener of listeners) listener()
+  }
+  // Every request reports finding this browser signed out.
+  const call = <T>(method: string, path: string, parse: (value: unknown) => T, body?: unknown) =>
+    send(rawFetch, method, path, parse, body, signedOut)
+  const machine = (id: number) => `/api/machines/${encodeURIComponent(String(id))}`
+  const session = (id: number, name: string) => `${machine(id)}/sessions/${encodeURIComponent(name)}`
+  const profile = (id: number) => `/api/profiles/${encodeURIComponent(String(id))}`
+  return {
+    health: () => call("GET", "/api/health", parseHealth),
+    listMachines: () => call("GET", "/api/machines", parseMachines),
+    getMachine: (id) => call("GET", machine(id), parseMachine),
+    createMachine: (input) => call("POST", "/api/machines", parseMachine, input),
+    updateMachine: (id, input) => call("PUT", machine(id), parseMachine, input),
+    deleteMachine: (id, removeLine = false) =>
+      call("DELETE", removeLine ? `${machine(id)}?remove_line=true` : machine(id), nothing),
+    wakeMachine: (id) => call("POST", `${machine(id)}/wake`, parseWakeReport),
+    checkMachine: (id) => call("POST", `${machine(id)}/check`, parseMachine),
+    sleepMachine: (id) => call("POST", `${machine(id)}/sleep`, nothing),
+    getSsh: (id) => call("GET", `${machine(id)}/ssh`, parseEnrollment),
+    scanHostKey: (id) => call("POST", `${machine(id)}/ssh/scan`, parseEnrollment),
+    pinHostKey: (id, fingerprint) =>
+      call("POST", `${machine(id)}/ssh/pin`, parseEnrollment, { fingerprint }),
+    detect: (id) => call("POST", `${machine(id)}/ssh/detect`, parseEnrollment),
+    rotateKey: (id) => call("POST", `${machine(id)}/ssh/rotate`, parseRotation),
+    resetKey: (id) => call("POST", `${machine(id)}/ssh/reset`, parseEnrollment),
+    listSessions: (id) => call("GET", `${machine(id)}/sessions`, parseSessions),
+    createSession: (id, { name, profile = null, folder = null }) =>
+      call("POST", `${machine(id)}/sessions`, parseSession, { name, profile, folder }),
+    killSession: (id, name) => call("DELETE", session(id, name), nothing),
+    restartSession: (id, name) => call("POST", `${session(id, name)}/restart`, nothing),
+    sessionLinks: (id, name) => call("GET", `${session(id, name)}/links`, parseLinks),
+    listProfiles: () => call("GET", "/api/profiles", parseProfiles),
+    getProfile: (id) => call("GET", profile(id), parseProfile),
+    createProfile: (input) => call("POST", "/api/profiles", parseProfile, input),
+    updateProfile: (id, input) => call("PUT", profile(id), parseProfile, input),
+    deleteProfile: (id) => call("DELETE", profile(id), nothing),
+    resetProfile: (id) => call("POST", `${profile(id)}/reset`, parseProfile),
+    authState: () => call("GET", "/api/auth", parseAuthState),
+    claimSetup: (token) => call("POST", "/api/auth/setup/claim", parseTotpEnrollment, { token }),
+    setupEnrollment: () => call("GET", "/api/auth/setup", parseTotpEnrollment),
+    confirmSetup: (code, name) => call("POST", "/api/auth/setup/confirm", device, { code, device: name }),
+    signIn: (code, name) => call("POST", "/api/auth/sign-in", device, { code, device: name }),
+    signOut: () => call("POST", "/api/auth/sign-out", nothing),
+    listDevices: () => call("GET", "/api/devices", parseDeviceList),
+    revokeDevice: (id, code) =>
+      call("POST", `/api/devices/${encodeURIComponent(String(id))}/revoke`, nothing, { code }),
+    startReplace: (code) => call("POST", "/api/totp/replace", parseTotpEnrollment, { code }),
+    replaceEnrollment: () => call("GET", "/api/totp/replace", parseTotpEnrollment),
+    confirmReplace: (code) => call("POST", "/api/totp/replace/confirm", nothing, { code }),
+    getTunnel: () => call("GET", "/api/tunnel", parseTunnelView),
+    discoverTunnel: (dashboard) => call("POST", "/api/tunnel/discover", parseGateInfo, { dashboard }),
+    scanTunnel: (server) => call("POST", "/api/tunnel/scan", parseScan, { server }),
+    saveTunnel: (input, code) => call("PUT", "/api/tunnel", parseTunnelView, { ...input, code }),
+    removeTunnel: (code) => call("DELETE", "/api/tunnel", parseTunnelView, { code }),
+    setTunnelTotp: (on, code) =>
+      call("POST", "/api/tunnel/totp", parseTunnelView, code === undefined ? { on } : { on, code }),
+    retryTunnel: () => call("POST", "/api/tunnel/retry", parseTunnelView),
+    checkTunnel: () => call("POST", "/api/tunnel/check", parseCheck),
+    newTunnelKey: () => call("POST", "/api/tunnel/key/next", parseTunnelView),
+    tryTunnelKey: () => call("POST", "/api/tunnel/key/next/try", parseTunnelView),
+    discardTunnelKey: () => call("DELETE", "/api/tunnel/key/next", parseTunnelView),
+    onSignedOut: (listener) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+  }
+}
+
+/** Reads `GET /api/health`. */
+export function fetchHealth(fetchFn: Fetch = browserFetch): Promise<Health> {
+  return createApi(fetchFn).health()
+}

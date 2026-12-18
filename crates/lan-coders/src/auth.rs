@@ -1,0 +1,1028 @@
+//! Access control: the TOTP secret, first-run setup, devices and their
+//! cookies (STACK.md, security invariants 2 to 5).
+//!
+//! Everything lives in the database (mode 0600), so `lan-coders setup-url`
+//! and `lan-coders totp reset`, run as other processes, act on the running
+//! server at its next request.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+
+use hmac::{Hmac, KeyInit, Mac};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use tokio::sync::{Mutex, broadcast};
+
+use crate::db::{Db, DbError, set_setting, setting};
+use crate::totp::{self, Limiter};
+
+/// The device cookie's name. `__Host-`: browsers keep it only if it is
+/// `Secure`, has `Path=/` and no `Domain`, so another subdomain of the tunnel
+/// server cannot set one for us.
+pub const COOKIE: &str = "__Host-lan-coders";
+/// The cookie of the browser that opened the setup link, until it enrolls.
+pub const SETUP_COOKIE: &str = "__Host-lan-coders-setup";
+/// The most browsers keep a cookie: 400 days.
+pub const COOKIE_MAX_AGE: i64 = 400 * 24 * 3600;
+/// A device not used for this long stops working.
+pub const DEVICE_IDLE_LIMIT: i64 = 30 * 24 * 3600;
+/// "Last seen" is written at most this often, to spare the SD card.
+pub const LAST_SEEN_EVERY: i64 = 600;
+/// An enrollment (setup, or a new secret) must be confirmed within this.
+pub const PENDING_LIFETIME: i64 = 3600;
+pub const MAX_DEVICE_NAME: usize = 60;
+/// The setting that, set to `off`, lets the tunnel through without TOTP.
+const TUNNEL_TOTP: &str = "tunnel_totp";
+
+/// Wall-clock time in Unix seconds. Tests move it forward to reach the next
+/// TOTP step.
+#[derive(Clone, Debug, Default)]
+pub struct Clock {
+    offset: Arc<AtomicI64>,
+}
+
+impl Clock {
+    pub fn now(&self) -> i64 {
+        crate::db::unix_now() + self.offset.load(Ordering::Relaxed)
+    }
+
+    /// Moves this clock (and its clones) forward, for tests.
+    pub fn advance(&self, seconds: i64) {
+        self.offset.fetch_add(seconds, Ordering::Relaxed);
+    }
+}
+
+/// Which listener a request came through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Via {
+    Lan,
+    Tunnel,
+}
+
+impl Via {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Via::Lan => "lan",
+            Via::Tunnel => "tunnel",
+        }
+    }
+
+    fn parse(value: &str) -> Via {
+        if value == "tunnel" {
+            Via::Tunnel
+        } else {
+            Via::Lan
+        }
+    }
+}
+
+/// A signed-in browser.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Device {
+    pub id: i64,
+    pub name: String,
+    /// The listener it signed in through.
+    pub via: Via,
+    pub created_at: i64,
+    pub last_seen_at: i64,
+}
+
+#[derive(Debug)]
+pub enum AuthError {
+    Db(DbError),
+    /// TOTP is not enrolled yet: only setup is possible.
+    NotSetUp,
+    /// TOTP is enrolled: setup is over.
+    AlreadySetUp,
+    /// The setup link is wrong, used, or replaced by a newer one.
+    BadSetupLink,
+    /// No enrollment is waiting for this browser, or it is too old.
+    NoEnrollment,
+    /// A wrong code; `locked_until` if this failure started a lockout.
+    WrongCode {
+        locked_until: Option<i64>,
+    },
+    /// Too many wrong codes: no code is checked until then.
+    LockedOut {
+        until: i64,
+    },
+    /// A device name the rules refuse.
+    BadName(&'static str),
+}
+
+impl From<DbError> for AuthError {
+    fn from(error: DbError) -> Self {
+        AuthError::Db(error)
+    }
+}
+
+impl From<rusqlite::Error> for AuthError {
+    fn from(error: rusqlite::Error) -> Self {
+        AuthError::Db(DbError::Sqlite(error))
+    }
+}
+
+impl std::fmt::Display for AuthError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AuthError::Db(error) => write!(f, "{error}"),
+            AuthError::NotSetUp => write!(f, "lan-coders is not set up yet"),
+            AuthError::AlreadySetUp => write!(f, "lan-coders is already set up"),
+            AuthError::BadSetupLink => write!(
+                f,
+                "this setup link is not valid: it was used, or a newer one replaced it"
+            ),
+            AuthError::NoEnrollment => write!(f, "no enrollment is waiting: start again"),
+            AuthError::WrongCode { .. } => write!(f, "wrong code"),
+            AuthError::LockedOut { .. } => write!(f, "too many wrong codes"),
+            AuthError::BadName(rule) => write!(f, "{rule}"),
+        }
+    }
+}
+
+impl std::error::Error for AuthError {}
+
+/// What a browser gets when a code makes it a device: the cookie's value.
+#[derive(Debug)]
+pub struct SignedIn {
+    pub device: Device,
+    pub cookie: String,
+}
+
+/// An enrollment waiting for its first code.
+#[derive(Debug)]
+pub struct Enrollment {
+    pub secret: Vec<u8>,
+    pub created_at: i64,
+}
+
+/// The access-control state the handlers share.
+#[derive(Clone)]
+pub struct Auth {
+    db: Db,
+    clock: Clock,
+    /// The failure limit, held while a code is checked and its step stored,
+    /// so two requests cannot both use one code.
+    limiter: Arc<Mutex<Limiter>>,
+    revoked: broadcast::Sender<i64>,
+    /// Labels the secret in authenticator apps.
+    label: Arc<str>,
+}
+
+impl Auth {
+    pub fn new(db: Db, clock: Clock, label: &str) -> Self {
+        Auth {
+            db,
+            clock,
+            limiter: Arc::default(),
+            revoked: broadcast::channel(64).0,
+            label: Arc::from(label),
+        }
+    }
+
+    pub fn clock(&self) -> &Clock {
+        &self.clock
+    }
+
+    pub fn now(&self) -> i64 {
+        self.clock.now()
+    }
+
+    /// The ids of devices revoked from now on (open terminals close on them).
+    pub fn revocations(&self) -> broadcast::Receiver<i64> {
+        self.revoked.subscribe()
+    }
+
+    /// When the failure limit lets codes in again, if it is locked now.
+    pub async fn locked_until(&self) -> Option<i64> {
+        self.limiter.lock().await.check(self.now()).err()
+    }
+
+    pub async fn is_set_up(&self) -> Result<bool, AuthError> {
+        Ok(self
+            .db
+            .call(|connection| Ok::<_, DbError>(setting(connection, "totp_secret")?.is_some()))
+            .await?)
+    }
+
+    /// A new setup token (for the link), replacing any earlier one.
+    /// Refused once TOTP is enrolled.
+    pub async fn new_setup_token(&self) -> Result<String, AuthError> {
+        let token = random_hex(32);
+        let hash = sha256_hex(token.as_bytes());
+        self.db
+            .call(move |connection| {
+                let transaction = connection.transaction().map_err(DbError::from)?;
+                if setting(&transaction, "totp_secret")?.is_some() {
+                    return Err(AuthError::AlreadySetUp);
+                }
+                set_setting(&transaction, "setup_token_hash", &hash)?;
+                transaction.execute("DELETE FROM totp_pending WHERE purpose = 'setup'", [])?;
+                transaction.commit()?;
+                Ok(())
+            })
+            .await?;
+        Ok(token)
+    }
+
+    /// Spends the setup token: the browser that had it gets a setup session
+    /// (the value of its setup cookie) and a secret to enroll.
+    pub async fn claim_setup(&self, token: &str) -> Result<String, AuthError> {
+        let hash = sha256_hex(token.as_bytes());
+        let session = random_hex(32);
+        let session_hash = sha256_hex(session.as_bytes());
+        let now = self.now();
+        self.db
+            .call(move |connection| {
+                let transaction = connection.transaction().map_err(DbError::from)?;
+                if setting(&transaction, "totp_secret")?.is_some() {
+                    return Err(AuthError::AlreadySetUp);
+                }
+                let stored = setting(&transaction, "setup_token_hash")?;
+                if !stored.is_some_and(|stored| {
+                    totp::constant_time_eq(stored.as_bytes(), hash.as_bytes())
+                }) {
+                    return Err(AuthError::BadSetupLink);
+                }
+                transaction.execute("DELETE FROM settings WHERE name = 'setup_token_hash'", [])?;
+                transaction.execute(
+                    "INSERT OR REPLACE INTO totp_pending (purpose, secret, session_hash, device_id, created_at) \
+                     VALUES ('setup', ?1, ?2, NULL, ?3)",
+                    params![totp::generate_secret(), session_hash, now],
+                )?;
+                transaction.commit()?;
+                Ok(())
+            })
+            .await?;
+        Ok(session)
+    }
+
+    /// The enrollment the setup session `session` holds.
+    pub async fn setup_enrollment(&self, session: &str) -> Result<Enrollment, AuthError> {
+        let hash = sha256_hex(session.as_bytes());
+        let now = self.now();
+        self.db
+            .call(move |connection| {
+                if setting(connection, "totp_secret")?.is_some() {
+                    return Err(AuthError::AlreadySetUp);
+                }
+                pending(connection, "setup", now)?
+                    .filter(|(_, stored, _)| {
+                        stored.as_deref().is_some_and(|stored| {
+                            totp::constant_time_eq(stored.as_bytes(), hash.as_bytes())
+                        })
+                    })
+                    .map(|(enrollment, _, _)| enrollment)
+                    .ok_or(AuthError::NoEnrollment)
+            })
+            .await
+    }
+
+    /// Completes setup with a code from the new secret: it becomes the
+    /// secret, and this browser the first device.
+    pub async fn confirm_setup(
+        &self,
+        session: &str,
+        code: &str,
+        name: &str,
+        via: Via,
+    ) -> Result<SignedIn, AuthError> {
+        let name = device_name(name)?;
+        let enrollment = self.setup_enrollment(session).await?;
+        let mut limiter = self.limiter.lock().await;
+        let now = self.now();
+        let step = self.check_code(&mut limiter, &enrollment.secret, code, None, now)?;
+        let secret = enrollment.secret;
+        let signed_in = self
+            .db
+            .call(move |connection| {
+                let transaction = connection.transaction().map_err(DbError::from)?;
+                if setting(&transaction, "totp_secret")?.is_some() {
+                    return Err(AuthError::AlreadySetUp);
+                }
+                set_setting(&transaction, "totp_secret", &hex(&secret))?;
+                set_setting(&transaction, "totp_last_step", &step.to_string())?;
+                transaction.execute("DELETE FROM totp_pending", [])?;
+                let signed_in = create_device(&transaction, &name, via, now)?;
+                transaction.commit()?;
+                Ok(signed_in)
+            })
+            .await?;
+        limiter.succeeded();
+        tracing::info!(
+            device = signed_in.device.id,
+            via = via.as_str(),
+            "TOTP set up"
+        );
+        Ok(signed_in)
+    }
+
+    /// Signs a browser in with a code: it becomes a new device.
+    pub async fn sign_in(&self, code: &str, name: &str, via: Via) -> Result<SignedIn, AuthError> {
+        let name = device_name(name)?;
+        self.verify_code(code).await?;
+        let now = self.now();
+        let signed_in = self
+            .db
+            .call(move |connection| {
+                let transaction = connection.transaction().map_err(DbError::from)?;
+                let signed_in = create_device(&transaction, &name, via, now)?;
+                transaction.commit()?;
+                Ok::<_, AuthError>(signed_in)
+            })
+            .await?;
+        tracing::info!(
+            device = signed_in.device.id,
+            via = via.as_str(),
+            "signed in"
+        );
+        Ok(signed_in)
+    }
+
+    /// Checks a code against the secret, as a sign-in does: for the fresh
+    /// code sensitive changes need. It counts toward the limit, and its step
+    /// cannot be used again.
+    pub async fn verify_code(&self, code: &str) -> Result<(), AuthError> {
+        let mut limiter = self.limiter.lock().await;
+        let now = self.now();
+        if let Err(until) = limiter.check(now) {
+            return Err(AuthError::LockedOut { until });
+        }
+        let (secret, last_step) = self
+            .db
+            .call(|connection| {
+                let secret = setting(connection, "totp_secret")?;
+                let last = setting(connection, "totp_last_step")?.and_then(|s| s.parse().ok());
+                Ok::<_, DbError>((secret, last))
+            })
+            .await?;
+        let secret = secret
+            .and_then(|secret| unhex(&secret))
+            .ok_or(AuthError::NotSetUp)?;
+        let step = self.check_code(&mut limiter, &secret, code, last_step, now)?;
+        self.db
+            .call(move |connection| {
+                set_setting(connection, "totp_last_step", &step.to_string())?;
+                Ok::<_, DbError>(())
+            })
+            .await?;
+        limiter.succeeded();
+        Ok(())
+    }
+
+    /// Checks `code` with the limiter held; counts a failure.
+    fn check_code(
+        &self,
+        limiter: &mut Limiter,
+        secret: &[u8],
+        code: &str,
+        last_step: Option<i64>,
+        now: i64,
+    ) -> Result<i64, AuthError> {
+        if let Err(until) = limiter.check(now) {
+            return Err(AuthError::LockedOut { until });
+        }
+        match totp::accepted_step(secret, code.trim(), now, last_step) {
+            Some(step) => Ok(step),
+            None => {
+                let locked_until = limiter.failed(now);
+                tracing::warn!(failures = limiter.failures(), "wrong TOTP code");
+                if let Some(until) = locked_until {
+                    tracing::warn!(
+                        seconds = until - now,
+                        failures = limiter.failures(),
+                        "TOTP locked out"
+                    );
+                }
+                Err(AuthError::WrongCode { locked_until })
+            }
+        }
+    }
+
+    /// The device a cookie names, if the cookie is genuine and the device
+    /// still exists and was used recently.
+    pub async fn device(&self, cookie: &str) -> Result<Option<Device>, AuthError> {
+        let Some((id, nonce, signature)) = parse_cookie(cookie) else {
+            return Ok(None);
+        };
+        let now = self.now();
+        let nonce_hash = sha256_hex(nonce.as_bytes());
+        let signed = format!("{id}.{nonce}");
+        let signature = signature.to_string();
+        self.db
+            .call(move |connection| {
+                let key = cookie_key(connection)?;
+                if !totp::constant_time_eq(sign(&key, &signed).as_bytes(), signature.as_bytes()) {
+                    return Ok(None);
+                }
+                let row = connection
+                    .query_row(
+                        "SELECT id, name, via, created_at, last_seen_at, token_hash FROM devices WHERE id = ?1",
+                        [id],
+                        |row| {
+                            Ok((
+                                Device {
+                                    id: row.get(0)?,
+                                    name: row.get(1)?,
+                                    via: Via::parse(&row.get::<_, String>(2)?),
+                                    created_at: row.get(3)?,
+                                    last_seen_at: row.get(4)?,
+                                },
+                                row.get::<_, String>(5)?,
+                            ))
+                        },
+                    )
+                    .optional()?;
+                let Some((mut device, stored)) = row else {
+                    return Ok(None);
+                };
+                if !totp::constant_time_eq(stored.as_bytes(), nonce_hash.as_bytes()) {
+                    return Ok(None);
+                }
+                if now - device.last_seen_at > DEVICE_IDLE_LIMIT {
+                    connection.execute("DELETE FROM devices WHERE id = ?1", [device.id])?;
+                    tracing::info!(device = device.id, "device expired: unused for 30 days");
+                    return Ok(None);
+                }
+                if now - device.last_seen_at >= LAST_SEEN_EVERY {
+                    connection.execute(
+                        "UPDATE devices SET last_seen_at = ?2 WHERE id = ?1",
+                        params![device.id, now],
+                    )?;
+                    device.last_seen_at = now;
+                }
+                Ok(Some(device))
+            })
+            .await
+    }
+
+    /// Whether device `id` still exists: open terminals check it now and then.
+    pub async fn is_device(&self, id: i64) -> Result<bool, AuthError> {
+        self.db
+            .call(move |connection| {
+                Ok::<_, AuthError>(
+                    connection
+                        .query_row("SELECT 1 FROM devices WHERE id = ?1", [id], |_| Ok(()))
+                        .optional()?
+                        .is_some(),
+                )
+            })
+            .await
+    }
+
+    /// Whether requests through `via` need a device. Always on the LAN.
+    /// Whether a request that came `via` needs a signed-in device: always on
+    /// the LAN; over the tunnel unless the user turned that off (invariant 1).
+    pub async fn totp_required(&self, via: Via) -> bool {
+        match via {
+            Via::Lan => true,
+            Via::Tunnel => self.tunnel_totp().await,
+        }
+    }
+
+    /// Whether TOTP applies over the tunnel. Read from the database each
+    /// time, so `lan-coders totp reset` in another process counts at once;
+    /// when the database fails, it applies.
+    pub async fn tunnel_totp(&self) -> bool {
+        !matches!(
+            self.db.setting(TUNNEL_TOTP).await,
+            Ok(Some(value)) if value == "off"
+        )
+    }
+
+    /// Turns TOTP over the tunnel on or off. Callers ask for a fresh code
+    /// first when turning it off (invariant 4).
+    pub async fn set_tunnel_totp(&self, on: bool) -> Result<(), AuthError> {
+        self.db
+            .call(move |connection| {
+                if on {
+                    connection.execute("DELETE FROM settings WHERE name = ?1", [TUNNEL_TOTP])?;
+                } else {
+                    set_setting(connection, TUNNEL_TOTP, "off")?;
+                }
+                Ok::<_, AuthError>(())
+            })
+            .await?;
+        tracing::info!(on, "TOTP over the tunnel changed");
+        Ok(())
+    }
+
+    pub async fn devices(&self) -> Result<Vec<Device>, AuthError> {
+        let oldest = self.now() - DEVICE_IDLE_LIMIT;
+        self.db
+            .call(move |connection| {
+                connection.execute("DELETE FROM devices WHERE last_seen_at < ?1", [oldest])?;
+                let mut statement = connection.prepare(
+                    "SELECT id, name, via, created_at, last_seen_at FROM devices ORDER BY last_seen_at DESC, id",
+                )?;
+                let devices = statement
+                    .query_map([], |row| {
+                        Ok(Device {
+                            id: row.get(0)?,
+                            name: row.get(1)?,
+                            via: Via::parse(&row.get::<_, String>(2)?),
+                            created_at: row.get(3)?,
+                            last_seen_at: row.get(4)?,
+                        })
+                    })?
+                    .collect::<Result<_, _>>()?;
+                Ok(devices)
+            })
+            .await
+    }
+
+    /// Removes a device; its next request, and its open terminals, fail.
+    /// `false` if there was none.
+    pub async fn revoke(&self, id: i64) -> Result<bool, AuthError> {
+        let removed = self
+            .db
+            .call(move |connection| {
+                Ok::<_, AuthError>(
+                    connection.execute("DELETE FROM devices WHERE id = ?1", [id])? > 0,
+                )
+            })
+            .await?;
+        if removed {
+            let _ = self.revoked.send(id);
+            tracing::info!(device = id, "device revoked");
+        }
+        Ok(removed)
+    }
+
+    /// Starts replacing the secret, for `device`, which entered a fresh code
+    /// already: a new secret to enroll, which replaces the old one only once
+    /// a code from it is entered.
+    pub async fn start_replace(&self, device: i64) -> Result<(), AuthError> {
+        let now = self.now();
+        self.db
+            .call(move |connection| {
+                connection.execute(
+                    "INSERT OR REPLACE INTO totp_pending (purpose, secret, session_hash, device_id, created_at) \
+                     VALUES ('replace', ?1, NULL, ?2, ?3)",
+                    params![totp::generate_secret(), device, now],
+                )?;
+                Ok::<_, AuthError>(())
+            })
+            .await
+    }
+
+    /// The new secret `device` is enrolling.
+    pub async fn replace_enrollment(&self, device: i64) -> Result<Enrollment, AuthError> {
+        let now = self.now();
+        self.db
+            .call(move |connection| {
+                pending(connection, "replace", now)?
+                    .filter(|(_, _, owner)| *owner == Some(device))
+                    .map(|(enrollment, _, _)| enrollment)
+                    .ok_or(AuthError::NoEnrollment)
+            })
+            .await
+    }
+
+    /// Completes the replacement with a code from the new secret. Devices
+    /// stay signed in.
+    pub async fn confirm_replace(&self, device: i64, code: &str) -> Result<(), AuthError> {
+        let enrollment = self.replace_enrollment(device).await?;
+        let mut limiter = self.limiter.lock().await;
+        let now = self.now();
+        let step = self.check_code(&mut limiter, &enrollment.secret, code, None, now)?;
+        let secret = enrollment.secret;
+        self.db
+            .call(move |connection| {
+                let transaction = connection.transaction().map_err(DbError::from)?;
+                set_setting(&transaction, "totp_secret", &hex(&secret))?;
+                set_setting(&transaction, "totp_last_step", &step.to_string())?;
+                transaction.execute("DELETE FROM totp_pending WHERE purpose = 'replace'", [])?;
+                transaction.commit()?;
+                Ok::<_, AuthError>(())
+            })
+            .await?;
+        limiter.succeeded();
+        tracing::info!(device, "TOTP secret replaced");
+        Ok(())
+    }
+
+    /// `lan-coders totp reset`: removes the secret and every device, turns
+    /// TOTP over the tunnel back on, and goes back to first-run setup.
+    /// Returns how many devices it removed.
+    pub async fn reset(&self) -> Result<usize, AuthError> {
+        self.db
+            .call(|connection| {
+                let transaction = connection.transaction().map_err(DbError::from)?;
+                transaction.execute(
+                    // TOTP over the tunnel comes back on: without a secret, nothing
+                    // but the setup page may be served (invariant 2).
+                    "DELETE FROM settings WHERE name IN \
+                     ('totp_secret', 'totp_last_step', 'setup_token_hash', 'tunnel_totp')",
+                    [],
+                )?;
+                transaction.execute("DELETE FROM totp_pending", [])?;
+                let devices = transaction.execute("DELETE FROM devices", [])?;
+                transaction.commit()?;
+                Ok::<_, AuthError>(devices)
+            })
+            .await
+    }
+
+    /// What labels the secret in authenticator apps.
+    pub fn otpauth_uri(&self, secret: &[u8]) -> String {
+        totp::otpauth_uri(secret, &self.label)
+    }
+}
+
+/// A device name: trimmed, 1 to 60 characters, on one line.
+pub fn device_name(name: &str) -> Result<String, AuthError> {
+    let name = name.trim();
+    if name.is_empty()
+        || name.chars().count() > MAX_DEVICE_NAME
+        || name.chars().any(char::is_control)
+    {
+        return Err(AuthError::BadName(
+            "a device name is 1 to 60 characters, on one line",
+        ));
+    }
+    Ok(name.to_string())
+}
+
+fn create_device(
+    connection: &Connection,
+    name: &str,
+    via: Via,
+    now: i64,
+) -> Result<SignedIn, AuthError> {
+    let nonce = random_hex(32);
+    connection.execute(
+        "INSERT INTO devices (name, token_hash, via, created_at, last_seen_at) VALUES (?1, ?2, ?3, ?4, ?4)",
+        params![name, sha256_hex(nonce.as_bytes()), via.as_str(), now],
+    )?;
+    let id = connection.last_insert_rowid();
+    let key = cookie_key(connection)?;
+    let signed = format!("{id}.{nonce}");
+    let cookie = format!("{signed}.{}", sign(&key, &signed));
+    Ok(SignedIn {
+        device: Device {
+            id,
+            name: name.to_string(),
+            via,
+            created_at: now,
+            last_seen_at: now,
+        },
+        cookie,
+    })
+}
+
+/// `<id>.<nonce>.<signature>`, with a hex nonce and signature.
+fn parse_cookie(value: &str) -> Option<(i64, &str, &str)> {
+    let mut parts = value.split('.');
+    let id = parts.next()?.parse::<i64>().ok().filter(|id| *id > 0)?;
+    let nonce = parts.next()?;
+    let signature = parts.next()?;
+    let hex_of =
+        |text: &str, len: usize| text.len() == len && text.bytes().all(|b| b.is_ascii_hexdigit());
+    (parts.next().is_none() && hex_of(nonce, 64) && hex_of(signature, 64))
+        .then_some((id, nonce, signature))
+}
+
+fn sign(key: &[u8], text: &str) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC takes keys of any length");
+    mac.update(text.as_bytes());
+    hex(&mac.finalize().into_bytes())
+}
+
+/// The key that signs device cookies, made the first time it is needed.
+fn cookie_key(connection: &Connection) -> Result<Vec<u8>, DbError> {
+    if let Some(key) = setting(connection, "cookie_key")?.and_then(|key| unhex(&key)) {
+        return Ok(key);
+    }
+    let key = random_hex(32);
+    connection.execute(
+        "INSERT OR IGNORE INTO settings (name, value) VALUES ('cookie_key', ?1)",
+        [&key],
+    )?;
+    // Another process may have made one first: use whichever is stored.
+    setting(connection, "cookie_key")?
+        .and_then(|key| unhex(&key))
+        .ok_or(DbError::Corrupt("cookie_key".into()))
+}
+
+type Pending = (Enrollment, Option<String>, Option<i64>);
+
+/// The pending enrollment for `purpose`, unless it is too old.
+fn pending(connection: &Connection, purpose: &str, now: i64) -> Result<Option<Pending>, DbError> {
+    let row = connection
+        .query_row(
+            "SELECT secret, session_hash, device_id, created_at FROM totp_pending WHERE purpose = ?1",
+            [purpose],
+            |row| {
+                Ok((
+                    Enrollment {
+                        secret: row.get(0)?,
+                        created_at: row.get(3)?,
+                    },
+                    row.get(1)?,
+                    row.get(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    Ok(row.filter(|(enrollment, _, _): &Pending| now - enrollment.created_at <= PENDING_LIFETIME))
+}
+
+pub fn random_hex(bytes: usize) -> String {
+    let mut buffer = vec![0u8; bytes];
+    getrandom::fill(&mut buffer).expect("the OS random number generator");
+    hex(&buffer)
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn auth() -> Auth {
+        Auth::new(Db::open_in_memory().unwrap(), Clock::default(), "test-gw")
+    }
+
+    async fn current_code(auth: &Auth, secret: &[u8]) -> String {
+        totp::code(secret, totp::step_at(auth.now()))
+    }
+
+    /// Sets up TOTP as the setup page does; returns the secret and the
+    /// first device's cookie.
+    async fn set_up(auth: &Auth) -> (Vec<u8>, SignedIn) {
+        let token = auth.new_setup_token().await.unwrap();
+        let session = auth.claim_setup(&token).await.unwrap();
+        let secret = auth.setup_enrollment(&session).await.unwrap().secret;
+        let code = current_code(auth, &secret).await;
+        let signed_in = auth
+            .confirm_setup(&session, &code, "phone", Via::Lan)
+            .await
+            .unwrap();
+        (secret, signed_in)
+    }
+
+    #[tokio::test]
+    async fn setup_link_works_once_and_a_new_one_replaces_it() {
+        let auth = auth();
+        assert!(!auth.is_set_up().await.unwrap());
+        let first = auth.new_setup_token().await.unwrap();
+        let second = auth.new_setup_token().await.unwrap();
+        assert!(matches!(
+            auth.claim_setup(&first).await,
+            Err(AuthError::BadSetupLink)
+        ));
+        let session = auth.claim_setup(&second).await.unwrap();
+        assert!(matches!(
+            auth.claim_setup(&second).await,
+            Err(AuthError::BadSetupLink)
+        ));
+        // The enrollment is kept for this browser only.
+        let secret = auth.setup_enrollment(&session).await.unwrap().secret;
+        assert_eq!(secret.len(), totp::SECRET_BYTES);
+        assert!(matches!(
+            auth.setup_enrollment("other").await,
+            Err(AuthError::NoEnrollment)
+        ));
+        // A wrong code does not complete it.
+        let wrong = if current_code(&auth, &secret).await == "000000" {
+            "111111"
+        } else {
+            "000000"
+        };
+        assert!(matches!(
+            auth.confirm_setup(&session, wrong, "phone", Via::Lan).await,
+            Err(AuthError::WrongCode { locked_until: None })
+        ));
+        assert!(!auth.is_set_up().await.unwrap());
+        let code = current_code(&auth, &secret).await;
+        let signed_in = auth
+            .confirm_setup(&session, &code, " phone ", Via::Lan)
+            .await
+            .unwrap();
+        assert_eq!(signed_in.device.name, "phone");
+        assert!(auth.is_set_up().await.unwrap());
+        // Setup is over.
+        assert!(matches!(
+            auth.new_setup_token().await,
+            Err(AuthError::AlreadySetUp)
+        ));
+        assert!(matches!(
+            auth.setup_enrollment(&session).await,
+            Err(AuthError::AlreadySetUp)
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_old_enrollment_is_dropped() {
+        let auth = auth();
+        let token = auth.new_setup_token().await.unwrap();
+        let session = auth.claim_setup(&token).await.unwrap();
+        auth.clock().advance(PENDING_LIFETIME + 1);
+        assert!(matches!(
+            auth.setup_enrollment(&session).await,
+            Err(AuthError::NoEnrollment)
+        ));
+    }
+
+    #[tokio::test]
+    async fn codes_are_not_replayed() {
+        let auth = auth();
+        let (secret, _) = set_up(&auth).await;
+        // The step setup used cannot sign in.
+        let code = current_code(&auth, &secret).await;
+        assert!(matches!(
+            auth.sign_in(&code, "laptop", Via::Lan).await,
+            Err(AuthError::WrongCode { .. })
+        ));
+        auth.clock().advance(totp::STEP_SECONDS);
+        let code = current_code(&auth, &secret).await;
+        auth.sign_in(&code, "laptop", Via::Tunnel).await.unwrap();
+        assert!(auth.verify_code(&code).await.is_err());
+        auth.clock().advance(totp::STEP_SECONDS);
+        auth.verify_code(&current_code(&auth, &secret).await)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn wrong_codes_lock_everyone_out() {
+        let auth = auth();
+        let (secret, _) = set_up(&auth).await;
+        auth.clock().advance(totp::STEP_SECONDS);
+        let right = current_code(&auth, &secret).await;
+        let wrong = if right == "000000" {
+            "111111"
+        } else {
+            "000000"
+        };
+        for _ in 0..totp::FREE_FAILURES {
+            assert!(matches!(
+                auth.verify_code(wrong).await,
+                Err(AuthError::WrongCode { locked_until: None })
+            ));
+        }
+        assert!(matches!(
+            auth.verify_code(wrong).await,
+            Err(AuthError::WrongCode {
+                locked_until: Some(_)
+            })
+        ));
+        // Even the right code waits.
+        assert!(matches!(
+            auth.verify_code(&right).await,
+            Err(AuthError::LockedOut { .. })
+        ));
+        assert!(auth.locked_until().await.is_some());
+        auth.clock().advance(totp::FIRST_LOCKOUT_SECONDS);
+        auth.verify_code(&current_code(&auth, &secret).await)
+            .await
+            .unwrap();
+        assert!(auth.locked_until().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn cookies_name_devices_and_revoking_ends_them() {
+        let auth = auth();
+        let (_, signed_in) = set_up(&auth).await;
+        let device = auth.device(&signed_in.cookie).await.unwrap().unwrap();
+        assert_eq!(device, signed_in.device);
+
+        // Tampered or made-up cookies name nothing.
+        let (id, rest) = signed_in.cookie.split_once('.').unwrap();
+        let (nonce, signature) = rest.split_once('.').unwrap();
+        let flip = |text: &str| {
+            let mut bytes = text.as_bytes().to_vec();
+            bytes[0] = if bytes[0] == b'0' { b'1' } else { b'0' };
+            String::from_utf8(bytes).unwrap()
+        };
+        for bad in [
+            format!("{id}.{}.{signature}", flip(nonce)),
+            format!("{id}.{nonce}.{}", flip(signature)),
+            format!("{}.{nonce}.{signature}", id.parse::<i64>().unwrap() + 1),
+            format!("{id}.{nonce}"),
+            format!("{}.{nonce}.{signature}", "x"),
+            String::new(),
+        ] {
+            assert_eq!(auth.device(&bad).await.unwrap(), None, "{bad}");
+        }
+
+        let mut revocations = auth.revocations();
+        assert!(auth.revoke(device.id).await.unwrap());
+        assert_eq!(revocations.recv().await.unwrap(), device.id);
+        assert_eq!(auth.device(&signed_in.cookie).await.unwrap(), None);
+        assert!(!auth.revoke(device.id).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn last_seen_is_written_now_and_then_and_idle_devices_expire() {
+        let auth = auth();
+        let (_, signed_in) = set_up(&auth).await;
+        let created = signed_in.device.last_seen_at;
+        auth.clock().advance(LAST_SEEN_EVERY - 1);
+        assert_eq!(
+            auth.device(&signed_in.cookie)
+                .await
+                .unwrap()
+                .unwrap()
+                .last_seen_at,
+            created
+        );
+        auth.clock().advance(1);
+        let seen = auth
+            .device(&signed_in.cookie)
+            .await
+            .unwrap()
+            .unwrap()
+            .last_seen_at;
+        assert_eq!(seen, created + LAST_SEEN_EVERY);
+        auth.clock().advance(DEVICE_IDLE_LIMIT + 1);
+        assert_eq!(auth.device(&signed_in.cookie).await.unwrap(), None);
+        assert!(auth.devices().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn replacing_the_secret_keeps_devices() {
+        let auth = auth();
+        let (old, signed_in) = set_up(&auth).await;
+        let device = signed_in.device.id;
+        auth.start_replace(device).await.unwrap();
+        let new = auth.replace_enrollment(device).await.unwrap().secret;
+        assert_ne!(new, old);
+        assert!(matches!(
+            auth.replace_enrollment(device + 1).await,
+            Err(AuthError::NoEnrollment)
+        ));
+        // Until confirmed, the old secret is the one.
+        auth.clock().advance(totp::STEP_SECONDS);
+        auth.verify_code(&current_code(&auth, &old).await)
+            .await
+            .unwrap();
+        auth.confirm_replace(device, &current_code(&auth, &new).await)
+            .await
+            .unwrap();
+        auth.clock().advance(totp::STEP_SECONDS);
+        assert!(
+            auth.verify_code(&current_code(&auth, &old).await)
+                .await
+                .is_err()
+        );
+        auth.clock().advance(totp::STEP_SECONDS);
+        auth.verify_code(&current_code(&auth, &new).await)
+            .await
+            .unwrap();
+        assert!(auth.device(&signed_in.cookie).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn reset_goes_back_to_setup() {
+        let auth = auth();
+        let (_, signed_in) = set_up(&auth).await;
+        assert_eq!(auth.reset().await.unwrap(), 1);
+        assert!(!auth.is_set_up().await.unwrap());
+        assert_eq!(auth.device(&signed_in.cookie).await.unwrap(), None);
+        assert!(matches!(
+            auth.verify_code("123456").await,
+            Err(AuthError::NotSetUp)
+        ));
+        auth.new_setup_token().await.unwrap();
+    }
+
+    #[test]
+    fn device_names() {
+        assert_eq!(
+            device_name("  Safari on iPhone ").unwrap(),
+            "Safari on iPhone"
+        );
+        for bad in ["", "   ", "a\nb", &"x".repeat(61)] {
+            assert!(device_name(bad).is_err(), "{bad:?}");
+        }
+        assert!(device_name(&"ñ".repeat(60)).is_ok());
+    }
+
+    #[test]
+    fn hex_round_trips() {
+        assert_eq!(hex(&[0, 1, 0xab, 0xff]), "0001abff");
+        assert_eq!(unhex("0001abff").unwrap(), [0, 1, 0xab, 0xff]);
+        assert_eq!(unhex("abc"), None);
+        assert_eq!(unhex("zz"), None);
+    }
+}

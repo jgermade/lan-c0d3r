@@ -1,0 +1,414 @@
+<script :setup="{ api, auth = null, skew = 0 }">
+  // The signed-in app (Gate.html decides when). Emits `signedout` when the
+  // devices page signs this browser out.
+  const DevicesPage = await import("./DevicesPage.html")
+  const LinksMenu = await import("./LinksMenu.html")
+  const MachinesPage = await import("./MachinesPage.html")
+  const ProfilesPage = await import("./ProfilesPage.html")
+  const Terminal = await import("./Terminal.html")
+  const TunnelPage = await import("./TunnelPage.html")
+  const { DEVICES_HREF, PROFILES_HREF, TUNNEL_HREF, parseRoute, sessionsHref, terminalHref } = await import("./routes")
+  const { DEVICES, MACHINES, PROFILES, TUNNEL, close, follow, isPage, loadTabs, pageStorage, saveTabs, tabTitle, toneOf } =
+    await import("./tabs")
+  const { isExposed } = await import("./tunnel")
+
+  // Open terminals, as tabs next to the machines page. A terminal connects the
+  // first time its tab comes to the front, and stays attached while another
+  // tab is in front: only closing its tab detaches it.
+  const storage = pageStorage()
+  let tabs = loadTabs(storage)
+  // MACHINES, PROFILES, DEVICES, TUNNEL, or the key of the tab in front.
+  let active = MACHINES
+  // The machine whose sessions the machines page opens with.
+  let sessionsFor = null
+  // Tab key -> true once its terminal exists.
+  let started = {}
+  // Tab key -> the dot's tone.
+  let tones = {}
+  // Machine id -> its name ("" until it is known).
+  let names = {}
+
+  const tabFor = (key) => tabs.find((tab) => tab.key === key)
+  const toneFor = (key) => tones[key] ?? "idle"
+
+  const retitle = () => {
+    const tab = tabFor(active)
+    const name = tab ? names[tab.machine] : ""
+    if (tab) document.title = `${tab.session}${name ? ` on ${name}` : ""} · lan-coders`
+    else if (active === PROFILES) document.title = "Profiles · lan-coders"
+    else if (active === DEVICES) document.title = "Devices · lan-coders"
+    else if (active === TUNNEL) document.title = "Tunnel · lan-coders"
+    else document.title = "lan-coders"
+  }
+
+  const learnName = (id) => {
+    if (id in names) return
+    names = { ...names, [id]: "" }
+    api
+      .getMachine(id)
+      .then((machine) => {
+        names = { ...names, [id]: machine.name }
+      })
+      .catch(() => {
+        names = { ...names, [id]: `machine ${id}` }
+      })
+      .finally(retitle)
+  }
+
+  const bringForward = (key) => {
+    active = key
+    if (!isPage(key) && !started[key]) started = { ...started, [key]: true }
+    retitle()
+    // On a narrow screen the bar scrolls: keep the tab in front in view.
+    $tick().then(() => $self(".tab.current")?.scrollIntoView({ block: "nearest", inline: "nearest" }))
+  }
+
+  // The address decides what is in front; a terminal's address opens its tab.
+  const go = () => {
+    const route = parseRoute(window.location.hash)
+    if (route.page === "machines") sessionsFor = route.sessionsFor
+    const next = follow(tabs, route)
+    tabs = next.tabs
+    saveTabs(storage, tabs)
+    for (const tab of tabs) learnName(tab.machine)
+    bringForward(next.active)
+  }
+  go()
+  window.addEventListener("hashchange", go)
+  $destroyed(() => window.removeEventListener("hashchange", go))
+
+  // From a terminal, the machines tab opens with that machine's sessions.
+  const machinesHref = () => {
+    const tab = tabFor(active)
+    if (tab) return sessionsHref(tab.machine)
+    return sessionsFor ? sessionsHref(sessionsFor) : "#/"
+  }
+
+  const closeTab = (tab) => {
+    const next = close(tabs, tab.key, active)
+    tabs = next.tabs
+    saveTabs(storage, tabs)
+    const { [tab.key]: _started, ...stillStarted } = started
+    const { [tab.key]: _tone, ...otherTones } = tones
+    started = stillStarted
+    tones = otherTones
+    if (next.active === active) return
+    const shown = tabFor(next.active)
+    bringForward(next.active)
+    // Replaced, not pushed: going back should not reopen the closed tab.
+    window.location.replace(shown ? terminalHref(shown.machine, shown.session) : sessionsHref(tab.machine))
+  }
+
+  const setTone = (key, state) => {
+    if (tabFor(key)) tones = { ...tones, [key]: toneOf(state) }
+  }
+
+  // The tunnel, for the warning on every page while it lets strangers in.
+  // The tunnel page sends each view it loads; otherwise it is asked now
+  // and then.
+  const TUNNEL_EVERY_MS = 60_000
+  let tunnel = null
+  const loadTunnel = () =>
+    api
+      .getTunnel()
+      .then((view) => {
+        tunnel = view
+      })
+      .catch(() => {})
+  loadTunnel()
+  const tunnelTimer = setInterval(() => {
+    if (active !== TUNNEL) loadTunnel()
+  }, TUNNEL_EVERY_MS)
+  $destroyed(() => clearInterval(tunnelTimer))
+  const tunnelChanged = (view) => {
+    tunnel = view
+  }
+
+  let version = ""
+  let serverDown = false
+
+  api
+    .health()
+    .then((health) => {
+      version = health.version
+    })
+    .catch(() => {
+      serverDown = true
+    })
+</script>
+
+<div class="app" :class.dark="!isPage(active)">
+  <nav class="bar" aria-label="Pages and open terminals">
+    <span class="brand">lan-coders</span>
+    <div class="tabs">
+      <a
+        class="tab"
+        :class.current="active === MACHINES"
+        :aria-current="active === MACHINES ? 'page' : null"
+        :href="machinesHref()"
+      >
+        Machines
+      </a>
+      <a
+        class="tab"
+        :class.current="active === PROFILES"
+        :aria-current="active === PROFILES ? 'page' : null"
+        :href="PROFILES_HREF"
+      >
+        Profiles
+      </a>
+      <a
+        class="tab"
+        :class.current="active === DEVICES"
+        :aria-current="active === DEVICES ? 'page' : null"
+        :href="DEVICES_HREF"
+        :title="auth && auth.device ? `Signed in as ${auth.device.name}` : null"
+      >
+        Devices
+      </a>
+      <a
+        class="tab"
+        :class.current="active === TUNNEL"
+        :aria-current="active === TUNNEL ? 'page' : null"
+        :href="TUNNEL_HREF"
+      >
+        Tunnel<span :if="isExposed(tunnel)" class="warn-dot" aria-label="(open to anyone)"></span>
+      </a>
+      <span :each="tab in tabs" :key="tab.key" class="tab terminal" :class.current="tab.key === active">
+        <a
+          :href="terminalHref(tab.machine, tab.session)"
+          :aria-current="tab.key === active ? 'page' : null"
+          :title="tabTitle(tab, names[tab.machine], toneFor(tab.key))"
+        >
+          <span class="dot" :data-tone="toneFor(tab.key)"></span>
+          <strong>{{ tab.session }}</strong>
+          <span :if="names[tab.machine]" class="on">{{ names[tab.machine] }}</span>
+        </a>
+        <button
+          type="button"
+          class="close"
+          :aria-label="`Close ${tab.session}`"
+          title="Close: detaches from the session, which keeps running"
+          @click="closeTab(tab)"
+        >
+          ×
+        </button>
+      </span>
+    </div>
+    <LinksMenu
+      :if="tabFor(active)"
+      :api
+      :machine="tabFor(active).machine"
+      :session="tabFor(active).session"
+    />
+    <span :if="version" class="status">v{{ version }}</span>
+    <span :elseif="serverDown" class="status down">server unreachable</span>
+  </nav>
+
+  <div :if="isExposed(tunnel)" class="exposed" role="alert">
+    <strong>Anyone can get in through the tunnel.</strong>
+    TOTP is off for it, and a request without a sign-in reached lan-coders at {{ tunnel.settings.url }}.
+    <a :href="TUNNEL_HREF">Turn TOTP back on</a>, or keep strangers out on the tunnel server.
+  </div>
+
+  <div :if="active === MACHINES" class="page">
+    <MachinesPage :api :sessionsFor />
+  </div>
+  <div :elseif="active === PROFILES" class="page">
+    <ProfilesPage :api />
+  </div>
+  <div :elseif="active === DEVICES" class="page">
+    <DevicesPage :api :skew @signedout="$emit('signedout')" />
+  </div>
+  <div :elseif="active === TUNNEL" class="page">
+    <TunnelPage :api :skew @changed="tunnelChanged($event.detail)" />
+  </div>
+  <div :each="tab in tabs" :key="tab.key" class="pane" :class.hidden="tab.key !== active">
+    <Terminal
+      :if="started[tab.key]"
+      :machine="tab.machine"
+      :session="tab.session"
+      :active="tab.key === active"
+      @state="setTone(tab.key, $event.detail)"
+    />
+  </div>
+</div>
+
+<style scoped>
+  .app {
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+    min-height: 100dvh;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    color: #1f2937;
+    line-height: 1.4;
+  }
+  .app.dark {
+    height: 100vh;
+    height: 100dvh;
+    background: #0b1120;
+  }
+  .bar {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.375rem 0.75rem 0;
+    background: #0b1120;
+    color: #e5e7eb;
+    font-size: 0.875rem;
+    border-bottom: 1px solid #1f2937;
+  }
+  .brand {
+    font-weight: 600;
+    white-space: nowrap;
+    padding-bottom: 0.375rem;
+  }
+  .tabs {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    gap: 0.25rem;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+  .tab {
+    display: flex;
+    align-items: center;
+    flex: none;
+    max-width: 16rem;
+    border-radius: 0.375rem 0.375rem 0 0;
+    color: #9ca3af;
+    white-space: nowrap;
+  }
+  .tab:hover {
+    background: #111827;
+    color: #e5e7eb;
+  }
+  .tab.current {
+    background: #1f2937;
+    color: #f9fafb;
+  }
+  a.tab,
+  .tab a {
+    color: inherit;
+    text-decoration: none;
+    padding: 0.375rem 0.75rem;
+  }
+  .tab a {
+    display: flex;
+    align-items: baseline;
+    gap: 0.375rem;
+    min-width: 0;
+    padding-right: 0.25rem;
+  }
+  .tab strong {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .on {
+    color: #9ca3af;
+    font-size: 0.8125rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .dot {
+    flex: none;
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 50%;
+    background: #6b7280;
+    align-self: center;
+  }
+  .dot[data-tone="open"] {
+    background: #22c55e;
+  }
+  .dot[data-tone="busy"] {
+    background: #f59e0b;
+  }
+  .dot[data-tone="bad"] {
+    background: #ef4444;
+  }
+  .close {
+    flex: none;
+    font: inherit;
+    font-size: 1rem;
+    line-height: 1;
+    width: 1.5rem;
+    height: 1.5rem;
+    margin-right: 0.25rem;
+    padding: 0;
+    border: 0;
+    border-radius: 0.25rem;
+    background: transparent;
+    color: #9ca3af;
+    cursor: pointer;
+  }
+  .close:hover,
+  .close:focus-visible {
+    background: #374151;
+    color: #f9fafb;
+  }
+  .status {
+    color: #9ca3af;
+    font-size: 0.8125rem;
+    white-space: nowrap;
+    padding-bottom: 0.375rem;
+  }
+  .status.down {
+    color: #fca5a5;
+  }
+  .warn-dot {
+    display: inline-block;
+    width: 0.5rem;
+    height: 0.5rem;
+    margin-left: 0.375rem;
+    border-radius: 50%;
+    background: #ef4444;
+    vertical-align: middle;
+  }
+  .exposed {
+    padding: 0.5rem 0.75rem;
+    background: #7f1d1d;
+    color: #fee2e2;
+    font-size: 0.875rem;
+  }
+  .exposed a {
+    color: #fff;
+  }
+  .page {
+    width: 100%;
+    max-width: 56rem;
+    box-sizing: border-box;
+    margin: 0 auto;
+    padding: 1.5rem 1rem 4rem;
+  }
+  .pane {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 0.5rem;
+  }
+  .pane.hidden {
+    display: none;
+  }
+  /* Phones: the tabs get the bar, and only the tab in front names its machine. */
+  @media (max-width: 40rem) {
+    .bar {
+      padding: 0.25rem 0.25rem 0;
+    }
+    .brand,
+    .status:not(.down) {
+      display: none;
+    }
+    .tab:not(.current) .on {
+      display: none;
+    }
+    .pane {
+      padding: 0.25rem;
+    }
+  }
+</style>

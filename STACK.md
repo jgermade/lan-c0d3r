@@ -1,0 +1,308 @@
+# STACK.md
+
+Project-specific rules for **lan-coders**. Read [`AGENTS.md`](./AGENTS.md) first; where
+the two conflict, this file wins for anything project-specific.
+
+## What this project is
+
+lan-coders is a single Rust binary that runs on a small LAN gateway (a Raspberry Pi
+Zero 2 W) and serves a web UI to:
+
+- register LAN machines (macOS on Apple silicon, Linux on Intel N100) for SSH access;
+- power them on with Wake-on-LAN;
+- start, list, attach to and stop coding-agent sessions (Claude Code, Antigravity CLI)
+  in tmux, inside containers (the default) or directly on the host;
+- reach all of the above from the LAN, or from anywhere through a sish-compatible SSH
+  tunnel such as [intergate](https://github.com/jgermade/intergate).
+
+Target machines run no lan-coders daemon: everything happens over SSH (agentless).
+
+The current plan is in the latest [`ROADMAP/`](./ROADMAP/) directory; the design
+decisions behind it are in `RECORD/2026-12-16.project-design`.
+
+## Stack
+
+| Area | Choice |
+| --- | --- |
+| Server | Rust (stable, edition 2024), async on tokio |
+| HTTP and WebSocket | axum |
+| SSH (machines and tunnel client) | russh; one ed25519 key pair per machine and one per tunnel |
+| Storage | SQLite |
+| UI | Vite + TypeScript + [jq79](https://github.com/jgermade/jq79) (`jq79/vite` with `safeEval`) |
+| Web terminal | xterm.js |
+| Static assets | UI build embedded in the binary; ETags and `.br`/`.gz` variants made at build time |
+| Access control | TOTP (RFC 6238), then a signed device cookie |
+| TLS on the LAN listener | rustls, with a self-signed ECDSA certificate made at install |
+| Service | systemd |
+| Install | one-line `setup.sh` → verified release binary → service; first-run setup and every setting (tunnel included) in the web UI |
+| Gateway build target | `aarch64-unknown-linux-musl` (Raspberry Pi OS Lite 64-bit) |
+
+### Container runtimes
+
+Implemented in this order, behind one runtime abstraction:
+
+1. **Colima** on every machine, Macs and N100s — `docker --context colima …` (backend
+   `DockerCompatible`). The only runtime in the MVP.
+2. **Apple container** on the Macs — `container …`, macOS 26 or later (backend
+   `AppleContainer`).
+3. **Kiri** ([libracoder/kiri](https://github.com/libracoder/kiri)) on the Macs and the
+   N100s — `docker --context kiri …` (backend `DockerCompatible`).
+
+### Dependencies
+
+The user approved this list on 2026-12-16 (record `2026-12-16.m0-scaffolding`), and
+the additions marked M3 on 2026-12-17 (record `2026-12-17.m3-terminal-tmux`). Anything
+not listed still needs asking.
+
+- Rust runtime: tokio, axum, russh, rusqlite (`bundled`), serde, serde_json, tracing,
+  tracing-subscriber, hmac, sha1 and sha2 (TOTP, cookie signing), getrandom, qrcode
+  (TOTP enrollment QR, rendered as SVG on the server), rustls, tokio-rustls and rcgen
+  (HTTPS on the LAN listener), reqwest with rustls and no default features (HTTPS
+  requests: intergate's `/client.json` and the tunnel self-check).
+- Rust build (`build.rs`): sha2, brotli, flate2.
+- Rust, optional: ts-rs (TypeScript types generated from the API types).
+- Rust, tests only: tokio-tungstenite (WebSocket client; M3, the version axum's `ws`
+  feature already uses).
+- npm: vite, typescript, jq79, @xterm/xterm, @xterm/addon-fit (M3), vitest.
+- Tools that are not linked into the binary: cargo-zigbuild with zig (cross-compiling),
+  shellcheck.
+
+## Layout
+
+```
+Cargo.toml                  # workspace; release profile tuned for size
+Makefile                    # install, test, up, build, tools, dist (the commands below)
+scripts/bump-version.sh     # sets the version in Cargo.toml and Cargo.lock (releases)
+scripts/test-releases.sh    # two debug builds of different versions, as releases (make test-setup)
+scripts/test-setup.sh       # setup.sh for real, as root under systemd (make test-setup)
+crates/lan-coders/          # library + the `lan-coders` binary
+  build.rs                  # embeds ui/dist: ETags and precompressed variants
+  src/access.rs             # SSH access: enrollment, pinning, detection, rotation, sleep
+  src/agents.rs             # agent profiles: validation, storage, built-ins, launch commands
+  src/auth.rs               # access control: setup token, devices, cookies, codes (2-5)
+  src/cli.rs                # command-line arguments
+  src/db.rs                 # SQLite: one file, migrations, blocking-pool calls
+  src/detect.rs             # capability detection: a fixed read-only script, its parser
+  src/keys.rs               # key pairs per machine, authorized_keys lines, host keys
+  src/lan.rs                # the LAN listener's address, names and setup links
+  src/machines.rs           # machine registry: validation and storage
+  src/net.rs                # MAC addresses, routes, neighbors, names, local addresses
+  src/power.rs              # powering on: Wake-on-LAN magic packets
+  src/probe.rs              # reachability: SSH port probe, status board
+  src/remote.rs             # remote commands: quoting, fixed scripts (invariant 11)
+  src/service.rs            # as systemd's service: READY=1, the data directory's owner
+  src/ssh.rs                # SSH client: host key pinning, commands, scripts, PTYs
+  src/tls.rs                # the LAN certificate, TLS 1.3 listener (invariant 1)
+  src/tmux.rs               # tmux sessions: strict names, exact-match commands
+  src/totp.rs               # RFC 6238 codes, replay window, lockout, QR code
+  src/tunnel/mod.rs         # the tunnel: SSH forward, channels served, backoff, self-check
+  src/tunnel/settings.rs    # tunnel settings and key pairs: validation, storage
+  src/tunnel/https.rs       # outgoing HTTPS: /client.json, the self-check request
+  src/web/                  # HTTP server: API, embedded UI, caching
+  src/web/auth.rs           # /api/auth, /api/devices, /api/totp; device check on the API
+  src/web/guard.rs          # Host and Origin checks on every request
+  src/web/profiles.rs       # /api/profiles
+  src/web/sessions.rs       # /api/machines/{id}/sessions
+  src/web/terminal.rs       # WebSocket <-> SSH PTY bridge (browser terminals)
+  src/web/tunnel.rs         # /api/tunnel: set-up, state, TOTP over it, key rotation
+  tests/                    # end-to-end tests over TCP (signed in as a device)
+  tests/access.rs           # setup, sign-in, devices, lockout, a new secret
+  tests/cli.rs, tests/tls.rs # the binary itself (and as systemd starts it), the LAN listener over real TLS
+  tests/common/sshd.rs      # a test SSH server: real authorized_keys, sh, PTYs, tmux
+  tests/common/gate.rs      # a fake intergate: SSH forwards, /client.json, HTTPS front
+  tests/tunnel.rs           # the tunnel end to end, against the fake intergate
+ui/                         # Vite + TypeScript + jq79
+  src/                      # components (.html) and TypeScript
+  src/terminal.ts           # terminal protocol and reconnecting (no DOM)
+  src/screen.ts             # xterm.js, loaded when a terminal opens
+  public/                   # copied as is (favicon); served with no-cache
+docs/machine-setup.md       # preparing the Macs and N100s (WoL, SSH set-up, users)
+.github/workflows/build.yml # make test and the release archives: main, pull requests
+.github/workflows/release.yml # by hand: version, build.yml, then the GitHub release
+setup.sh                    # the one-line installer, POSIX sh: the service, updates, uninstall
+```
+
+## Commands
+
+All of them must pass before a task is done. The Makefile runs them, and so does CI
+(`.github/workflows/build.yml`):
+
+```sh
+make install                 # npm --prefix ui ci; cargo fetch --locked
+make test                    # the checks below, with the UI built first
+make build                   # the release binaries (cross tools: make tools, once)
+make test-setup              # setup.sh as root under systemd (CI; see below)
+```
+
+`make test` is, in order (`build.rs` embeds `ui/dist`, so the UI comes first):
+
+```sh
+npm --prefix ui run build
+npm --prefix ui test
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+LAN_CODERS_REQUIRE_UI=1 cargo test --workspace --locked
+shellcheck setup.sh scripts/*.sh
+```
+
+and `make build` runs `cargo zigbuild --release --locked --target <target>` for
+`aarch64-unknown-linux-musl` (the gateway) and `x86_64-unknown-linux-musl`; `make build
+TARGETS=aarch64-unknown-linux-musl` builds one. `make dist` packs each into
+`target/dist/lan-coders-linux-<arm64|amd64>.tar.gz`, the release's file names.
+
+- Without a UI build, `build.rs` embeds a placeholder page and warns, so Rust-only
+  work still builds. With `LAN_CODERS_REQUIRE_UI=1` (set in CI and for releases) it
+  fails instead. `LAN_CODERS_UI_DIST` points it at another build directory.
+- The session and terminal tests run the real tmux, and on Linux util-linux `script`
+  for PTYs; without tmux they skip themselves (CI installs it).
+- Tests never start a real agent: agent sessions in tests run `/bin/sh` profiles, and a
+  built-in profile is only started where detection did not find its program.
+- `make test-setup` installs, updates, rolls back and uninstalls the real service, with
+  two debug builds of different versions as releases (`LAN_CODERS_DOWNLOAD_URL=file://…`).
+  It needs root (it uses sudo) and systemd, and refuses to run where lan-coders is
+  installed. CI runs it on GitHub's runner. Elsewhere, run it only on a machine you can
+  throw away: it creates and deletes the user `lan-coders`, the unit and
+  `/var/lib/lan-coders`.
+- Cross-compiling tools, once per machine (`make tools`): `rustup target add` for each
+  target, `cargo install cargo-zigbuild --locked`, and zig (`pip install ziglang`) if
+  there is none.
+- Run it for development: `make up`. It starts the server on `https://127.0.0.1:8443`,
+  with its database in `.tmp/dev-data`, and Vite on `http://localhost:5173`, which
+  proxies `/api` to it and reloads the UI on each change. On the first run it prints
+  the setup link and the certificate's fingerprint. The certificate is self-signed, so
+  the browser warns. Ctrl-C stops both.
+- By hand: `cargo run -- setup-url --data-dir .tmp/data --listen 127.0.0.1:8443`, then
+  `cargo run -- serve` with the same flags. Without `--data-dir` the database goes to
+  `~/.local/share/lan-coders`, or, where the service is installed, to its
+  `/var/lib/lan-coders` (which only its user may open). `LAN_CODERS_LOG=debug` logs
+  every request.
+- The device cookie is `Secure`: Chromium keeps it on `http://localhost` (checked); a
+  browser that drops it there cannot stay signed in, so open the server itself with it.
+- Requests other than `GET` and `HEAD` need the page's own `Origin`: with curl, add
+  `-H 'Origin: https://127.0.0.1:8443'`. API requests also need a device cookie: sign in
+  in a browser, or use the tests' helpers.
+
+Never compile on the Raspberry Pi Zero 2 W (512 MB of RAM): cross-compile and copy the
+binary.
+
+## Boundaries
+
+- **Agentless.** Never install a lan-coders daemon on target machines. lan-coders runs
+  commands there only over SSH, as a result of a user action or of the documented status
+  probe.
+- **Do not change target-machine system settings** (sudoers, firewall, power and
+  Wake-on-LAN settings, container runtime installation). Detect them, and document what
+  the user has to do. The one file lan-coders edits on a target is `~/.ssh/authorized_keys`,
+  and only its own lines (to rotate or remove its key), found by their exact comment.
+  The user adds the first line by hand.
+- **Agent credentials stay on their machine**, in per-account container volumes (or the
+  host's own configuration in host mode). The gateway never stores or relays them.
+- **No external resources at runtime.** The UI is served only from the embedded build:
+  no CDNs, remote fonts or third-party scripts.
+- **Never use runtime features that publish ports to the internet** (such as
+  `kiri share`): they would bypass every access control below.
+- Ask before adding dependencies, changing a security invariant, or changing the
+  installer's download URLs.
+
+## Security invariants
+
+lan-coders has no user accounts: whoever gets past its access control controls every
+registered machine. These invariants keep that safe. Every change must keep them, and
+each one needs tests.
+
+1. **Listeners.**
+   - *LAN*: always on (port configurable), HTTPS only, and TOTP is always required on
+     it. Its certificate is self-signed (ECDSA), made at install, and its fingerprint
+     is printed with the setup link. It is also the way back in when the tunnel fails.
+   - *Tunnel*: optional, set up from the web UI. The tunnel's SSH channels are served
+     directly, without a local socket, so the server knows that a request came through
+     the tunnel without trusting any header. TOTP is required over the tunnel by
+     default; it can be turned off for the tunnel only, when the tunnel server protects
+     it (such as intergate with private access).
+2. **First-run setup.** Until TOTP is enrolled, the server serves nothing but the setup
+   page, and only to the browser that opens the single-use setup link printed by the
+   installer. `lan-coders setup-url` prints a new link and invalidates the previous
+   one. The page shows the secret as a QR code and an `otpauth://` URI, and enrollment
+   completes only after a valid code is entered.
+3. **TOTP.**
+   - RFC 6238: SHA-1, 6 digits, 30-second steps, one step of tolerance either way.
+     Codes are compared in constant time.
+   - A time step that was accepted once is never accepted again (no replay).
+   - Failed attempts are limited **globally**, not per address: behind a tunnel every
+     request comes from `127.0.0.1`, and `X-Forwarded-For` can be forged. After 5
+     failures, the lockout doubles with each further failure, up to 1 hour. Failures
+     and lockouts are logged.
+   - The secret is generated on the gateway and stored with mode `0600`.
+   - Recovery: `lan-coders totp reset` on the gateway removes the secret and every
+     device, and goes back to first-run setup.
+   - The gateway has no real-time clock: the login page shows the server's time, so a
+     clock that NTP has not set yet is easy to spot.
+4. **A fresh code for sensitive changes.** Tunnel settings, turning TOTP off for the
+   tunnel, resetting TOTP and revoking devices need a code entered at that moment, not
+   only a valid device cookie.
+5. **Device cookie.** A valid code sets a signed, `HttpOnly`, `Secure`,
+   `SameSite=Strict` cookie that names a device record. Devices are listed in the UI and
+   can be revoked; revoking one takes effect on the next request, WebSockets included.
+   Wherever TOTP applies, every API request and WebSocket upgrade needs a valid device;
+   static assets and the login endpoint do not.
+6. **Tunnel self-check.** When TOTP is off for the tunnel, the gateway requests its own
+   public URL without cookies at startup and periodically. If the request reaches
+   lan-coders, the tunnel is unprotected: the UI shows a persistent warning and the log
+   records it. It warns; it does not block.
+7. **Origin check.** Every request other than `GET` or `HEAD`, and every WebSocket
+   upgrade, is rejected unless `Origin` exactly matches a configured origin. Other
+   subdomains of the same tunnel server are same-site, so `SameSite` cookies alone do
+   not stop their pages.
+8. **Host check.** Requests whose `Host` is not a configured name are rejected (DNS
+   rebinding).
+9. **Content Security Policy.** HTML is served with `script-src 'self'` (no
+   `'unsafe-eval'` and no `'unsafe-inline'`: jq79 runs with `safeEval`),
+   `frame-ancestors 'none'` and `X-Content-Type-Options: nosniff`. `style-src` is
+   `'self' 'unsafe-inline'`: xterm.js draws with `<style>` elements and `style`
+   attributes (settled in M3, record `2026-12-17.m3-terminal-tmux`). Templates escape
+   everything they render, so inline styles do not open a way in by themselves.
+10. **SSH keys and host keys.**
+    - One ed25519 key pair per machine and one per tunnel, generated on the gateway,
+      stored with mode `0600`. Private keys never leave the gateway; the UI shows only
+      public keys.
+    - The `authorized_keys` line offered for a machine is
+      `from="<gateway address>",restrict,pty <public key> lan-coders:<gateway id>:<machine id>`:
+      usable only from the gateway, with no agent, port or X11 forwarding.
+    - Rotation adds the new key's line using the current key, checks that the new key
+      works, and only then removes the old line, over the new key's connection. Until
+      the new key works, the old one stays. Removing a machine offers to remove its line.
+    - Each machine's host key is pinned during its SSH set-up, after the user confirms
+      its fingerprint; until then lan-coders does not connect to it.
+    - The tunnel server's host key comes from intergate's `/client.json`, fetched over
+      HTTPS with a verified certificate; for other sish servers the user confirms its
+      fingerprint.
+    - A host key that does not match refuses the connection until the user pins it
+      again.
+    - lan-coders never asks for, sends or stores the passwords of target machines.
+11. **Remote commands.** Values that come from users (names, paths, images) are checked
+   against strict patterns and quoted for the remote shell. They are never pasted into a
+   command string unchecked.
+12. **Containers.**
+    - Never mount a container runtime's socket.
+    - Run as a non-root user, with `--cap-drop=ALL` (adding back only what is
+      documented) and `--security-opt no-new-privileges`.
+    - Set memory, CPU and PID limits on every container.
+    - A container mounts only its own account volume and workspace.
+13. **No secrets in logs**: no TOTP secrets or codes, cookies, keys or agent tokens.
+
+## Git workflow
+
+- Commit messages in English, in the imperative, as Conventional Commits (`feat:`,
+  `fix:`, `docs:`, `chore:`, `test:`).
+- Small, focused commits, one task each.
+- Never commit `ui/dist/`, `target/` or anything in `.tmp/`.
+- Releases are built only by GitHub Actions: an archive per target, `setup.sh`,
+  `SHA256SUMS`, and a build provenance attestation. Never publish binaries built by
+  hand.
+- To release: Actions → Release → Run workflow, from `main`, choosing `patch`, `minor`
+  or `major` (and whether it is a pre-release). It runs `build.yml` at that commit as
+  the new version, and only if that passes commits `chore: release vX.Y.Z`, tags
+  `vX.Y.Z`, pushes both to `main` and publishes the release. Then it publishes that
+  release's `setup.sh` on GitHub Pages (`https://jgermade.github.io/lan-coders/setup.sh`),
+  which needs Pages on, with "GitHub Actions" as its source (Settings → Pages, once).
+  The version lives only in `crates/lan-coders/Cargo.toml` (and `Cargo.lock`).

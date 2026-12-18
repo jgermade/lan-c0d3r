@@ -1,0 +1,347 @@
+//! Browser terminals: a WebSocket bridged to `tmux attach` on a PTY, against
+//! a test SSH server that runs the real tmux. Skipped where tmux is not
+//! installed.
+//!
+//! The WebSocket client is tungstenite's blocking one, run with
+//! `block_in_place` on a multi-threaded runtime.
+
+mod common;
+
+use std::net::TcpStream;
+use std::time::{Duration, Instant};
+
+use common::enroll::ready_machine;
+use common::sshd::TestSshd;
+use common::{TestApp, have_tmux, start};
+use reqwest::{Method, StatusCode};
+use serde_json::{Value, json};
+use tokio::task::block_in_place;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::handshake::HandshakeError;
+use tokio_tungstenite::tungstenite::http::{HeaderValue, header};
+use tokio_tungstenite::tungstenite::{self, Message, WebSocket};
+
+const WAIT: Duration = Duration::from_secs(10);
+
+struct Ws {
+    socket: WebSocket<TcpStream>,
+    /// Everything the terminal printed so far.
+    output: String,
+}
+
+fn connect_with(app: &TestApp, path: &str, origin: Option<&str>) -> Result<Ws, tungstenite::Error> {
+    let stream = TcpStream::connect(app.address).unwrap();
+    stream.set_read_timeout(Some(WAIT)).unwrap();
+    let mut request = format!("ws://{}{path}", app.address)
+        .into_client_request()
+        .unwrap();
+    if let Some(origin) = origin {
+        request
+            .headers_mut()
+            .insert(header::ORIGIN, HeaderValue::from_str(origin).unwrap());
+    }
+    if app.cookie.is_some() {
+        request.headers_mut().insert(
+            header::COOKIE,
+            HeaderValue::from_str(&app.cookie_header()).unwrap(),
+        );
+    }
+    let handshake = block_in_place(|| {
+        tungstenite::client(request, stream).map_err(|error| match error {
+            HandshakeError::Failure(error) => error,
+            HandshakeError::Interrupted(_) => unreachable!("the stream blocks"),
+        })
+    });
+    handshake.map(|(socket, _)| Ws {
+        socket,
+        output: String::new(),
+    })
+}
+
+fn attach_path(id: i64, name: &str) -> String {
+    format!("/api/machines/{id}/sessions/{name}/attach?cols=100&rows=30")
+}
+
+/// Attaches, and waits for `ready`.
+fn attach(app: &TestApp, id: i64, name: &str) -> Ws {
+    let mut ws = connect_with(app, &attach_path(id, name), Some(&app.origin())).unwrap();
+    assert_eq!(ws.json()["type"], "ready");
+    ws
+}
+
+impl Ws {
+    fn read(&mut self) -> Message {
+        block_in_place(|| self.socket.read()).expect("a message in time")
+    }
+
+    /// The next JSON message, keeping the terminal output read on the way.
+    fn json(&mut self) -> Value {
+        loop {
+            match self.read() {
+                Message::Text(text) => return serde_json::from_str(text.as_str()).unwrap(),
+                Message::Binary(data) => self.output.push_str(&String::from_utf8_lossy(&data)),
+                _ => {}
+            }
+        }
+    }
+
+    /// Reads until the terminal has printed `needle`.
+    fn wait_for(&mut self, needle: &str) {
+        let started = Instant::now();
+        while !self.output.contains(needle) {
+            assert!(
+                started.elapsed() < WAIT,
+                "{needle:?} never came: {:?}",
+                self.output
+            );
+            match self.read() {
+                Message::Binary(data) => self.output.push_str(&String::from_utf8_lossy(&data)),
+                Message::Text(text) => panic!(
+                    "unexpected {text} while waiting for {needle:?}: {:?}",
+                    self.output
+                ),
+                _ => {}
+            }
+        }
+    }
+
+    fn type_in(&mut self, keys: &str) {
+        block_in_place(|| self.socket.send(Message::binary(keys.as_bytes().to_vec()))).unwrap();
+    }
+
+    fn control(&mut self, value: Value) {
+        block_in_place(|| self.socket.send(Message::text(value.to_string()))).unwrap();
+    }
+
+    fn close(mut self) {
+        let _ = block_in_place(|| self.socket.close(None));
+        let _ = block_in_place(|| self.socket.flush());
+    }
+}
+
+async fn create(app: &TestApp, id: i64, name: &str) {
+    let (status, body) = app
+        .json(
+            Method::POST,
+            &format!("/api/machines/{id}/sessions"),
+            Some(json!({ "name": name })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
+/// Waits until the session has `attached` clients.
+async fn wait_attached(app: &TestApp, id: i64, name: &str, attached: u64) {
+    let started = Instant::now();
+    loop {
+        let (status, sessions) = app
+            .json(Method::GET, &format!("/api/machines/{id}/sessions"), None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{sessions}");
+        let now = sessions
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|session| session["name"] == name)
+            .map(|session| session["attached"].as_u64().unwrap());
+        if now == Some(attached) {
+            return;
+        }
+        assert!(
+            started.elapsed() < WAIT,
+            "{name} has {now:?} clients, not {attached}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+async fn ready(name: &str) -> Option<(TestApp, TestSshd, i64)> {
+    if !have_tmux() {
+        return None;
+    }
+    let app = start().await;
+    let sshd = TestSshd::start(name).await;
+    let id = ready_machine(&app, &sshd).await;
+    create(&app, id, "work").await;
+    Some((app, sshd, id))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_outlives_the_browser_and_can_be_attached_again() {
+    let Some((app, sshd, id)) = ready("term-reattach").await else {
+        return;
+    };
+    let mut ws = attach(&app, id, "work");
+    assert!(
+        sshd.sizes
+            .lock()
+            .unwrap()
+            .contains(&("xterm-256color".into(), 100, 30)),
+        "{:?}",
+        sshd.sizes.lock().unwrap()
+    );
+    ws.type_in("echo first-$((6*7))\r");
+    ws.wait_for("first-42");
+    // tmux keeps a line for its status bar.
+    ws.type_in("stty size\r");
+    ws.wait_for("29 100");
+    wait_attached(&app, id, "work", 1).await;
+
+    ws.close();
+    wait_attached(&app, id, "work", 0).await;
+
+    let mut ws = attach(&app, id, "work");
+    // What the shell printed before is still on the screen.
+    ws.wait_for("first-42");
+    ws.type_in("echo again-$((1+1))\r");
+    ws.wait_for("again-2");
+    ws.close();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_browsers_share_a_session() {
+    let Some((app, _sshd, id)) = ready("term-shared").await else {
+        return;
+    };
+    let mut first = attach(&app, id, "work");
+    let mut second = attach(&app, id, "work");
+    wait_attached(&app, id, "work", 2).await;
+
+    first.type_in("echo shared-$((40+2))\r");
+    first.wait_for("shared-42");
+    second.wait_for("shared-42");
+    second.type_in("echo back-$((2*3))\r");
+    second.wait_for("back-6");
+    first.wait_for("back-6");
+
+    first.close();
+    wait_attached(&app, id, "work", 1).await;
+    second.close();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn terminals_report_detaching_and_the_end_of_the_session() {
+    let Some((app, _sshd, id)) = ready("term-exit").await else {
+        return;
+    };
+    // tmux's own detach key, C-b d: the session goes on.
+    let mut ws = attach(&app, id, "work");
+    ws.type_in("\u{2}d");
+    let exit = ws.json();
+    assert_eq!(exit["type"], "exit", "{exit}");
+    assert_eq!(exit["ended"], false, "{exit}");
+
+    // Killing the session ends the terminals attached to it.
+    let mut ws = attach(&app, id, "work");
+    let (status, _) = app
+        .json(
+            Method::DELETE,
+            &format!("/api/machines/{id}/sessions/work"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let exit = ws.json();
+    assert_eq!(exit["type"], "exit", "{exit}");
+    assert_eq!(exit["ended"], true, "{exit}");
+
+    // And a session that is not there cannot be attached.
+    let mut ws = connect_with(&app, &attach_path(id, "work"), Some(&app.origin())).unwrap();
+    let error = ws.json();
+    assert_eq!(error["type"], "error", "{error}");
+    assert_eq!(error["code"], "no_session", "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn resizes_reach_the_machine_and_bad_messages_end_the_terminal() {
+    let Some((app, sshd, id)) = ready("term-resize").await else {
+        return;
+    };
+    let mut ws = attach(&app, id, "work");
+    ws.control(json!({ "type": "resize", "cols": 120, "rows": 40 }));
+    let started = Instant::now();
+    while !sshd
+        .sizes
+        .lock()
+        .unwrap()
+        .contains(&("xterm-256color".into(), 120, 40))
+    {
+        assert!(started.elapsed() < WAIT, "{:?}", sshd.sizes.lock().unwrap());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    ws.control(json!({ "type": "resize", "cols": 0, "rows": 40 }));
+    let error = ws.json();
+    assert_eq!(error["type"], "error", "{error}");
+    assert_eq!(error["code"], "bad_message", "{error}");
+    wait_attached(&app, id, "work", 0).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn attaching_is_checked_before_the_upgrade() {
+    let app = start().await;
+    let sshd = TestSshd::start("term-checks").await;
+    let id = ready_machine(&app, &sshd).await;
+    let refused = |path: &str, origin: Option<&str>| match connect_with(&app, path, origin) {
+        Err(tungstenite::Error::Http(response)) => response.status().as_u16(),
+        Err(error) => panic!("{path}: {error}"),
+        Ok(_) => panic!("{path}: upgraded"),
+    };
+    let origin = app.origin();
+    let path = attach_path(id, "work");
+
+    // Upgrades need this server's own origin (invariant 7).
+    assert_eq!(refused(&path, None), 403);
+    assert_eq!(refused(&path, Some("http://evil.example")), 403);
+
+    assert_eq!(refused(&attach_path(id, "a%3Bid"), Some(&origin)), 404);
+    assert_eq!(refused(&attach_path(999, "work"), Some(&origin)), 404);
+    for size in [
+        "cols=0&rows=30",
+        "cols=100&rows=501",
+        "cols=100",
+        "cols=x&rows=1",
+    ] {
+        let path = format!("/api/machines/{id}/sessions/work/attach?{size}");
+        assert_eq!(refused(&path, Some(&origin)), 400, "{size}");
+    }
+
+    // A plain request is not a terminal.
+    let response = app.request(Method::GET, &path).send().await.unwrap();
+    assert!(response.status().is_client_error(), "{}", response.status());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn revoking_a_device_closes_its_terminals() {
+    let Some((app, _sshd, id)) = ready("term-revoke").await else {
+        return;
+    };
+    let mut ws = attach(&app, id, "work");
+    ws.type_in("echo before-$((2+2))\r");
+    ws.wait_for("before-4");
+
+    let device = app
+        .auth
+        .device(app.cookie.as_ref().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let (status, body) = app
+        .json(
+            Method::POST,
+            &format!("/api/devices/{}/revoke", device.id),
+            Some(json!({ "code": app.fresh_code() })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let error = ws.json();
+    assert_eq!(error["type"], "error", "{error}");
+    assert_eq!(error["code"], "signed_out", "{error}");
+
+    // The session goes on; this device cannot attach again.
+    match connect_with(&app, &attach_path(id, "work"), Some(&app.origin())) {
+        Err(tungstenite::Error::Http(response)) => assert_eq!(response.status().as_u16(), 401),
+        Err(error) => panic!("{error}"),
+        Ok(_) => panic!("upgraded"),
+    }
+}
