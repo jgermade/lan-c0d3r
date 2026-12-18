@@ -154,16 +154,19 @@ pub async fn create(
         .iter()
         .map(|locale| format!("LANG={locale}"))
         .collect();
+    let scroll = state.db.terminal_scroll().await?;
     let new = match (&profile, &launch) {
         (Some(profile), Some(launch)) => NewSession {
             env: &launch.env,
             agent: Some((profile.id, launch)),
             session_id: session_id.as_deref(),
+            scroll: Some(scroll.as_str()),
         },
         _ => NewSession {
             env: &shell_env,
             agent: None,
             session_id: None,
+            scroll: Some(scroll.as_str()),
         },
     };
 

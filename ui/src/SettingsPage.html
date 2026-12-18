@@ -1,0 +1,283 @@
+<script :setup="{ api, skew = 0, tunnel = null, initialTab = 'general' }">
+  // Gateway settings page with General and Tunnel tabs.
+  const TunnelPage = await import("./TunnelPage.html")
+  const { SETTINGS_HREF, TUNNEL_HREF } = await import("./routes")
+  const { showToast } = await import("./toast")
+  const { isExposed } = await import("./tunnel")
+
+  let tab = initialTab === "tunnel" ? "tunnel" : "general"
+  let loading = true
+  let saving = false
+  let error = ""
+  let terminalScroll = "tmux"
+
+  $: if (initialTab === "tunnel" || initialTab === "general") {
+    tab = initialTab
+  }
+
+  const pickTab = (next) => {
+    tab = next
+    const href = next === "tunnel" ? TUNNEL_HREF : SETTINGS_HREF
+    if (window.location.hash !== href) window.location.hash = href
+  }
+
+  const load = async () => {
+    loading = true
+    error = ""
+    try {
+      const settings = await api.getSettings()
+      terminalScroll = settings.terminal_scroll
+    } catch (failure) {
+      error = failure?.message || "Could not load settings."
+    } finally {
+      loading = false
+    }
+  }
+
+  const setScroll = async (mode) => {
+    if (saving || mode === terminalScroll) return
+    const prev = terminalScroll
+    terminalScroll = mode
+    saving = true
+    error = ""
+    try {
+      const updated = await api.updateSettings({ terminal_scroll: mode })
+      terminalScroll = updated.terminal_scroll
+      showToast(
+        mode === "xterm"
+          ? "Terminal scroll set to browser (xterm.js). Applies to new sessions."
+          : "Terminal scroll set to tmux (mouse). Applies to new sessions.",
+      )
+    } catch (failure) {
+      terminalScroll = prev
+      error = failure?.message || "Could not save settings."
+      showToast(error, { tone: "error" })
+    } finally {
+      saving = false
+    }
+  }
+
+  load()
+</script>
+
+<section class="settings-page">
+  <header class="page-head">
+    <h1>Settings</h1>
+    <p>Gateway preferences and remote access.</p>
+  </header>
+
+  <div class="tabs" role="tablist" aria-label="Settings sections">
+    <button
+      type="button"
+      role="tab"
+      class="tab"
+      :class.active="tab === 'general'"
+      :aria-selected="tab === 'general' ? 'true' : 'false'"
+      @click="pickTab('general')"
+    >
+      General
+    </button>
+    <button
+      type="button"
+      role="tab"
+      class="tab"
+      :class.active="tab === 'tunnel'"
+      :aria-selected="tab === 'tunnel' ? 'true' : 'false'"
+      @click="pickTab('tunnel')"
+    >
+      Tunnel
+      <span :if="isExposed(tunnel)" class="warn-dot" aria-label="(open to anyone)"></span>
+    </button>
+  </div>
+
+  <div :if="tab === 'general'" class="panel" role="tabpanel">
+    <p :if="error" class="notice error" role="alert">{{ error }}</p>
+
+    <div class="group">
+      <h2>Terminal scroll</h2>
+      <p class="desc">
+        Choose how mouse wheel and trackpad scrolling work in new tmux sessions.
+      </p>
+
+      <div class="choices" role="radiogroup" aria-label="Terminal scroll mode">
+        <label class="choice" :class.selected="terminalScroll === 'tmux'">
+          <input
+            type="radio"
+            name="terminal_scroll"
+            value="tmux"
+            :checked="terminalScroll === 'tmux'"
+            :disabled="loading || saving"
+            @change="setScroll('tmux')"
+          />
+          <div class="choice-body">
+            <strong>tmux (mouse) <span class="badge">Default</span></strong>
+            <span>
+              Scrolls tmux's real history (including output from before opening the tab) and copies selections to the
+              OS clipboard via OSC 52. Hold <kbd>Shift</kbd> (or <kbd>Option</kbd> on macOS) for native browser
+              selection.
+            </span>
+          </div>
+        </label>
+
+        <label class="choice" :class.selected="terminalScroll === 'xterm'">
+          <input
+            type="radio"
+            name="terminal_scroll"
+            value="xterm"
+            :checked="terminalScroll === 'xterm'"
+            :disabled="loading || saving"
+            @change="setScroll('xterm')"
+          />
+          <div class="choice-body">
+            <strong>Browser (xterm.js)</strong>
+            <span>
+              Uses xterm.js's native scrollbar and regular text selection by setting <code>mouse off</code> and
+              disabling tmux's alternate screen (<code>smcup@:rmcup@</code>). Only keeps output seen while the tab is
+              open; full-screen TUIs may appear in the scrollback.
+            </span>
+          </div>
+        </label>
+      </div>
+      <p class="hint">Applies to newly created sessions. Existing sessions keep their current setting.</p>
+    </div>
+  </div>
+
+  <div :else class="panel" role="tabpanel">
+    <TunnelPage :api :skew @changed="$emit('tunnel-changed', $event.detail)" />
+  </div>
+</section>
+
+<style scoped>
+  .settings-page {
+    display: grid;
+    gap: 1.25rem;
+  }
+  .page-head h1 {
+    margin: 0;
+    font-size: 1.375rem;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+  }
+  .page-head p {
+    margin: 0.25rem 0 0;
+    font-size: 0.875rem;
+    color: var(--ink-3);
+  }
+  .tabs {
+    display: flex;
+    gap: 0.25rem;
+    border-bottom: 1px solid var(--border);
+  }
+  .tab {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    font: inherit;
+    font-size: 0.875rem;
+    font-weight: 500;
+    padding: 0.5rem 0.875rem;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
+    background: transparent;
+    color: var(--ink-3);
+    cursor: pointer;
+    transition: color 0.12s ease, border-color 0.12s ease;
+  }
+  .tab:hover {
+    color: var(--ink);
+  }
+  .tab.active {
+    color: var(--ink);
+    font-weight: 600;
+    border-bottom-color: var(--indigo);
+  }
+  .warn-dot {
+    width: 0.4375rem;
+    height: 0.4375rem;
+    border-radius: 50%;
+    background: #ef4444;
+  }
+  .group {
+    display: grid;
+    gap: 0.75rem;
+    max-width: 40rem;
+  }
+  .group h2 {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .desc {
+    margin: 0;
+    font-size: 0.875rem;
+    color: var(--ink-2);
+  }
+  .choices {
+    display: grid;
+    gap: 0.625rem;
+  }
+  .choice {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.75rem;
+    padding: 0.875rem 1rem;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-md);
+    background: var(--surface-subtle);
+    cursor: pointer;
+    transition: border-color 0.14s ease, background-color 0.14s ease;
+  }
+  .choice:hover {
+    border-color: var(--indigo);
+  }
+  .choice.selected {
+    border-color: var(--indigo);
+    background: color-mix(in srgb, var(--indigo) 10%, var(--surface-subtle));
+  }
+  .choice input {
+    margin-top: 0.2rem;
+    accent-color: var(--indigo);
+    cursor: pointer;
+    flex: none;
+  }
+  .choice-body {
+    display: grid;
+    gap: 0.25rem;
+    font-size: 0.8125rem;
+    line-height: 1.5;
+    color: var(--ink-2);
+  }
+  .choice-body strong {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.875rem;
+    color: var(--ink);
+  }
+  .badge {
+    font-size: 0.6875rem;
+    font-weight: 600;
+    padding: 0.0625rem 0.375rem;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--indigo) 16%, transparent);
+    color: var(--indigo);
+  }
+  .choice-body code,
+  .choice-body kbd {
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    padding: 0.0625rem 0.25rem;
+    border-radius: 0.25rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+  }
+  .hint {
+    margin: 0;
+    font-size: 0.75rem;
+    color: var(--ink-3);
+  }
+</style>

@@ -242,6 +242,27 @@ pub fn set_setting(connection: &Connection, name: &str, value: &str) -> Result<(
 }
 
 impl Db {
+    /// Preferred terminal scrolling mode: `"tmux"` (default, mouse on) or `"xterm"` (native scrollbar).
+    pub async fn terminal_scroll(&self) -> Result<String, DbError> {
+        self.call(|connection| {
+            let value = setting(connection, "terminal_scroll")?;
+            Ok(match value.as_deref() {
+                Some("xterm") => "xterm".to_string(),
+                _ => "tmux".to_string(),
+            })
+        })
+        .await
+    }
+
+    /// Saves the preferred terminal scrolling mode (`"tmux"` or `"xterm"`).
+    pub async fn set_terminal_scroll(&self, mode: &str) -> Result<(), DbError> {
+        let mode = mode.to_string();
+        self.call(move |connection| set_setting(connection, "terminal_scroll", &mode))
+            .await
+    }
+}
+
+impl Db {
     pub async fn setting(&self, name: &'static str) -> Result<Option<String>, DbError> {
         self.call(move |connection| setting(connection, name)).await
     }

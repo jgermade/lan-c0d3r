@@ -34,8 +34,8 @@ const LIST_FORMAT: &str = "#{session_created}|#{session_activity}|#{session_atta
 /// so an agent that exits at once is kept too. Exits with 3 when the folder is
 /// not there.
 pub const NEW_SESSION: &str = r#"set -eu
-tmux=$1 name=$2 folder=$3 profile=$4 awake=$5 remote=$6 session_id=$7
-shift 7
+tmux=$1 name=$2 folder=$3 profile=$4 awake=$5 remote=$6 session_id=$7 scroll=$8
+shift 8
 raw_folder=$folder
 case $folder in
   "~") folder=$HOME ;;
@@ -48,19 +48,29 @@ if [ ! -d "$folder" ]; then
   echo "$folder is not a folder on this machine" >&2
   exit 3
 fi
-if [ -z "$profile" ]; then
-  exec "$tmux" new-session -d -s "$name" -c "$folder" "$@" \; \
-    set-option -t "=$name:" mouse on \; \
-    set-option -t "=$name:" history-limit 10000
+mouse_mode=on
+if [ "$scroll" = "xterm" ]; then
+  mouse_mode=off
 fi
-exec "$tmux" new-session -d -s "$name" -c "$folder" "$@" \; \
-  set-option -t "=$name:" mouse on \; \
-  set-option -t "=$name:" history-limit 10000 \; \
-  set-option -w -t "=$name:" remain-on-exit on \; \
-  set-option -t "=$name:" @lc_profile "$profile" \; \
-  set-option -t "=$name:" @lc_awake "$awake" \; \
-  set-option -t "=$name:" @lc_remote "$remote" \; \
-  set-option -t "=$name:" @lc_session_id "$session_id"
+if [ -z "$profile" ]; then
+  "$tmux" new-session -d -s "$name" -c "$folder" "$@" \; \
+    set-option -t "=$name:" mouse "$mouse_mode" \; \
+    set-option -t "=$name:" history-limit 10000
+else
+  "$tmux" new-session -d -s "$name" -c "$folder" "$@" \; \
+    set-option -t "=$name:" mouse "$mouse_mode" \; \
+    set-option -t "=$name:" history-limit 10000 \; \
+    set-option -w -t "=$name:" remain-on-exit on \; \
+    set-option -t "=$name:" @lc_profile "$profile" \; \
+    set-option -t "=$name:" @lc_awake "$awake" \; \
+    set-option -t "=$name:" @lc_remote "$remote" \; \
+    set-option -t "=$name:" @lc_session_id "$session_id"
+fi
+if [ "$scroll" = "xterm" ]; then
+  if ! "$tmux" show-options -s terminal-overrides 2>/dev/null | grep -q 'smcup@'; then
+    "$tmux" set-option -s -a terminal-overrides ',xterm*:smcup@:rmcup@' || true
+  fi
+fi
 "#;
 
 /// Replaces a session's pane command with `ARGS…` (killing any running
@@ -200,6 +210,8 @@ pub struct NewSession<'a> {
     pub agent: Option<(i64, &'a Launch)>,
     /// Optional pre-assigned agent session UUID saved as `@lc_session_id`.
     pub session_id: Option<&'a str>,
+    /// Terminal scroll mode (`"tmux"` or `"xterm"`); defaults to `"tmux"`.
+    pub scroll: Option<&'a str>,
 }
 
 /// The `NEW_SESSION` script with its arguments.
@@ -231,6 +243,7 @@ pub fn new_session_script(
         awake.into(),
         remote.into(),
         session_id.into(),
+        session.scroll.unwrap_or("tmux").into(),
     ];
     for pair in session.env {
         args.push("-e".into());
@@ -626,6 +639,7 @@ mod tests {
                 env: &env,
                 agent: Some((7, &launch)),
                 session_id: Some("11111111-2222-4333-8444-555555555555"),
+                scroll: None,
             },
         )
         .unwrap();
@@ -633,13 +647,13 @@ mod tests {
         assert_eq!(
             script.command.as_str(),
             "/bin/sh -s -- '/usr/bin/tmux' 'work' '~/code' '7' 'full' 'on' \
-             '11111111-2222-4333-8444-555555555555' '-e' 'LANG=C.UTF-8' \
+             '11111111-2222-4333-8444-555555555555' 'tmux' '-e' 'LANG=C.UTF-8' \
              '/bin/zsh' '-c' 'x\\;'"
         );
         let shell = new_session_script(tmux, "work", "~", &NewSession::default()).unwrap();
         assert_eq!(
             shell.command.as_str(),
-            "/bin/sh -s -- '/usr/bin/tmux' 'work' '~' '' '' '' ''"
+            "/bin/sh -s -- '/usr/bin/tmux' 'work' '~' '' '' '' '' 'tmux'"
         );
     }
 
@@ -864,6 +878,7 @@ mod tests {
             env: &launch.env,
             agent: Some((7, &launch)),
             session_id: None,
+            scroll: None,
         };
         let script = new_session_script(&tmux, "agent", &folder, &new).unwrap();
         assert_eq!(run_script(&script, &dir).0, Some(0));
@@ -916,6 +931,7 @@ mod tests {
             env: &[],
             agent: Some((8, &long)),
             session_id: None,
+            scroll: None,
         };
         let script = new_session_script(&tmux, "long", &folder, &new).unwrap();
         assert_eq!(run_script(&script, &dir).0, Some(0));

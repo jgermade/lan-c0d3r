@@ -149,6 +149,12 @@ export interface ScreenSetupScript {
   script: string
 }
 
+export type TerminalScroll = "tmux" | "xterm"
+
+export interface AppSettings {
+  terminal_scroll: TerminalScroll
+}
+
 export interface Machine {
   id: number
   name: string
@@ -467,6 +473,13 @@ function parseScreenSetupScript(value: unknown): ScreenSetupScript {
   }
 }
 
+function parseAppSettings(value: unknown): AppSettings {
+  if (!isObject(value)) fail("settings is not an object")
+  const mode = value.terminal_scroll
+  if (mode !== "tmux" && mode !== "xterm") fail("terminal_scroll must be tmux or xterm")
+  return { terminal_scroll: mode }
+}
+
 function parseWayvncService(value: unknown): { path: string } {
   if (!isObject(value)) fail("wayvnc service response is not an object")
   return { path: field(value, "path", isString, "a string") }
@@ -762,6 +775,8 @@ export interface Api {
   stageScreenSetupScript(id: number): Promise<ScreenSetupScript>
   /** Creates and enables `~/.config/systemd/user/wayvnc.service` (no `sudo`). */
   enableWayvncService(id: number): Promise<{ path: string }>
+  getSettings(): Promise<AppSettings>
+  updateSettings(input: Partial<AppSettings>): Promise<AppSettings>
   /** Starts installing tmux with the machine's Homebrew; returns the live status and log. */
   installTmux(id: number): Promise<TmuxInstall>
   /** The latest tmux installation status and log for a machine, or null if none ran. */
@@ -864,6 +879,8 @@ export function createApi(rawFetch: Fetch = browserFetch): Api {
     getScreenSetupScript: (id) => call("GET", `${machine(id)}/screen/setup-script`, parseScreenSetupScript),
     stageScreenSetupScript: (id) => call("POST", `${machine(id)}/screen/setup-script`, parseScreenSetupScript),
     enableWayvncService: (id) => call("POST", `${machine(id)}/screen/wayvnc-service`, parseWayvncService),
+    getSettings: () => call("GET", "/api/settings", parseAppSettings),
+    updateSettings: (input) => call("PUT", "/api/settings", parseAppSettings, input),
     installTmux: (id) => call("POST", `${machine(id)}/ssh/install-tmux`, parseTmuxInstall),
     getTmuxInstall: (id) => call("GET", `${machine(id)}/ssh/install-tmux`, parseOptionalTmuxInstall),
     rotateKey: (id) => call("POST", `${machine(id)}/ssh/rotate`, parseRotation),

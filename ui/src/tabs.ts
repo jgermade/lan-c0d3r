@@ -21,11 +21,12 @@ export type Active = string
 export const MACHINES: Active = "machines"
 export const PROFILES: Active = "profiles"
 export const DEVICES: Active = "devices"
+export const SETTINGS: Active = "settings"
 export const TUNNEL: Active = "tunnel"
 
-/** A page (machines, profiles, devices or tunnel), not a terminal, is in front. */
+/** A page (machines, profiles, devices, settings or tunnel), not a terminal, is in front. */
 export function isPage(active: Active): boolean {
-  return active === MACHINES || active === PROFILES || active === DEVICES || active === TUNNEL
+  return active === MACHINES || active === PROFILES || active === DEVICES || active === SETTINGS || active === TUNNEL
 }
 const STORAGE_KEY = "lan-c0d3r.tabs"
 
@@ -42,6 +43,7 @@ export function follow(tabs: Tab[], route: Route): { tabs: Tab[]; active: Active
   if (route.page === "machines") return { tabs, active: MACHINES }
   if (route.page === "profiles") return { tabs, active: PROFILES }
   if (route.page === "devices") return { tabs, active: DEVICES }
+  if (route.page === "settings") return { tabs, active: SETTINGS }
   if (route.page === "tunnel") return { tabs, active: TUNNEL }
   if (route.page === "screen") {
     const key = screenTabKey(route.machine)

@@ -12,13 +12,13 @@
   const OsIcon = await import("./OsIcon.html")
   const ProfilesPage = await import("./ProfilesPage.html")
   const Screen = await import("./Screen.html")
+  const SettingsPage = await import("./SettingsPage.html")
   const Terminal = await import("./Terminal.html")
   const ToolIcon = await import("./ToolIcon.html")
-  const TunnelPage = await import("./TunnelPage.html")
   const { machineColor, platformLabel, statusView } = await import("./machines")
-  const { DEVICES_HREF, TUNNEL_HREF, parseRoute, screenHref, sessionsHref, terminalHref } = await import("./routes")
+  const { DEVICES_HREF, SETTINGS_HREF, TUNNEL_HREF, parseRoute, screenHref, sessionsHref, terminalHref } = await import("./routes")
   const { sessionsBlocker } = await import("./sessions")
-  const { DEVICES, MACHINES, PROFILES, TUNNEL, close, follow, isPage, loadTabs, pageStorage, saveTabs, tabTitle, toneOf } =
+  const { DEVICES, MACHINES, PROFILES, SETTINGS, TUNNEL, close, follow, isPage, loadTabs, pageStorage, saveTabs, tabTitle, toneOf } =
     await import("./tabs")
   const { isExposed } = await import("./tunnel")
 
@@ -129,7 +129,8 @@
     else if (tab) document.title = `${tab.session}${name ? ` on ${name}` : ""} · lan-c0d3r`
     else if (active === PROFILES) document.title = "Profiles · lan-c0d3r"
     else if (active === DEVICES) document.title = "Devices · lan-c0d3r"
-    else if (active === TUNNEL) document.title = "Tunnel · lan-c0d3r"
+    else if (active === SETTINGS) document.title = "Settings · lan-c0d3r"
+    else if (active === TUNNEL) document.title = "Tunnel · Settings · lan-c0d3r"
     else document.title = "lan-c0d3r"
   }
 
@@ -660,12 +661,12 @@
           </svg>
           Devices
         </a>
-        <a class="nav-item" :class.current="active === TUNNEL" :href="TUNNEL_HREF" @click="closeNavMenu">
+        <a class="nav-item" :class.current="active === SETTINGS || active === TUNNEL" :href="SETTINGS_HREF" @click="closeNavMenu">
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="10" cy="10" r="7" />
-            <path d="M3 10h14M10 3a11 11 0 010 14M10 3a11 11 0 000 14" />
+            <circle cx="10" cy="10" r="2.75" />
+            <path d="M10 3.2v1.6M10 15.2v1.6M3.2 10h1.6M15.2 10h1.6M5.2 5.2l1.1 1.1M13.7 13.7l1.1 1.1M14.8 5.2l-1.1 1.1M6.3 13.7l-1.1 1.1" />
           </svg>
-          Tunnel
+          Settings
           <span :if="isExposed(tunnel)" class="warn-dot" aria-label="(open to anyone)"></span>
         </a>
         <div class="nav-sep mobile-only" role="separator"></div>
@@ -724,8 +725,14 @@
       <div :elseif="active === DEVICES" class="stage-scroll pad">
         <DevicesPage :api :skew @signedout="$emit('signedout')" />
       </div>
-      <div :elseif="active === TUNNEL" class="stage-scroll pad">
-        <TunnelPage :api :skew @changed="tunnelChanged($event.detail)" />
+      <div :elseif="active === SETTINGS || active === TUNNEL" class="stage-scroll pad">
+        <SettingsPage
+          :api
+          :skew
+          :tunnel
+          :initialTab="active === TUNNEL ? 'tunnel' : 'general'"
+          @tunnel-changed="tunnelChanged($event.detail)"
+        />
       </div>
       <div
         :each="tab in tabs"
@@ -1234,15 +1241,15 @@
     background: var(--term-bg);
     border-radius: var(--radius-lg);
     box-shadow: var(--shadow-md);
-    border: 1.5px solid transparent;
+    outline: 2px solid transparent;
     overflow: hidden;
-    transition: border-color 0.14s ease;
+    transition: outline-color 0.14s ease;
   }
   .pane.wide {
     max-width: 100%;
   }
   .stage.stage-multi .pane.focused {
-    border-color: var(--indigo);
+    outline-color: var(--indigo);
   }
   .pane.hidden {
     display: none;
