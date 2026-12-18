@@ -20,13 +20,13 @@ use tokio::sync::Semaphore;
 
 use super::static_files::CACHE_NONE;
 use super::{auth, profiles, sessions, terminal, tunnel};
-use crate::access::{Access, AccessError, Enrollment, Rotation, Summary};
+use crate::access::{Access, AccessError, Enrollment, Rotation, SshState, Summary};
 use crate::db::{Db, DbError};
 use crate::keys::PinError;
 use crate::machines::{FieldError, Machine, MachineInput, PowerMethod, StoreError};
 use crate::net;
 use crate::power::{self, WolSender};
-use crate::probe::{self, Status, StatusBoard};
+use crate::probe::{self, Reachability, Status, StatusBoard};
 use crate::ssh::SshError;
 
 /// What the handlers share.
@@ -107,6 +107,7 @@ pub fn router(state: AppState) -> Router {
         .route("/machines/{id}/ssh/scan", post(scan_host_key))
         .route("/machines/{id}/ssh/pin", post(pin_host_key))
         .route("/machines/{id}/ssh/detect", post(detect))
+        .route("/machines/{id}/ssh/install-tmux", post(install_tmux))
         .route("/machines/{id}/ssh/rotate", post(rotate_key))
         .route("/machines/{id}/ssh/reset", post(reset_key))
         .route(
@@ -486,14 +487,21 @@ async fn wake_machine(
     Ok((StatusCode::ACCEPTED, Json(report)))
 }
 
-/// Probes a machine now.
+/// Probes a machine now and, when SSH is set up and it answers, detects
+/// what it has.
 async fn check_machine(
     State(state): State<AppState>,
     id: Result<Path<i64>, PathRejection>,
 ) -> ApiResult<Json<MachineView>> {
     let machine = state.machine(id).await?;
     let status = probe::check(&machine).await;
+    let online = status.state == Reachability::Online;
     state.status.record(&machine, status);
+    // With SSH set up, a machine that answers is also detected again, so the
+    // tools it has stay current. The background prober never logs in.
+    if online && state.access.summary(machine.id).await?.state == SshState::Ready {
+        state.access.detect(&machine).await?;
+    }
     Ok(Json(state.view(machine).await?))
 }
 
@@ -566,6 +574,17 @@ async fn detect(
     let machine = state.machine(id).await?;
     state.access.detect(&machine).await?;
     Ok(Json(state.access.enrollment(&machine).await?))
+}
+
+/// Installs tmux with the machine's Homebrew, then detects again: the
+/// machine as the list shows it.
+async fn install_tmux(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> ApiResult<Json<MachineView>> {
+    let machine = state.machine(id).await?;
+    state.access.install_tmux(&machine).await?;
+    Ok(Json(state.view(machine).await?))
 }
 
 async fn rotate_key(

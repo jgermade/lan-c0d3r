@@ -20,6 +20,8 @@ use crate::ssh::{self, Session, SshError};
 const SCRIPT_TIMEOUT: Duration = Duration::from_secs(30);
 const DETECT_TIMEOUT: Duration = Duration::from_secs(90);
 const SLEEP_TIMEOUT: Duration = Duration::from_secs(15);
+/// `brew install` may update Homebrew and download a few bottles first.
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Prints a machine's host key fingerprint, on macOS and Linux alike.
 pub const FINGERPRINT_COMMAND: &str = "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub";
@@ -552,6 +554,39 @@ impl Access {
         Ok((tmux, detected.capabilities))
     }
 
+    /// Installs tmux with the machine's own Homebrew, as the machine's SSH
+    /// user, then detects again. Never with sudo: without Homebrew, the user
+    /// installs tmux by hand. The machine's lock is held only while
+    /// connecting and while detecting, not for the install's minutes.
+    pub async fn install_tmux(&self, machine: &Machine) -> Result<Detected, AccessError> {
+        let detected = self.db.capabilities(machine.id).await?.ok_or_else(|| {
+            AccessError::Unsupported(
+                "test the connection first: lan-coders looks for Homebrew then".into(),
+            )
+        })?;
+        let brew = detected.capabilities.tools.brew.ok_or_else(|| {
+            AccessError::Unsupported(
+                "Homebrew was not found on this machine: install tmux by hand (see \
+                 docs/machine-setup.md), then test the connection again"
+                    .into(),
+            )
+        })?;
+        let command = brew_install(&brew.path, "tmux")?;
+        let session = self.session(machine).await?;
+        let result = session.exec(&command, None, INSTALL_TIMEOUT).await;
+        session.close().await;
+        let output = result?;
+        if !output.success() {
+            return Err(AccessError::Remote(format!(
+                "brew install tmux failed: {}. Homebrew installs only as the user that owns it; \
+                 otherwise install tmux by hand",
+                brew_error(&output.stderr)
+            )));
+        }
+        tracing::info!(machine = machine.name, "tmux installed with Homebrew");
+        self.detect(machine).await
+    }
+
     /// Puts the machine to sleep the way detection found.
     pub async fn sleep(&self, machine: &Machine) -> Result<(), AccessError> {
         let _guard = self.lock(machine.id).await;
@@ -599,9 +634,82 @@ impl Access {
     }
 }
 
+/// `brew install <formula>`, with a formula named in this crate's code, run
+/// with no questions asked and no hints printed.
+fn brew_install(brew: &str, formula: &'static str) -> Result<RemoteCommand, QuoteError> {
+    Ok(RemoteCommand::program("/usr/bin/env")
+        .flag("NONINTERACTIVE=1")
+        .flag("HOMEBREW_NO_ENV_HINTS=1")
+        .flag("HOMEBREW_NO_COLOR=1")
+        .arg(brew)?
+        .flag("install")
+        .flag(formula))
+}
+
+/// What went wrong, from Homebrew's standard error: its `Error:` lines, else
+/// its last lines, made printable.
+fn brew_error(stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let errors: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|line| line.starts_with("Error:"))
+        .collect();
+    let chosen = if errors.is_empty() {
+        &lines[lines.len().saturating_sub(3)..]
+    } else {
+        &errors[..errors.len().min(3)]
+    };
+    let summary: String = chosen
+        .join("; ")
+        .chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .take(300)
+        .collect();
+    if summary.is_empty() {
+        "it printed no error".into()
+    } else {
+        summary
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn brew_install_is_a_fixed_command_with_a_quoted_path() {
+        assert_eq!(
+            brew_install("/home/linuxbrew/.linuxbrew/bin/brew", "tmux")
+                .unwrap()
+                .as_str(),
+            "/usr/bin/env NONINTERACTIVE=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_COLOR=1 \
+             '/home/linuxbrew/.linuxbrew/bin/brew' install tmux"
+        );
+        assert_eq!(
+            brew_install("/x/it's/brew", "tmux").unwrap().as_str(),
+            "/usr/bin/env NONINTERACTIVE=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_COLOR=1 \
+             '/x/it'\\''s/brew' install tmux"
+        );
+        assert!(brew_install("/x/brew\n", "tmux").is_err());
+    }
+
+    #[test]
+    fn brew_errors_are_its_error_lines_else_its_last_lines() {
+        assert_eq!(
+            brew_error(
+                b"==> Fetching tmux\nWarning: slow\nError: tmux: no bottle\n\nError: \x1b[31mtwo\n"
+            ),
+            "Error: tmux: no bottle; Error: ?[31mtwo"
+        );
+        assert_eq!(brew_error(b"a\nb\n\nc\nd\n"), "b; c; d");
+        assert_eq!(brew_error(b""), "it printed no error");
+    }
 
     #[test]
     fn states_follow_the_host_key_then_the_key() {

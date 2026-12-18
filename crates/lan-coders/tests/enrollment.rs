@@ -1,12 +1,13 @@
 //! A machine's SSH set-up through the HTTP API, against a test SSH server:
 //! enrollment, host key pinning, detection, rotation, a changed host key,
-//! reset, sleep and unenrollment.
+//! reset, sleep, installing tmux and unenrollment.
 
 mod common;
 
 use common::enroll::{enrollment, install, machine_for, pin, post, ready_machine};
 use common::sshd::TestSshd;
 use common::start;
+use lan_coders::detect::Tool;
 use lan_coders::keys::{self, KeyRole};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -391,4 +392,154 @@ async fn a_machine_that_cannot_be_reached_is_not_deleted_with_its_line() {
         StatusCode::NO_CONTENT,
         "deleting without the line still works"
     );
+}
+
+/// Makes `brew` on the "machine" a script of ours, as if detection had
+/// found it there: the host running the test may have a real Homebrew.
+async fn fake_brew(app: &common::TestApp, sshd: &TestSshd, id: i64, body: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let path = sshd.home.join("fake-brew");
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = path.to_str().unwrap().to_string();
+    let mut capabilities = app.db.capabilities(id).await.unwrap().unwrap().capabilities;
+    capabilities.tools.brew = Some(Tool {
+        path: path.clone(),
+        version: Some("Homebrew 5.0.0".into()),
+    });
+    app.db.store_capabilities(id, &capabilities).await.unwrap();
+    path
+}
+
+#[tokio::test]
+async fn tmux_is_installed_with_the_machines_homebrew() {
+    let app = start().await;
+    let sshd = TestSshd::start("install-tmux").await;
+
+    // Not before detection, and not without Homebrew.
+    let id = machine_for(&app, &sshd).await;
+    let (status, error) = post(&app, id, "ssh/install-tmux", None).await;
+    assert_eq!(
+        (status, error["code"].as_str()),
+        (StatusCode::CONFLICT, Some("unsupported")),
+        "{error}"
+    );
+    pin(&app, id, &sshd).await;
+    install(&sshd, &enrollment(&app, id).await);
+    let (status, _) = post(&app, id, "ssh/detect", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let mut capabilities = app.db.capabilities(id).await.unwrap().unwrap().capabilities;
+    capabilities.tools.brew = None;
+    app.db.store_capabilities(id, &capabilities).await.unwrap();
+    let (status, error) = post(&app, id, "ssh/install-tmux", None).await;
+    assert_eq!(
+        (status, error["code"].as_str()),
+        (StatusCode::CONFLICT, Some("unsupported")),
+        "{error}"
+    );
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap()
+            .contains("Homebrew was not found"),
+        "{error}"
+    );
+
+    // Homebrew fails: its error line comes back.
+    fake_brew(
+        &app,
+        &sshd,
+        id,
+        "echo '==> Fetching tmux' >&2\necho 'Error: Permission denied @ rb_sysopen' >&2\nexit 1",
+    )
+    .await;
+    let (status, error) = post(&app, id, "ssh/install-tmux", None).await;
+    assert_eq!(
+        (status, error["code"].as_str()),
+        (StatusCode::BAD_GATEWAY, Some("remote_command")),
+        "{error}"
+    );
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("brew install tmux failed: Error: Permission denied @ rb_sysopen."),
+        "{error}"
+    );
+
+    // It works: run as a fixed command, then the machine is detected again.
+    let brew = fake_brew(
+        &app,
+        &sshd,
+        id,
+        "printf '%s|%s|%s\\n' \"$*\" \"$NONINTERACTIVE\" \"$HOMEBREW_NO_ENV_HINTS\" > \"$HOME/brew-ran\"",
+    )
+    .await;
+    let detected_before = app.db.capabilities(id).await.unwrap().unwrap().detected_at;
+    let (status, machine) = post(&app, id, "ssh/install-tmux", None).await;
+    assert_eq!(status, StatusCode::OK, "{machine}");
+    assert_eq!(machine["id"], id);
+    assert_eq!(machine["ssh"]["state"], "ready");
+    assert!(
+        machine["ssh"]["capabilities"]["detected_at"]
+            .as_i64()
+            .unwrap()
+            >= detected_before
+    );
+    assert_eq!(
+        std::fs::read_to_string(sshd.home.join("brew-ran")).unwrap(),
+        "install tmux|1|1\n"
+    );
+    let commands = sshd.commands.lock().unwrap().clone();
+    assert!(
+        commands.contains(&format!(
+            "/usr/bin/env NONINTERACTIVE=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_COLOR=1 '{brew}' install tmux"
+        )),
+        "{commands:?}"
+    );
+    // Detection ran after it: the last command is its script.
+    assert_eq!(commands.last().map(String::as_str), Some("/bin/sh -s --"));
+}
+
+#[tokio::test]
+async fn check_now_detects_again_once_ssh_is_ready() {
+    let app = start().await;
+    let sshd = TestSshd::start("check-detects").await;
+
+    // Before SSH is set up, it only probes: nothing logs in.
+    let id = machine_for(&app, &sshd).await;
+    let (status, checked) = post(&app, id, "check", None).await;
+    assert_eq!(status, StatusCode::OK, "{checked}");
+    assert_eq!(checked["status"]["state"], "online");
+    assert_eq!(checked["ssh"]["capabilities"], Value::Null);
+    assert!(sshd.commands.lock().unwrap().is_empty());
+
+    // Once it is ready, what detection stored is replaced.
+    pin(&app, id, &sshd).await;
+    install(&sshd, &enrollment(&app, id).await);
+    let (status, _) = post(&app, id, "ssh/detect", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let mut capabilities = app.db.capabilities(id).await.unwrap().unwrap().capabilities;
+    capabilities.os_name = Some("stale".into());
+    app.db.store_capabilities(id, &capabilities).await.unwrap();
+    let commands_before = sshd.commands.lock().unwrap().len();
+    let (status, checked) = post(&app, id, "check", None).await;
+    assert_eq!(status, StatusCode::OK, "{checked}");
+    assert_eq!(checked["status"]["state"], "online");
+    assert_ne!(
+        checked["ssh"]["capabilities"]["os_name"], "stale",
+        "{checked}"
+    );
+    assert_eq!(
+        sshd.commands.lock().unwrap()[commands_before..]
+            .last()
+            .map(String::as_str),
+        Some("/bin/sh -s --")
+    );
+
+    // A machine that does not answer is not logged in to: only probed.
+    drop(sshd);
+    let (status, checked) = post(&app, id, "check", None).await;
+    assert_eq!(status, StatusCode::OK, "{checked}");
+    assert_ne!(checked["status"]["state"], "online");
 }

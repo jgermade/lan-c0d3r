@@ -3,7 +3,9 @@
   const SshPanel = await import("./SshPanel.html")
   const SessionsPanel = await import("./SessionsPanel.html")
   const { sessionsBlocker } = await import("./sessions")
+  const { copyText } = await import("./clipboard")
   const {
+    canInstallTmux,
     canRemoveLine,
     inputWith,
     macHint,
@@ -13,6 +15,7 @@
     sshView,
     statusDetail,
     statusView,
+    tmuxCommand,
     toolSummary,
     wakeBlocker,
   } = await import("./machines")
@@ -131,6 +134,39 @@
     })
   }
 
+  // Missing tmux: Homebrew on the machine installs it, as the SSH user and
+  // without sudo; otherwise the card shows the command to run by hand.
+  const missingTmux = (machine) =>
+    machine.ssh.state === "ready" && !!machine.ssh.capabilities && !machine.ssh.capabilities.tools.tmux
+
+  const installTmux = (machine) => {
+    const question =
+      `Install tmux on ${machine.name} with its Homebrew (brew install tmux, as ${machine.ssh_user})? ` +
+      "It can take a few minutes."
+    if (!window.confirm(question)) return
+    return track(machine, "tmux", async () => {
+      const updated = await api.installTmux(machine.id)
+      replace(updated)
+      say(
+        updated.ssh.capabilities?.tools.tmux
+          ? `tmux installed on ${machine.name}: its sessions are ready.`
+          : `Homebrew finished, but lan-coders still does not find tmux on ${machine.name}.`,
+        !updated.ssh.capabilities?.tools.tmux,
+      )
+    })
+  }
+
+  const copyCommand = async (command) => {
+    say((await copyText(command)) ? `Copied: ${command}` : "Select the command and copy it by hand.")
+  }
+
+  // Detects again, after installing something by hand.
+  const testAgain = (machine) =>
+    track(machine, "detect", async () => {
+      await api.detect(machine.id)
+      await refresh()
+    })
+
   // With SSH working, lan-coders removes its own line from the machine
   // first; if it cannot, the user decides whether to delete anyway.
   const remove = (machine) => {
@@ -226,6 +262,27 @@
           · {{ toolSummary(machine.ssh.capabilities).found.join(", ") }}</span><span :if="toolSummary(machine.ssh.capabilities).missing.length" class="missing">
           · no {{ toolSummary(machine.ssh.capabilities).missing.join(", ") }}</span>
       </div>
+      <p :if="missingTmux(machine)" class="hint warn">
+        tmux is missing: sessions need it.
+        <span :if="canInstallTmux(machine)">
+          <button type="button" class="link" :disabled="!!busy[machine.id]" @click="installTmux(machine)">
+            {{ busy[machine.id] === "tmux" ? "Installing tmux…" : "Install tmux with Homebrew" }}
+          </button>
+        </span>
+        <span :else>
+          <span :if="tmuxCommand(machine.ssh.capabilities)">
+            Run <code>{{ tmuxCommand(machine.ssh.capabilities) }}</code>
+            (<button type="button" class="link" @click="copyCommand(tmuxCommand(machine.ssh.capabilities))">copy</button>)
+            on it as an administrator,
+          </span>
+          <span :else>Install it with the system's package manager,</span>
+          then
+          <button type="button" class="link" :disabled="!!busy[machine.id]" @click="testAgain(machine)">
+            {{ busy[machine.id] === "detect" ? "testing…" : "test again" }}</button>.
+          <span :if="machine.ssh.capabilities.os === 'macos'">It needs <a href="https://brew.sh" target="_blank" rel="noopener noreferrer">Homebrew</a> first.</span>
+          <span :else>With Homebrew on the machine, lan-coders can install it for you.</span>
+        </span>
+      </p>
       <p :if="machine.ssh.state === 'host_key_changed'" class="hint bad">
         This machine showed a different host key, so lan-coders refuses to connect to it. Open SSH to check it.
       </p>
@@ -259,7 +316,12 @@
         >
           {{ busy[machine.id] === "sleep" ? "Sleeping…" : "Sleep" }}
         </button>
-        <button type="button" :disabled="!!busy[machine.id]" @click="check(machine)">
+        <button
+          type="button"
+          :disabled="!!busy[machine.id]"
+          :title="machine.ssh.state === 'ready' ? 'Check that it answers, and what it has installed' : 'Check that it answers'"
+          @click="check(machine)"
+        >
           {{ busy[machine.id] === "check" ? "Checking…" : "Check now" }}
         </button>
         <button

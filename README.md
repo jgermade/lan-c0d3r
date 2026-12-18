@@ -18,6 +18,10 @@ terminal that survives closing the page), M2 (SSH access with a key per machine 
 pinned host keys, capability detection, sleep) and M1 (machine registry, Wake-on-LAN,
 status checks). Each is tested in a sandbox; tests on the real hardware are pending.
 
+lan-coders runs no daemon on the machines it manages and installs nothing on them but
+tmux, with the machine's own Homebrew, when you ask; everything else it needs there is
+listed, with the commands to run, in [`docs/machine-setup.md`](docs/machine-setup.md).
+
 ## Install
 
 On the gateway (64-bit Linux with systemd, such as Raspberry Pi OS Lite):

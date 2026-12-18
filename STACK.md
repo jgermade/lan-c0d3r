@@ -196,6 +196,13 @@ binary.
   the user has to do. The one file lan-coders edits on a target is `~/.ssh/authorized_keys`,
   and only its own lines (to rotate or remove its key), found by their exact comment.
   The user adds the first line by hand.
+- **Installing tools: only tmux, only with the machine's Homebrew.** When the user asks
+  for it ("Install tmux with Homebrew" on the machine's card), lan-coders runs
+  `brew install tmux` as the machine's SSH user, with the `brew` detection found
+  (`/opt/homebrew`, or `/home/linuxbrew/.linuxbrew` on Linux). Never with sudo, and it
+  never installs Homebrew itself: without Homebrew, the UI shows the command to run by
+  hand. Anything else to install needs asking first (user's decision, 2026-12-18,
+  record `2026-12-18.install-tmux`).
 - **Agent credentials stay on their machine**, in per-account container volumes (or the
   host's own configuration in host mode). The gateway never stores or relays them.
 - **No external resources at runtime.** The UI is served only from the embedded build:

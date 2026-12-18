@@ -2,8 +2,8 @@
 //!
 //! A fixed script runs on the machine over SSH and prints `name=value`
 //! lines; it changes nothing. Non-interactive SSH sessions get a short
-//! `PATH` (on macOS, without Homebrew), so the script looks in the usual
-//! places and in the user's login shell `PATH`, and reports the absolute
+//! `PATH` (without Homebrew, on macOS and on Linux), so the script looks in
+//! the usual places and in the user's login shell `PATH`, and reports the absolute
 //! path of each tool: later commands run those paths, not names.
 
 use rusqlite::{OptionalExtension, params};
@@ -14,7 +14,7 @@ use crate::db::{Db, DbError, unix_now};
 /// The detection script, run with `/bin/sh -s`. It avoids variable names
 /// that zsh reserves (`path`, `status`), in case `/bin/sh` is zsh.
 pub const SCRIPT: &str = r#"
-PATH="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:$HOME/.local/bin:$HOME/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
+PATH="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin:$HOME/.linuxbrew/bin:$HOME/.local/bin:$HOME/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
 export PATH
 
 # name=value, the value on one line, printable, at most 200 characters.

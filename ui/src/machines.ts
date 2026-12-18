@@ -242,11 +242,39 @@ export function toolSummary(capabilities: Capabilities): { found: string[]; miss
   }
 }
 
+/**
+ * The command that installs tmux by hand: Homebrew's where the machine has
+ * it (or is a Mac), else the package manager of the Linux distributions
+ * lan-coders recognizes; null for others.
+ */
+export function tmuxCommand(capabilities: Capabilities): string | null {
+  if (capabilities.tools.brew || capabilities.os === "macos") return "brew install tmux"
+  if (capabilities.os !== "linux") return null
+  const name = (capabilities.os_name ?? "").toLowerCase()
+  if (/debian|ubuntu|raspbian|mint|pop!_os|elementary/.test(name)) return "sudo apt install tmux"
+  if (/fedora|red hat|centos|rocky|alma/.test(name)) return "sudo dnf install tmux"
+  if (/arch|manjaro|endeavour/.test(name)) return "sudo pacman -S tmux"
+  return null
+}
+
+/**
+ * Whether lan-coders can install tmux on the machine itself: SSH works,
+ * tmux is missing, and detection found Homebrew (it never uses sudo).
+ */
+export function canInstallTmux(machine: Machine): boolean {
+  const capabilities = machine.ssh.capabilities
+  return machine.ssh.state === "ready" && !!capabilities && !capabilities.tools.tmux && !!capabilities.tools.brew
+}
+
 /** Things worth fixing on the machine, from what detection found. */
 export function capabilityNotes(capabilities: Capabilities): string[] {
   const notes: string[] = []
-  const brew = capabilities.os === "macos" ? "brew install" : "sudo apt install"
-  if (!capabilities.tools.tmux) notes.push(`tmux is missing: sessions need it (${brew} tmux).`)
+  if (!capabilities.tools.tmux) {
+    const how = capabilities.tools.brew
+      ? "Install tmux on the machine's card does it with Homebrew"
+      : (tmuxCommand(capabilities) ?? "install it with the system's package manager")
+    notes.push(`tmux is missing: sessions need it (${how}).`)
+  }
   if (capabilities.admin) {
     notes.push(
       `${capabilities.user ?? "This user"} is an administrator: a dedicated user without admin rights ` +

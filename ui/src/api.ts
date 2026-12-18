@@ -605,6 +605,8 @@ export interface Api {
   /** Pins the fetched host key; `fingerprint` is the one the user compared. */
   pinHostKey(id: number, fingerprint: string): Promise<Enrollment>
   detect(id: number): Promise<Enrollment>
+  /** Installs tmux with the machine's Homebrew, then detects again. Takes minutes at most. */
+  installTmux(id: number): Promise<Machine>
   rotateKey(id: number): Promise<Rotation>
   resetKey(id: number): Promise<Enrollment>
   listSessions(id: number): Promise<TmuxSession[]>
@@ -698,6 +700,7 @@ export function createApi(rawFetch: Fetch = browserFetch): Api {
     pinHostKey: (id, fingerprint) =>
       call("POST", `${machine(id)}/ssh/pin`, parseEnrollment, { fingerprint }),
     detect: (id) => call("POST", `${machine(id)}/ssh/detect`, parseEnrollment),
+    installTmux: (id) => call("POST", `${machine(id)}/ssh/install-tmux`, parseMachine),
     rotateKey: (id) => call("POST", `${machine(id)}/ssh/rotate`, parseRotation),
     resetKey: (id) => call("POST", `${machine(id)}/ssh/reset`, parseEnrollment),
     listSessions: (id) => call("GET", `${machine(id)}/sessions`, parseSessions),

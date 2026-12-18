@@ -1,6 +1,8 @@
 # Preparing machines for lan-coders
 
-lan-coders is agentless: it installs nothing on the machines it manages. Each machine
+lan-coders is agentless: it runs no daemon on the machines it manages, and installs
+nothing on them but tmux, with the machine's own Homebrew, when you ask (see
+[Installing tmux](#installing-tmux)). Each machine
 needs a few settings, done once by hand, so that the gateway can wake it and reach it
 over SSH. This guide covers the network, the Mac minis (macOS 26) and the Intel N100
 mini PCs (Linux).
@@ -214,7 +216,8 @@ the machine and follow the three steps:
    the Antigravity CLI and Homebrew are. A non-interactive SSH session does not read
    `~/.zprofile`, so Homebrew's tools are not on its `PATH`: the script looks in
    `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin`, and in the `PATH` the
-   user's login shell sets up. Run it again after installing something.
+   user's login shell sets up. Run it again after installing something: "Check now" on
+   the machine's card does too, once SSH is set up and the machine answers.
 
 Later:
 
@@ -230,6 +233,24 @@ Later:
   reachable. If it is not, the UI asks before deleting it anyway; the line then stays on
   the machine until you remove it (it ends in `lan-coders:…:<machine id>`). Without the
   gateway's key, the line is useless.
+
+### Installing tmux
+
+Sessions need tmux. When detection finds no tmux, the machine's card says so:
+
+- **With Homebrew on the machine** (macOS, or [Homebrew on Linux](https://docs.brew.sh/Homebrew-on-Linux)),
+  "Install tmux with Homebrew" runs `brew install tmux` over SSH, as the machine's SSH
+  user, and then tests the connection again. It takes up to a few minutes. Homebrew
+  installs only as the user that owns it: with a dedicated user and Homebrew owned by
+  your admin user, it fails, and you run `brew install tmux` as the admin user
+  instead.
+- **Without Homebrew**, the card shows the command to run as an administrator, such as
+  `sudo apt install tmux` on Ubuntu or Debian, then "test again". lan-coders never uses
+  sudo, and never installs Homebrew itself.
+
+Detection finds Homebrew on Linux in `/home/linuxbrew/.linuxbrew` (its default place)
+and `~/.linuxbrew`, even though its `brew shellenv` line in `~/.bashrc` does not apply
+to SSH commands.
 
 ### Terminal sessions
 

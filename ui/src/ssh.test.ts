@@ -3,12 +3,14 @@ import { ApiError, createApi, parseCapabilities, parseEnrollment, parseMachine, 
 import { copyText } from "./clipboard"
 import { capabilitiesJson, enrollmentJson, machineJson } from "./fixtures"
 import {
+  canInstallTmux,
   canRemoveLine,
   capabilityNotes,
   platformLabel,
   sleepBlocker,
   sshErrorHint,
   sshView,
+  tmuxCommand,
   toolSummary,
   toolViews,
   versionNumber,
@@ -134,12 +136,60 @@ describe("SSH views", () => {
   it("note what to fix", () => {
     const capabilities = parseCapabilities(capabilitiesJson())!
     expect(capabilityNotes(capabilities)).toEqual([])
-    const linux = { ...capabilities, os: "linux", admin: true, sleep: null, tools: { ...capabilities.tools, tmux: null } }
+    const linux = {
+      ...capabilities,
+      os: "linux",
+      os_name: "Ubuntu",
+      admin: true,
+      sleep: null,
+      tools: { ...capabilities.tools, tmux: null, brew: null },
+    }
     const notes = capabilityNotes(linux)
     expect(notes).toHaveLength(3)
     expect(notes[0]).toContain("sudo apt install tmux")
     expect(notes[1]).toContain("administrator")
     expect(notes[2]).toContain("sudoers")
+    const withBrew = { ...linux, tools: { ...linux.tools, brew: capabilities.tools.brew } }
+    expect(capabilityNotes(withBrew)[0]).toContain("Install tmux on the machine's card")
+  })
+
+  it("say how to get tmux", () => {
+    const mac = parseCapabilities(capabilitiesJson({ tools: { ...capabilitiesJson().tools, tmux: null } }))!
+    const linux = (os_name: string | null, brew = false) => ({
+      ...mac,
+      os: "linux",
+      os_name,
+      tools: { ...mac.tools, brew: brew ? mac.tools.brew : null },
+    })
+    expect(tmuxCommand(mac)).toBe("brew install tmux")
+    expect(tmuxCommand({ ...mac, tools: { ...mac.tools, brew: null } })).toBe("brew install tmux")
+    expect(tmuxCommand(linux("Ubuntu"))).toBe("sudo apt install tmux")
+    expect(tmuxCommand(linux("Debian GNU/Linux"))).toBe("sudo apt install tmux")
+    expect(tmuxCommand(linux("Fedora Linux"))).toBe("sudo dnf install tmux")
+    expect(tmuxCommand(linux("Arch Linux"))).toBe("sudo pacman -S tmux")
+    expect(tmuxCommand(linux("Ubuntu", true))).toBe("brew install tmux")
+    expect(tmuxCommand(linux("Gentoo"))).toBeNull()
+    expect(tmuxCommand(linux(null))).toBeNull()
+    expect(tmuxCommand({ ...mac, os: "freebsd", tools: { ...mac.tools, brew: null } })).toBeNull()
+
+    const tools = (changes: Record<string, unknown>) => capabilitiesJson({ tools: { ...capabilitiesJson().tools, ...changes } })
+    expect(canInstallTmux(ready(tools({ tmux: null })))).toBe(true)
+    expect(canInstallTmux(ready(tools({ tmux: null, brew: null })))).toBe(false)
+    expect(canInstallTmux(ready())).toBe(false)
+    expect(canInstallTmux(ready(null))).toBe(false)
+    const notReady = parseMachine(machineJson({ ssh: { state: "needs_key", key_verified_at: null, capabilities: tools({ tmux: null }) } }))
+    expect(canInstallTmux(notReady)).toBe(false)
+  })
+
+  it("install tmux through the API", async () => {
+    const calls: string[] = []
+    const fetch: Fetch = async (url, init) => {
+      calls.push(`${init?.method} ${url}`)
+      return jsonResponse(machineJson({ id: 7 }))
+    }
+    const machine = await createApi(fetch).installTmux(7)
+    expect(machine.id).toBe(7)
+    expect(calls).toEqual(["POST /api/machines/7/ssh/install-tmux"])
   })
 
   it("say when sleep and line removal are possible", () => {
