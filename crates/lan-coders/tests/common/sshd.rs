@@ -35,7 +35,7 @@ pub struct TestSshd {
     /// Every terminal size asked for, with a PTY or a window change:
     /// `(term, cols, rows)`.
     pub sizes: Arc<Mutex<Vec<(String, u32, u32)>>>,
-    task: tokio::task::JoinHandle<()>,
+    task: Option<tokio::task::JoinHandle<()>>,
 }
 
 fn config(host_key: PrivateKey) -> Arc<server::Config> {
@@ -94,7 +94,7 @@ impl TestSshd {
             config,
             commands,
             sizes,
-            task,
+            task: Some(task),
         }
     }
 
@@ -122,11 +122,21 @@ impl TestSshd {
         content.push('\n');
         std::fs::write(self.authorized_keys_path(), content).unwrap();
     }
+    /// Aborts the accept task and waits for its listener to close before returning.
+    #[allow(dead_code)]
+    pub async fn stop(mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+            let _ = task.await;
+        }
+    }
 }
 
 impl Drop for TestSshd {
     fn drop(&mut self) {
-        self.task.abort();
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
         // The tmux server outlives the connections that started it.
         let _ = std::process::Command::new("tmux")
             .arg("kill-server")
@@ -217,6 +227,42 @@ impl server::Handler for Connection {
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
         reply.accept().await;
+        Ok(())
+    }
+
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        host_to_connect: &str,
+        port_to_connect: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: server::ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if host_to_connect != "127.0.0.1" || port_to_connect != 5900 {
+            reply
+                .reject(russh::ChannelOpenFailure::AdministrativelyProhibited)
+                .await;
+            return Ok(());
+        }
+        reply.accept().await;
+        tokio::spawn(async move {
+            let mut channel = channel;
+            let _ = channel.data(&b"RFB 003.008\n"[..]).await;
+            while let Some(msg) = channel.wait().await {
+                match msg {
+                    russh::ChannelMsg::Data { data } => {
+                        if channel.data(&data[..]).await.is_err() {
+                            break;
+                        }
+                    }
+                    russh::ChannelMsg::Eof | russh::ChannelMsg::Close => break,
+                    _ => {}
+                }
+            }
+            let _ = channel.close().await;
+        });
         Ok(())
     }
 

@@ -23,18 +23,19 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 /// and `@lc_awake` are set by lan-coders when it starts an agent.
 const LIST_FORMAT: &str = "#{session_created}|#{session_activity}|#{session_attached}|\
                            #{session_windows}|#{pane_dead}|#{pane_dead_status}|#{@lc_profile}|\
-                           #{@lc_awake}|#{session_name}";
+                           #{@lc_awake}|#{@lc_remote}|#{@lc_session_id}|#{session_name}";
 
-/// Starts a session: `/bin/sh -s -- TMUX NAME FOLDER PROFILE AWAKE ARGS…`.
+/// Starts a session: `/bin/sh -s -- TMUX NAME FOLDER PROFILE AWAKE REMOTE SESSION_ID ARGS…`.
 /// `ARGS` are `new-session`'s: `-e NAME=VALUE` options, then the agent's
 /// command (none for the user's shell). With a profile, the pane stays when
 /// the agent exits, so its exit status can be read, and the session records
-/// the profile and how it is kept awake. tmux runs the whole command list
-/// before it reaps a child, so an agent that exits at once is kept too.
-/// Exits with 3 when the folder is not there.
+/// the profile, how it is kept awake, and (when applicable) `@lc_remote` and
+/// `@lc_session_id`. tmux runs the whole command list before it reaps a child,
+/// so an agent that exits at once is kept too. Exits with 3 when the folder is
+/// not there.
 pub const NEW_SESSION: &str = r#"set -eu
-tmux=$1 name=$2 folder=$3 profile=$4 awake=$5
-shift 5
+tmux=$1 name=$2 folder=$3 profile=$4 awake=$5 remote=$6 session_id=$7
+shift 7
 case $folder in
   "~") folder=$HOME ;;
   "~/"*) folder=$HOME/${folder#"~/"} ;;
@@ -49,7 +50,24 @@ fi
 exec "$tmux" new-session -d -s "$name" -c "$folder" "$@" \; \
   set-option -w -t "=$name:" remain-on-exit on \; \
   set-option -t "=$name:" @lc_profile "$profile" \; \
-  set-option -t "=$name:" @lc_awake "$awake"
+  set-option -t "=$name:" @lc_awake "$awake" \; \
+  set-option -t "=$name:" @lc_remote "$remote" \; \
+  set-option -t "=$name:" @lc_session_id "$session_id"
+"#;
+
+/// Replaces a session's pane command with `ARGS…` (killing any running
+/// process), keeping its current directory when it still exists, and updates
+/// `@lc_remote`.
+pub const RELAUNCH_SESSION: &str = r#"set -eu
+tmux=$1 name=$2 remote=$3
+shift 3
+dir=$("$tmux" display-message -p -t "=$name:" '#{pane_current_path}')
+if [ -n "$dir" ] && [ -d "$dir" ]; then
+  exec "$tmux" respawn-pane -k -t "=$name:" -c "$dir" "$@" \; \
+    set-option -t "=$name:" @lc_remote "$remote"
+fi
+exec "$tmux" respawn-pane -k -t "=$name:" "$@" \; \
+  set-option -t "=$name:" @lc_remote "$remote"
 "#;
 
 /// How many lines of a session's output `links` reads.
@@ -82,6 +100,13 @@ pub struct TmuxSession {
     pub profile: Option<i64>,
     /// `full`, `idle` or `no`, for agent sessions.
     pub keep_awake: Option<&'static str>,
+    /// Whether `--remote-control` was requested for this session (`null` when
+    /// unset or unsupported).
+    pub remote_control: Option<bool>,
+    /// Pre-assigned agent session UUID (currently `claude` only), stored in
+    /// `@lc_session_id` so relaunches can resume the exact conversation.
+    #[serde(skip_serializing)]
+    pub session_id: Option<String>,
 }
 
 #[derive(Debug)]
@@ -165,6 +190,8 @@ pub struct NewSession<'a> {
     pub env: &'a [String],
     /// An agent: its profile id and how it is launched. `None`: the shell.
     pub agent: Option<(i64, &'a Launch)>,
+    /// Optional pre-assigned agent session UUID saved as `@lc_session_id`.
+    pub session_id: Option<&'a str>,
 }
 
 /// The `NEW_SESSION` script with its arguments.
@@ -182,12 +209,20 @@ pub fn new_session_script(
         .agent
         .map(|(_, launch)| launch.awake.as_str())
         .unwrap_or("");
+    let remote = match session.agent.and_then(|(_, launch)| launch.remote_control) {
+        Some(true) => "on",
+        Some(false) => "off",
+        None => "",
+    };
+    let session_id = session.session_id.unwrap_or("");
     let mut args: Vec<String> = vec![
         tmux.into(),
         name.into(),
         folder.into(),
         profile,
         awake.into(),
+        remote.into(),
+        session_id.into(),
     ];
     for pair in session.env {
         args.push("-e".into());
@@ -256,7 +291,7 @@ pub fn parse_list(stdout: &str) -> Vec<TmuxSession> {
     let mut sessions: Vec<TmuxSession> = stdout
         .lines()
         .filter_map(|line| {
-            let mut fields = line.splitn(9, '|');
+            let mut fields = line.splitn(11, '|');
             let created_at = fields.next()?.parse().ok()?;
             let activity_at = fields.next()?.parse().ok()?;
             let attached = fields.next()?.parse().ok()?;
@@ -270,6 +305,14 @@ pub fn parse_list(stdout: &str) -> Vec<TmuxSession> {
                 "no" => Some(Awake::No.as_str()),
                 _ => None,
             };
+            let remote_control = match fields.next()? {
+                "on" => Some(true),
+                "off" => Some(false),
+                _ => None,
+            };
+            let raw_session_id = fields.next()?;
+            let session_id = crate::agents::is_valid_session_id(raw_session_id)
+                .then(|| raw_session_id.to_string());
             let name = fields.next()?;
             is_valid_name(name).then(|| TmuxSession {
                 name: name.to_string(),
@@ -281,6 +324,8 @@ pub fn parse_list(stdout: &str) -> Vec<TmuxSession> {
                 exit_status: if dead { exit_status } else { None },
                 profile,
                 keep_awake,
+                remote_control,
+                session_id,
             })
         })
         .collect();
@@ -339,6 +384,34 @@ pub async fn respawn(session: &Session, tmux: &str, name: &str) -> Result<(), Tm
     if stderr.contains("still active") {
         return Err(TmuxError::StillRunning);
     }
+    if stderr.contains("can't find") || no_server(&stderr) {
+        return Err(TmuxError::NotFound);
+    }
+    Err(TmuxError::Failed(stderr))
+}
+
+/// Replaces a session's pane command with `launch` (killing any running
+/// process first) and records `@lc_remote`.
+pub async fn relaunch(
+    session: &Session,
+    tmux: &str,
+    name: &str,
+    launch: &Launch,
+) -> Result<(), TmuxError> {
+    let remote = match launch.remote_control {
+        Some(true) => "on",
+        Some(false) => "off",
+        None => "",
+    };
+    let mut args: Vec<String> = vec![tmux.into(), name.into(), remote.into()];
+    args.extend(launch.argv.iter().map(|arg| escape_semicolon(arg)));
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let script = Script::new(RELAUNCH_SESSION, &refs)?;
+    let output = session.run_script(&script, TIMEOUT).await?;
+    if output.success() {
+        return Ok(());
+    }
+    let stderr = output.stderr_summary();
     if stderr.contains("can't find") || no_server(&stderr) {
         return Err(TmuxError::NotFound);
     }
@@ -534,6 +607,7 @@ mod tests {
             env: vec![],
             argv: vec!["/bin/zsh".into(), "-c".into(), "x;".into()],
             awake: Awake::Full,
+            remote_control: Some(true),
         };
         let env = ["LANG=C.UTF-8".to_string()];
         let script = new_session_script(
@@ -543,30 +617,32 @@ mod tests {
             &NewSession {
                 env: &env,
                 agent: Some((7, &launch)),
+                session_id: Some("11111111-2222-4333-8444-555555555555"),
             },
         )
         .unwrap();
         assert_eq!(script.body, NEW_SESSION);
         assert_eq!(
             script.command.as_str(),
-            "/bin/sh -s -- '/usr/bin/tmux' 'work' '~/code' '7' 'full' '-e' 'LANG=C.UTF-8' \
+            "/bin/sh -s -- '/usr/bin/tmux' 'work' '~/code' '7' 'full' 'on' \
+             '11111111-2222-4333-8444-555555555555' '-e' 'LANG=C.UTF-8' \
              '/bin/zsh' '-c' 'x\\;'"
         );
         let shell = new_session_script(tmux, "work", "~", &NewSession::default()).unwrap();
         assert_eq!(
             shell.command.as_str(),
-            "/bin/sh -s -- '/usr/bin/tmux' 'work' '~' '' ''"
+            "/bin/sh -s -- '/usr/bin/tmux' 'work' '~' '' '' '' ''"
         );
     }
 
     #[test]
     fn lists_are_parsed_and_odd_names_left_out() {
-        let stdout = "1700000000|1700000100|2|3|0||||work\n\
-                      1700000000|1700000000|0|1|0||||with space\n\
-                      1700000000|1700000000|0|1|0||||a|b\n\
+        let stdout = "1700000000|1700000100|2|3|0||||||work\n\
+                      1700000000|1700000000|0|1|0||||||with space\n\
+                      1700000000|1700000000|0|1|0||||||a|b\n\
                       garbage\n\
-                      1600000000|1600000000|0|1|1|3|7|full|alpha\n\
-                      1600000000|1600000000|0|1|0||x|odd|beta\n";
+                      1600000000|1600000000|0|1|1|3|7|full|on|11111111-2222-4333-8444-555555555555|alpha\n\
+                      1600000000|1600000000|0|1|0||x|odd|off|bad-id|beta\n";
         let sessions = parse_list(stdout);
         assert_eq!(
             sessions.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
@@ -584,13 +660,28 @@ mod tests {
                 exit_status: None,
                 profile: None,
                 keep_awake: None,
+                remote_control: None,
+                session_id: None,
             }
         );
         assert!(!sessions[0].running);
         assert_eq!(sessions[0].exit_status, Some(3));
         assert_eq!(sessions[0].profile, Some(7));
         assert_eq!(sessions[0].keep_awake, Some("full"));
-        assert_eq!((sessions[1].profile, sessions[1].keep_awake), (None, None));
+        assert_eq!(sessions[0].remote_control, Some(true));
+        assert_eq!(
+            sessions[0].session_id.as_deref(),
+            Some("11111111-2222-4333-8444-555555555555")
+        );
+        assert_eq!(
+            (
+                sessions[1].profile,
+                sessions[1].keep_awake,
+                sessions[1].remote_control,
+                sessions[1].session_id.as_deref(),
+            ),
+            (None, None, Some(false), None)
+        );
     }
 
     #[test]
@@ -764,6 +855,7 @@ mod tests {
         let new = NewSession {
             env: &launch.env,
             agent: Some((7, &launch)),
+            session_id: None,
         };
         let script = new_session_script(&tmux, "agent", &folder, &new).unwrap();
         assert_eq!(run_script(&script, &dir).0, Some(0));
@@ -810,10 +902,12 @@ mod tests {
             env: vec![],
             argv: vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
             awake: Awake::Full,
+            remote_control: None,
         };
         let new = NewSession {
             env: &[],
             agent: Some((8, &long)),
+            session_id: None,
         };
         let script = new_session_script(&tmux, "long", &folder, &new).unwrap();
         assert_eq!(run_script(&script, &dir).0, Some(0));

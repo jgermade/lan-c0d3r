@@ -7,6 +7,7 @@ pub mod assets;
 pub mod auth;
 pub mod guard;
 pub mod profiles;
+pub mod screen;
 pub mod sessions;
 pub mod static_files;
 pub mod terminal;

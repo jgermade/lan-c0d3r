@@ -1,7 +1,16 @@
 // What the machine pages show and send, kept out of the components so it
 // can be tested without a DOM.
 
-import type { Capabilities, Machine, MachineInput, MachineStatus, PowerMethod, SshSummary, ToolName } from "./api"
+import type {
+  Capabilities,
+  InstallState,
+  Machine,
+  MachineInput,
+  MachineStatus,
+  PowerMethod,
+  SshSummary,
+  ToolName,
+} from "./api"
 
 /** The form's fields, as the inputs hold them: all text. */
 export interface MachineForm {
@@ -186,6 +195,17 @@ export function sshView(ssh: SshSummary): StatusView {
       return { label: "SSH not set up", tone: "muted" }
     case "host_key_changed":
       return { label: "host key changed", tone: "bad" }
+  }
+}
+
+export function installStateView(state: InstallState): StatusView {
+  switch (state) {
+    case "running":
+      return { label: "installing…", tone: "busy" }
+    case "succeeded":
+      return { label: "installed", tone: "ok" }
+    case "failed":
+      return { label: "failed", tone: "bad" }
   }
 }
 

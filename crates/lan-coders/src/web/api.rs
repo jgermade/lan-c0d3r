@@ -20,7 +20,7 @@ use tokio::sync::Semaphore;
 
 use super::static_files::CACHE_NONE;
 use super::{auth, profiles, sessions, terminal, tunnel};
-use crate::access::{Access, AccessError, Enrollment, Rotation, SshState, Summary};
+use crate::access::{Access, AccessError, Enrollment, Rotation, SshState, Summary, TmuxInstall};
 use crate::db::{Db, DbError};
 use crate::keys::PinError;
 use crate::machines::{FieldError, Machine, MachineInput, PowerMethod, StoreError};
@@ -107,17 +107,26 @@ pub fn router(state: AppState) -> Router {
         .route("/machines/{id}/ssh/scan", post(scan_host_key))
         .route("/machines/{id}/ssh/pin", post(pin_host_key))
         .route("/machines/{id}/ssh/detect", post(detect))
-        .route("/machines/{id}/ssh/install-tmux", post(install_tmux))
+        .route(
+            "/machines/{id}/ssh/install-tmux",
+            get(get_install_tmux).post(install_tmux),
+        )
         .route("/machines/{id}/ssh/rotate", post(rotate_key))
         .route("/machines/{id}/ssh/reset", post(reset_key))
         .route(
             "/machines/{id}/sessions",
             get(sessions::list).post(sessions::create),
         )
+        .route("/machines/{id}/usage", get(sessions::usage))
+        .route("/machines/{id}/screen", get(super::screen::attach))
         .route("/machines/{id}/sessions/{name}", delete(sessions::kill))
         .route(
             "/machines/{id}/sessions/{name}/restart",
             post(sessions::restart),
+        )
+        .route(
+            "/machines/{id}/sessions/{name}/remote-control",
+            post(sessions::remote_control),
         )
         .route("/machines/{id}/sessions/{name}/links", get(sessions::links))
         .route("/profiles", get(profiles::list).post(profiles::create))
@@ -576,15 +585,24 @@ async fn detect(
     Ok(Json(state.access.enrollment(&machine).await?))
 }
 
-/// Installs tmux with the machine's Homebrew, then detects again: the
-/// machine as the list shows it.
+/// Starts installing tmux with the machine's Homebrew in the background,
+/// streaming output into an in-memory log buffer; returns the live status.
 async fn install_tmux(
     State(state): State<AppState>,
     id: Result<Path<i64>, PathRejection>,
-) -> ApiResult<Json<MachineView>> {
+) -> ApiResult<(StatusCode, Json<TmuxInstall>)> {
     let machine = state.machine(id).await?;
-    state.access.install_tmux(&machine).await?;
-    Ok(Json(state.view(machine).await?))
+    let install = state.access.start_install_tmux(&machine).await?;
+    Ok((StatusCode::ACCEPTED, Json(install)))
+}
+
+/// The latest tmux installation status and log for a machine, or `null`.
+async fn get_install_tmux(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> ApiResult<Json<Option<TmuxInstall>>> {
+    let machine = state.machine(id).await?;
+    Ok(Json(state.access.tmux_install(machine.id)))
 }
 
 async fn rotate_key(

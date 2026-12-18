@@ -366,6 +366,23 @@ impl Db {
         .await
     }
 
+    /// Sets a machine's MAC address only when none is stored yet, so a MAC
+    /// discovered over SSH never overwrites one the user chose.
+    pub async fn set_machine_mac_if_empty(
+        &self,
+        id: i64,
+        mac: MacAddress,
+    ) -> Result<bool, DbError> {
+        self.call(move |connection| {
+            let changed = connection.execute(
+                "UPDATE machines SET mac = ?2, updated_at = ?3 WHERE id = ?1 AND mac IS NULL",
+                params![id, mac.to_string(), now()],
+            )?;
+            Ok(changed > 0)
+        })
+        .await
+    }
+
     /// Replaces a machine's fields. `None` when there is no such machine.
     pub async fn update_machine(
         &self,
@@ -637,6 +654,38 @@ mod tests {
                 .await
                 .unwrap()
                 .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn set_machine_mac_if_empty_does_not_overwrite() {
+        let db = Db::open_in_memory().unwrap();
+        let created = db
+            .create_machine(input().validate().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(created.mac, None);
+
+        let first: MacAddress = "84:47:09:2a:bd:2a".parse().unwrap();
+        let second: MacAddress = "aa:bb:cc:dd:ee:ff".parse().unwrap();
+        assert!(
+            db.set_machine_mac_if_empty(created.id, first)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            db.get_machine(created.id).await.unwrap().unwrap().mac,
+            Some(first)
+        );
+
+        assert!(
+            !db.set_machine_mac_if_empty(created.id, second)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            db.get_machine(created.id).await.unwrap().unwrap().mac,
+            Some(first)
         );
     }
 

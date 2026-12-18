@@ -17,6 +17,21 @@ export function runsLabel(session: TmuxSession, profiles: Profile[]): string {
   return profiles.find((profile) => profile.id === session.profile)?.name ?? "a deleted profile"
 }
 
+/** An agent session's Remote Control toggle state, or null when unsupported. */
+export function remoteControlState(session: TmuxSession, profiles: Profile[]): { enabled: boolean } | null {
+  if (session.profile === null) return null
+  const profile = profiles.find((item) => item.id === session.profile)
+  if (!profile) return null
+  const program = profile.program.split("/").pop() ?? ""
+  const supported =
+    profile.builtin === "claude" || profile.builtin === "agy" || program === "claude" || program === "agy"
+  if (!supported) return null
+  if (session.remote_control !== null) return { enabled: session.remote_control }
+  return {
+    enabled: profile.args.some((arg) => arg === "--remote-control" || arg.startsWith("--remote-control=")),
+  }
+}
+
 /** An agent session's state, or null for a shell (whose session ends with it). */
 export function agentState(session: TmuxSession): { label: string; exited: boolean } | null {
   if (session.profile === null) return null

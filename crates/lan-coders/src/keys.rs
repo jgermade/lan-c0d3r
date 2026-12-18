@@ -62,8 +62,9 @@ pub fn line_comment(gateway_id: &str, machine_id: i64) -> String {
 }
 
 /// The line a machine's `authorized_keys` gets: usable only from the
-/// gateway's address, with no agent, port or X11 forwarding and no
-/// `~/.ssh/rc`, but with a terminal.
+/// gateway's address, with no agent or X11 forwarding and no `~/.ssh/rc`,
+/// with a terminal and port forwarding restricted strictly to `127.0.0.1:5900`
+/// (the machine's local VNC server).
 pub fn authorized_keys_line(
     key: &PublicKey,
     from: IpAddr,
@@ -71,7 +72,7 @@ pub fn authorized_keys_line(
     machine_id: i64,
 ) -> String {
     format!(
-        "from=\"{from}\",restrict,pty {} {}",
+        "from=\"{from}\",restrict,pty,port-forwarding,permitopen=\"127.0.0.1:5900\" {} {}",
         openssh_public(key),
         line_comment(gateway_id, machine_id)
     )
@@ -456,7 +457,7 @@ mod tests {
         assert_eq!(
             line,
             format!(
-                "from=\"192.168.1.2\",restrict,pty ssh-ed25519 {blob} lan-coders:a1b2c3d4e5f6:7"
+                "from=\"192.168.1.2\",restrict,pty,port-forwarding,permitopen=\"127.0.0.1:5900\" ssh-ed25519 {blob} lan-coders:a1b2c3d4e5f6:7"
             )
         );
         assert_eq!(blob.len(), 68);

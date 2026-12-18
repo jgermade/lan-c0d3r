@@ -197,6 +197,13 @@ pub struct Session {
     pub local_address: IpAddr,
 }
 
+/// Which output stream a remote command wrote to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stream {
+    Stdout,
+    Stderr,
+}
+
 /// What a remote command did.
 #[derive(Debug, Default)]
 pub struct Output {
@@ -274,16 +281,36 @@ impl Session {
         stdin: Option<&[u8]>,
         timeout: Duration,
     ) -> Result<Output, SshError> {
-        tokio::time::timeout(timeout, self.exec_inner(command, stdin))
+        self.exec_streaming(command, stdin, timeout, |_, _| {})
+            .await
+    }
+
+    /// Runs `command`, passing each chunk of stdout or stderr to `on_data` as
+    /// it arrives, and returning the bounded `Output`.
+    pub async fn exec_streaming<F>(
+        &self,
+        command: &RemoteCommand,
+        stdin: Option<&[u8]>,
+        timeout: Duration,
+        on_data: F,
+    ) -> Result<Output, SshError>
+    where
+        F: FnMut(Stream, &[u8]),
+    {
+        tokio::time::timeout(timeout, self.exec_inner(command, stdin, on_data))
             .await
             .map_err(|_| SshError::Timeout("running a command"))?
     }
 
-    async fn exec_inner(
+    async fn exec_inner<F>(
         &self,
         command: &RemoteCommand,
         stdin: Option<&[u8]>,
-    ) -> Result<Output, SshError> {
+        mut on_data: F,
+    ) -> Result<Output, SshError>
+    where
+        F: FnMut(Stream, &[u8]),
+    {
         let mut channel = self.handle.channel_open_session().await?;
         channel.exec(true, command.as_str()).await?;
         if let Some(stdin) = stdin {
@@ -301,9 +328,13 @@ impl Session {
         };
         while let Some(message) = channel.wait().await {
             match message {
-                ChannelMsg::Data { data } => keep(&mut output.stdout, &data, &mut output.truncated),
+                ChannelMsg::Data { data } => {
+                    on_data(Stream::Stdout, &data);
+                    keep(&mut output.stdout, &data, &mut output.truncated);
+                }
                 ChannelMsg::ExtendedData { data, ext: 1 } => {
-                    keep(&mut output.stderr, &data, &mut output.truncated)
+                    on_data(Stream::Stderr, &data);
+                    keep(&mut output.stderr, &data, &mut output.truncated);
                 }
                 ChannelMsg::ExitStatus { exit_status } => output.status = Some(exit_status),
                 ChannelMsg::Close => break,
@@ -373,6 +404,20 @@ impl Session {
         })
     }
 
+    /// Opens an SSH `direct-tcpip` channel to `host:port` on the remote machine
+    /// (used for `127.0.0.1:5900` VNC forwarding).
+    pub async fn open_direct_tcpip(&self, host: &str, port: u32) -> Result<TcpChannel, SshError> {
+        let origin = self.local_address.to_string();
+        let channel = tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            self.handle.channel_open_direct_tcpip(host, port, origin, 0),
+        )
+        .await
+        .map_err(|_| SshError::Timeout("opening the remote screen channel"))??;
+        let (reader, writer) = channel.split();
+        Ok(TcpChannel { reader, writer })
+    }
+
     /// Runs a fixed script: `/bin/sh -s -- ARGS…`, the script on stdin.
     pub async fn run_script(&self, script: &Script, timeout: Duration) -> Result<Output, SshError> {
         self.exec(&script.command, Some(script.body.as_bytes()), timeout)
@@ -396,6 +441,12 @@ pub struct Terminal {
     /// Output that came before the machine accepted the command, to be
     /// handled before what `reader` gives.
     pub early: Vec<ChannelMsg>,
+}
+
+/// A forwarded TCP connection (`direct-tcpip`) inside an SSH session.
+pub struct TcpChannel {
+    pub reader: ChannelReadHalf,
+    pub writer: ChannelWriteHalf<client::Msg>,
 }
 
 /// The address the machine sees the gateway connect from.

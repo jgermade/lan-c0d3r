@@ -10,6 +10,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::db::{Db, DbError, unix_now};
+use crate::net::MacAddress;
 
 /// The detection script, run with `/bin/sh -s`. It avoids variable names
 /// that zsh reserves (`path`, `status`), in case `/bin/sh` is zsh.
@@ -166,6 +167,44 @@ case "$os" in
     fi
     ;;
 esac
+
+# MAC address of the interface serving the SSH connection (or the default route).
+iface=""
+client_ip=""
+server_ip=""
+if [ -n "${SSH_CONNECTION:-}" ]; then
+  client_ip=$(printf '%s' "$SSH_CONNECTION" | awk '{print $1}')
+  server_ip=$(printf '%s' "$SSH_CONNECTION" | awk '{print $3}')
+  case "$server_ip" in
+    127.*|::1) client_ip="" ;;
+  esac
+fi
+case "$os" in
+  Darwin)
+    if [ -n "$client_ip" ]; then
+      iface=$(route -n get "$client_ip" 2>/dev/null | sed -n 's/^[[:space:]]*interface: //p' | head -n 1)
+    fi
+    if [ -z "$iface" ] || [ "$iface" = "lo0" ]; then
+      iface=$(route -n get default 2>/dev/null | sed -n 's/^[[:space:]]*interface: //p' | head -n 1)
+    fi
+    if [ -n "$iface" ] && [ "$iface" != "lo0" ]; then
+      say mac "$(ifconfig "$iface" 2>/dev/null | awk '/^[[:space:]]*ether /{print $2; exit}')"
+    fi
+    ;;
+  Linux)
+    if ip_cmd=$(found ip); then
+      if [ -n "$client_ip" ]; then
+        iface=$("$ip_cmd" -o route get "$client_ip" 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n 1)
+      fi
+      if [ -z "$iface" ] || [ "$iface" = "lo" ]; then
+        iface=$("$ip_cmd" -o route show default 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n 1)
+      fi
+    fi
+    if [ -n "$iface" ] && [ "$iface" != "lo" ] && [ -r "/sys/class/net/$iface/address" ]; then
+      say mac "$(cat "/sys/class/net/$iface/address")"
+    fi
+    ;;
+esac
 say done yes
 "#;
 
@@ -256,6 +295,8 @@ pub struct Capabilities {
     /// `LANG`.
     pub locale: Option<String>,
     pub keep_awake: Option<KeepAwake>,
+    /// Unicast MAC address of the interface serving SSH or the default route.
+    pub mac: Option<String>,
 }
 
 /// The script's output did not look like a finished run.
@@ -392,6 +433,9 @@ pub fn parse(output: &str) -> Result<Capabilities, ParseError> {
         sleep,
         locale: get("locale").filter(|locale| is_locale(locale)),
         keep_awake,
+        mac: get("mac")
+            .and_then(|value| value.parse::<MacAddress>().ok())
+            .map(|mac| mac.to_string()),
     })
 }
 
@@ -571,6 +615,26 @@ done=yes
             "control characters are dropped"
         );
         assert_eq!(capabilities.sleep, None, "sudo alone is not enough");
+    }
+
+    #[test]
+    fn mac_is_normalized_and_invalid_values_are_ignored() {
+        let with_mac = |value: &str| {
+            parse(&format!("os=Linux\narch=x86_64\nmac={value}\ndone=yes\n")).unwrap()
+        };
+        assert_eq!(
+            with_mac("84:47:09:2A:BD:2A").mac.as_deref(),
+            Some("84:47:09:2a:bd:2a")
+        );
+        assert_eq!(
+            with_mac("AA-BB-CC-DD-EE-FF").mac.as_deref(),
+            Some("aa:bb:cc:dd:ee:ff")
+        );
+        assert_eq!(with_mac("00:00:00:00:00:00").mac, None);
+        assert_eq!(with_mac("ff:ff:ff:ff:ff:ff").mac, None);
+        assert_eq!(with_mac("01:00:5e:00:00:01").mac, None);
+        assert_eq!(with_mac("not-a-mac").mac, None);
+        assert_eq!(with_mac("").mac, None);
     }
 
     #[test]

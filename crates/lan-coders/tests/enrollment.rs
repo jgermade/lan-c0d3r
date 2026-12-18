@@ -28,7 +28,9 @@ async fn a_machine_is_enrolled_pinned_and_detected() {
     assert_eq!(shown["gateway_address"], "127.0.0.1");
     let line = shown["line"].as_str().unwrap();
     assert!(
-        line.starts_with("from=\"127.0.0.1\",restrict,pty ssh-ed25519 "),
+        line.starts_with(
+            "from=\"127.0.0.1\",restrict,pty,port-forwarding,permitopen=\"127.0.0.1:5900\" ssh-ed25519 ",
+        ),
         "{line}"
     );
     assert!(line.ends_with(&format!(":{id}")), "{line}");
@@ -366,7 +368,7 @@ async fn a_machine_that_cannot_be_reached_is_not_deleted_with_its_line() {
     let app = start().await;
     let sshd = TestSshd::start("unenroll-down").await;
     let id = ready_machine(&app, &sshd).await;
-    drop(sshd);
+    sshd.stop().await;
 
     let (status, error) = app
         .json(
@@ -411,6 +413,28 @@ async fn fake_brew(app: &common::TestApp, sshd: &TestSshd, id: i64, body: &str) 
     path
 }
 
+async fn wait_install_until(
+    app: &common::TestApp,
+    id: i64,
+    mut ready: impl FnMut(&Value) -> bool,
+) -> Value {
+    for _ in 0..200 {
+        let (status, install) = app
+            .json(
+                Method::GET,
+                &format!("/api/machines/{id}/ssh/install-tmux"),
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{install}");
+        if ready(&install) {
+            return install;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("timed out waiting for tmux install state on machine {id}");
+}
+
 #[tokio::test]
 async fn tmux_is_installed_with_the_machines_homebrew() {
     let app = start().await;
@@ -418,6 +442,15 @@ async fn tmux_is_installed_with_the_machines_homebrew() {
 
     // Not before detection, and not without Homebrew.
     let id = machine_for(&app, &sshd).await;
+    let (status, initial_log) = app
+        .json(
+            Method::GET,
+            &format!("/api/machines/{id}/ssh/install-tmux"),
+            None,
+        )
+        .await;
+    assert_eq!((status, initial_log), (StatusCode::OK, Value::Null));
+
     let (status, error) = post(&app, id, "ssh/install-tmux", None).await;
     assert_eq!(
         (status, error["code"].as_str()),
@@ -445,7 +478,7 @@ async fn tmux_is_installed_with_the_machines_homebrew() {
         "{error}"
     );
 
-    // Homebrew fails: its error line comes back.
+    // Homebrew fails: the log captures its output and its error line comes back.
     fake_brew(
         &app,
         &sshd,
@@ -453,33 +486,85 @@ async fn tmux_is_installed_with_the_machines_homebrew() {
         "echo '==> Fetching tmux' >&2\necho 'Error: Permission denied @ rb_sysopen' >&2\nexit 1",
     )
     .await;
-    let (status, error) = post(&app, id, "ssh/install-tmux", None).await;
-    assert_eq!(
-        (status, error["code"].as_str()),
-        (StatusCode::BAD_GATEWAY, Some("remote_command")),
-        "{error}"
-    );
+    let (status, started) = post(&app, id, "ssh/install-tmux", None).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{started}");
+    assert_eq!(started["state"], "running");
+    let failed = wait_install_until(&app, id, |install| install["state"] != "running").await;
+    assert_eq!(failed["state"], "failed", "{failed}");
     assert!(
-        error["error"]
+        failed["error"]
             .as_str()
             .unwrap()
             .starts_with("brew install tmux failed: Error: Permission denied @ rb_sysopen."),
-        "{error}"
+        "{failed}"
     );
+    assert!(
+        failed["log"]
+            .as_str()
+            .unwrap()
+            .contains("==> Fetching tmux\nError: Permission denied @ rb_sysopen"),
+        "{failed}"
+    );
+    assert!(failed["finished_at"].is_i64());
 
-    // It works: run as a fixed command, then the machine is detected again.
+    // Live streaming while running, deduplicated POST, then detection after it finishes.
+    let gate = sshd.home.join("release-brew");
     let brew = fake_brew(
         &app,
         &sshd,
         id,
-        "printf '%s|%s|%s\\n' \"$*\" \"$NONINTERACTIVE\" \"$HOMEBREW_NO_ENV_HINTS\" > \"$HOME/brew-ran\"",
+        &format!(
+            "echo '==> Fetching tmux'\n\
+             while [ ! -f '{}' ]; do sleep 0.05; done\n\
+             echo '==> Pouring tmux'\n\
+             printf '%s|%s|%s\\n' \"$*\" \"$NONINTERACTIVE\" \"$HOMEBREW_NO_ENV_HINTS\" > \"$HOME/brew-ran\"",
+            gate.display()
+        ),
     )
     .await;
     let detected_before = app.db.capabilities(id).await.unwrap().unwrap().detected_at;
-    let (status, machine) = post(&app, id, "ssh/install-tmux", None).await;
+    let (status, started) = post(&app, id, "ssh/install-tmux", None).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{started}");
+    assert_eq!(started["state"], "running");
+
+    // Output streams into the log while the command is still running.
+    let live = wait_install_until(&app, id, |install| {
+        install["log"]
+            .as_str()
+            .is_some_and(|log| log.contains("==> Fetching tmux"))
+    })
+    .await;
+    assert_eq!(live["state"], "running", "{live}");
+
+    // The machine summary reports the running install, and a second POST does not start another.
+    let (status, machine_live) = app
+        .json(Method::GET, &format!("/api/machines/{id}"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(machine_live["ssh"]["tmux_install"], "running");
+
+    let (status, second) = post(&app, id, "ssh/install-tmux", None).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{second}");
+    assert_eq!(second["started_at"], started["started_at"]);
+
+    // Let fake brew finish and wait for detection to complete.
+    std::fs::write(&gate, "go").unwrap();
+    let done = wait_install_until(&app, id, |install| install["state"] != "running").await;
+    assert_eq!(done["state"], "succeeded", "{done}");
+    assert_eq!(done["error"], Value::Null);
+    assert!(done["finished_at"].is_i64());
+    let log = done["log"].as_str().unwrap();
+    assert!(log.contains("==> Fetching tmux"), "{log}");
+    assert!(log.contains("==> Pouring tmux"), "{log}");
+    assert!(log.contains("==> Detecting installed tools..."), "{log}");
+
+    let (status, machine) = app
+        .json(Method::GET, &format!("/api/machines/{id}"), None)
+        .await;
     assert_eq!(status, StatusCode::OK, "{machine}");
     assert_eq!(machine["id"], id);
     assert_eq!(machine["ssh"]["state"], "ready");
+    assert_eq!(machine["ssh"]["tmux_install"], "succeeded");
     assert!(
         machine["ssh"]["capabilities"]["detected_at"]
             .as_i64()
@@ -538,7 +623,7 @@ async fn check_now_detects_again_once_ssh_is_ready() {
     );
 
     // A machine that does not answer is not logged in to: only probed.
-    drop(sshd);
+    sshd.stop().await;
     let (status, checked) = post(&app, id, "check", None).await;
     assert_eq!(status, StatusCode::OK, "{checked}");
     assert_ne!(checked["status"]["state"], "online");

@@ -1,13 +1,21 @@
-<script :setup="{ api, machine = null }">
-  const { emptyForm, formFromMachine, inputFromForm } = await import("./machines")
+<script :setup="{ api, machine = null, initialTab = 'general' }">
+  const SshPanel = await import("./SshPanel.html")
+  const { afterDialogClose, confirmDialog, wireLightDismiss } = await import("./dialog")
+  const { canRemoveLine, emptyForm, formFromMachine, inputFromForm } = await import("./machines")
 
+  let tab = machine && initialTab === "ssh" ? "ssh" : "general"
   let form = machine ? formFromMachine(machine) : emptyForm()
-  // Field name -> message, from the browser's checks or the server's.
   let errors = {}
   let formError = ""
   let saving = false
-  // Open the advanced section only if it holds something.
+  let deleting = false
+  let sshBusy = false
   const advancedOpen = !!(machine && (machine.wol_target || machine.wol_port))
+  let dismissedBySave = false
+  let closing = false
+  let dialog = null
+
+  const busy = () => saving || deleting || sshBusy || dismissedBySave
 
   const set = (name) => (event) => {
     form[name] = event.target.value
@@ -15,6 +23,22 @@
       const { [name]: _, ...rest } = errors
       errors = rest
     }
+  }
+
+  const dismiss = () => {
+    if (busy()) return
+    if (dialog?.open) dialog.close()
+    else $emit("cancel")
+  }
+
+  const onCancel = (event) => {
+    if (busy()) event.preventDefault()
+  }
+
+  const onClose = () => {
+    if (dismissedBySave || closing) return
+    closing = true
+    afterDialogClose(dialog, () => $emit("cancel"))
   }
 
   const save = async () => {
@@ -30,7 +54,13 @@
       const saved = machine
         ? await api.updateMachine(machine.id, result.input)
         : await api.createMachine(result.input)
-      $emit("saved", saved)
+      dismissedBySave = true
+      if (dialog?.open) {
+        dialog.close()
+        afterDialogClose(dialog, () => $emit("saved", saved))
+      } else {
+        $emit("saved", saved)
+      }
     } catch (error) {
       if (error.field && error.field in form) {
         errors = { [error.field]: error.message }
@@ -42,235 +72,421 @@
     }
   }
 
+  const remove = async () => {
+    if (!machine || busy()) return
+    const withLine = canRemoveLine(machine)
+    const ok = await confirmDialog({
+      title: `Delete ${machine.name}?`,
+      message: withLine
+        ? "lan-coders also removes its line from ~/.ssh/authorized_keys on the machine."
+        : "If you added lan-coders' line on the machine, it stays there: remove it by hand.",
+      confirmLabel: "Delete machine",
+      danger: true,
+    })
+    if (!ok) return
+    deleting = true
+    formError = ""
+    try {
+      try {
+        await api.deleteMachine(machine.id, withLine)
+      } catch (error) {
+        if (!withLine || error.status === 0) throw error
+        const anyway = await confirmDialog({
+          title: "Could not remove SSH key line",
+          message:
+            `${error.message}\n\n` +
+            `Delete ${machine.name} from lan-coders anyway? The line stays on the machine and ends in ` +
+            `"lan-coders:…:${machine.id}".`,
+          confirmLabel: "Delete anyway",
+          danger: true,
+        })
+        if (!anyway) return
+        await api.deleteMachine(machine.id, false)
+      }
+      dismissedBySave = true
+      if (dialog?.open) {
+        dialog.close()
+        afterDialogClose(dialog, () => $emit("deleted", machine))
+      } else {
+        $emit("deleted", machine)
+      }
+    } catch (error) {
+      formError = error.message
+    } finally {
+      deleting = false
+    }
+  }
+
   await $mounted()
-  $self("input")?.focus()
+  dialog = $self("dialog")
+  if (dialog && !dialog.open) dialog.showModal()
+  const cleanup = dialog ? wireLightDismiss(dialog, () => !busy()) : null
+  $destroyed(() => cleanup?.())
 </script>
 
-<form class="machine-form" novalidate @submit.prevent="save">
-  <h3>{{ machine ? `Edit ${machine.name}` : "Add a machine" }}</h3>
+<dialog class="lc-modal" :class.wide="!!machine" closedby="any" aria-labelledby="machine-form-title" @cancel="onCancel" @close="onClose">
+  <div class="machine-form">
+    <div class="header" :class.with-tabs="!!machine">
+      <div>
+        <h1 id="machine-form-title">{{ machine ? machine.name : "Add a machine" }}</h1>
+        <p :if="machine" class="subtitle"><code class="inline-code">{{ machine.ssh_user }}@{{ machine.host }}</code></p>
+        <p :else class="subtitle">Connect over SSH first — OS, tools and MAC are detected automatically.</p>
+      </div>
+      <button type="button" class="btn btn-ghost btn-icon" aria-label="Close" :disabled="busy()" @click="dismiss">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true">
+          <path d="M5 5l10 10M15 5L5 15" />
+        </svg>
+      </button>
+    </div>
 
-  <div class="grid">
-    <label>
-      <span>Name</span>
-      <input
-        name="name"
-        autocomplete="off"
-        spellcheck="false"
-        placeholder="mac-mini-1"
-        :value="form.name"
-        :class.invalid="errors.name"
-        :aria-invalid="!!errors.name"
-        @input="set('name')"
-      />
-      <small :if="errors.name" class="error">{{ errors.name }}</small>
-      <small :else>Lowercase letters, digits and hyphens.</small>
-    </label>
+    <div :if="machine" class="tabs" role="tablist" aria-label="Machine settings">
+      <button
+        type="button"
+        role="tab"
+        class="tab-btn"
+        :class.active="tab === 'general'"
+        :aria-selected="tab === 'general'"
+        :disabled="busy()"
+        @click="tab = 'general'"
+      >
+        General
+      </button>
+      <button
+        type="button"
+        role="tab"
+        class="tab-btn"
+        :class.active="tab === 'ssh'"
+        :aria-selected="tab === 'ssh'"
+        :disabled="busy()"
+        @click="tab = 'ssh'"
+      >
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="7" cy="10" r="3" />
+          <path d="M10 10h7M14 10v2.5M17 10v2" />
+        </svg>
+        SSH
+        <span
+          :if="machine.ssh.state !== 'ready'"
+          class="tab-dot"
+          :class.bad="machine.ssh.state === 'host_key_changed'"
+          aria-hidden="true"
+        ></span>
+      </button>
+    </div>
 
-    <label>
-      <span>Address</span>
-      <input
-        name="host"
-        autocomplete="off"
-        spellcheck="false"
-        placeholder="192.168.1.20"
-        :value="form.host"
-        :class.invalid="errors.host"
-        :aria-invalid="!!errors.host"
-        @input="set('host')"
-      />
-      <small :if="errors.host" class="error">{{ errors.host }}</small>
-      <small :else>An IP address reserved in the router's DHCP.</small>
-    </label>
+    <form :if="tab === 'general'" novalidate @submit.prevent="save">
 
-    <label>
-      <span>SSH user</span>
-      <input
-        name="ssh_user"
-        autocomplete="off"
-        spellcheck="false"
-        placeholder="coder"
-        :value="form.ssh_user"
-        :class.invalid="errors.ssh_user"
-        :aria-invalid="!!errors.ssh_user"
-        @input="set('ssh_user')"
-      />
-      <small :if="errors.ssh_user" class="error">{{ errors.ssh_user }}</small>
-      <small :else>The machine's dedicated, non-admin user.</small>
-    </label>
-
-    <label>
-      <span>SSH port</span>
-      <input
-        name="ssh_port"
-        inputmode="numeric"
-        autocomplete="off"
-        :value="form.ssh_port"
-        :class.invalid="errors.ssh_port"
-        :aria-invalid="!!errors.ssh_port"
-        @input="set('ssh_port')"
-      />
-      <small :if="errors.ssh_port" class="error">{{ errors.ssh_port }}</small>
-    </label>
-
-    <label>
-      <span>Power on with</span>
-      <select name="power_method" :value="form.power_method" @change="set('power_method')">
-        <option value="wol">Wake-on-LAN</option>
-        <option value="none">Nothing (power on by hand)</option>
-      </select>
-      <small :if="errors.power_method" class="error">{{ errors.power_method }}</small>
-    </label>
-
-    <label>
-      <span>MAC address</span>
-      <input
-        name="mac"
-        autocomplete="off"
-        spellcheck="false"
-        placeholder="aa:bb:cc:dd:ee:ff"
-        :value="form.mac"
-        :class.invalid="errors.mac"
-        :aria-invalid="!!errors.mac"
-        @input="set('mac')"
-      />
-      <small :if="errors.mac" class="error">{{ errors.mac }}</small>
-      <small :else>Of its wired network card. Leave it empty to have it suggested once the machine is seen.</small>
-    </label>
-  </div>
-
-  <details :open="advancedOpen">
-    <summary>Wake-on-LAN delivery</summary>
-    <p class="note">
-      By default the magic packet goes to the broadcast address of the machine's subnet and to
-      255.255.255.255, on UDP port 9. Change it only if your network needs it.
-    </p>
     <div class="grid">
-      <label>
-        <span>Send to</span>
+      <label class="field">
+        <span class="label">Name</span>
         <input
-          name="wol_target"
+          class="field-input"
+          name="name"
           autocomplete="off"
           spellcheck="false"
-          placeholder="192.168.1.255"
-          :value="form.wol_target"
-          :class.invalid="errors.wol_target"
-          :aria-invalid="!!errors.wol_target"
-          @input="set('wol_target')"
+          placeholder="mac-mini-1"
+          autofocus
+          :value="form.name"
+          :class.invalid="errors.name"
+          :aria-invalid="!!errors.name"
+          @input="set('name')"
         />
-        <small :if="errors.wol_target" class="error">{{ errors.wol_target }}</small>
+        <small :if="errors.name" class="error">{{ errors.name }}</small>
+        <small :else>Lowercase letters, digits and hyphens.</small>
       </label>
-      <label>
-        <span>UDP port</span>
+
+      <label class="field">
+        <span class="label">Address</span>
         <input
-          name="wol_port"
+          class="field-input mono"
+          name="host"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="192.168.1.20"
+          :value="form.host"
+          :class.invalid="errors.host"
+          :aria-invalid="!!errors.host"
+          @input="set('host')"
+        />
+        <small :if="errors.host" class="error">{{ errors.host }}</small>
+        <small :else>An IP address reserved in the router's DHCP.</small>
+      </label>
+
+      <label class="field">
+        <span class="label">SSH user</span>
+        <input
+          class="field-input mono"
+          name="ssh_user"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="coder"
+          :value="form.ssh_user"
+          :class.invalid="errors.ssh_user"
+          :aria-invalid="!!errors.ssh_user"
+          @input="set('ssh_user')"
+        />
+        <small :if="errors.ssh_user" class="error">{{ errors.ssh_user }}</small>
+        <small :else>The machine's dedicated, non-admin user.</small>
+      </label>
+
+      <label class="field">
+        <span class="label">SSH port</span>
+        <input
+          class="field-input mono"
+          name="ssh_port"
           inputmode="numeric"
           autocomplete="off"
-          placeholder="9"
-          :value="form.wol_port"
-          :class.invalid="errors.wol_port"
-          :aria-invalid="!!errors.wol_port"
-          @input="set('wol_port')"
+          :value="form.ssh_port"
+          :class.invalid="errors.ssh_port"
+          :aria-invalid="!!errors.ssh_port"
+          @input="set('ssh_port')"
         />
-        <small :if="errors.wol_port" class="error">{{ errors.wol_port }}</small>
+        <small :if="errors.ssh_port" class="error">{{ errors.ssh_port }}</small>
+      </label>
+
+      <label :if="machine" class="field">
+        <span class="label">Power on with</span>
+        <select class="rich" name="power_method" :value="form.power_method" @change="set('power_method')">
+          <button type="button">
+            <selectedcontent></selectedcontent>
+          </button>
+          <option value="wol">
+            <svg class="opt-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M11 2L4 11h6l-1 7 7-9h-6l1-7z" />
+            </svg>
+            <span class="opt-text">
+              <span class="opt-title">Wake-on-LAN<span class="visually-hidden">. </span></span>
+              <span class="opt-desc">Send magic packet over Ethernet</span>
+            </span>
+          </option>
+          <option value="none">
+            <svg class="opt-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M10 3v6M6.2 5.4a6 6 0 107.6 0" />
+            </svg>
+            <span class="opt-text">
+              <span class="opt-title">Nothing<span class="visually-hidden">. </span></span>
+              <span class="opt-desc">Power on by hand</span>
+            </span>
+          </option>
+        </select>
+        <small :if="errors.power_method" class="error">{{ errors.power_method }}</small>
+      </label>
+
+      <label :if="machine" class="field">
+        <span class="label">MAC address</span>
+        <input
+          class="field-input mono"
+          name="mac"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="aa:bb:cc:dd:ee:ff"
+          :value="form.mac"
+          :class.invalid="errors.mac"
+          :aria-invalid="!!errors.mac"
+          @input="set('mac')"
+        />
+        <small :if="errors.mac" class="error">{{ errors.mac }}</small>
+        <small :else>Wired network card. Leave empty to discover over SSH.</small>
       </label>
     </div>
-  </details>
 
-  <p :if="formError" class="form-error" role="alert">{{ formError }}</p>
+    <details :if="machine" class="lc-details advanced" :open="advancedOpen">
+      <summary>Wake-on-LAN delivery</summary>
+      <div class="advanced-body">
+        <p class="note">
+          By default the magic packet goes to the subnet broadcast and 255.255.255.255, UDP port 9.
+        </p>
+        <div class="grid">
+          <label class="field">
+            <span class="label">Send to</span>
+            <input
+              class="field-input mono"
+              name="wol_target"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="192.168.1.255"
+              :value="form.wol_target"
+              :class.invalid="errors.wol_target"
+              :aria-invalid="!!errors.wol_target"
+              @input="set('wol_target')"
+            />
+            <small :if="errors.wol_target" class="error">{{ errors.wol_target }}</small>
+          </label>
+          <label class="field">
+            <span class="label">UDP port</span>
+            <input
+              class="field-input mono"
+              name="wol_port"
+              inputmode="numeric"
+              autocomplete="off"
+              placeholder="9"
+              :value="form.wol_port"
+              :class.invalid="errors.wol_port"
+              :aria-invalid="!!errors.wol_port"
+              @input="set('wol_port')"
+            />
+            <small :if="errors.wol_port" class="error">{{ errors.wol_port }}</small>
+          </label>
+        </div>
+      </div>
+    </details>
 
-  <div class="buttons">
-    <button type="submit" class="primary" :disabled="saving">
-      {{ saving ? "Saving…" : machine ? "Save changes" : "Add machine" }}
-    </button>
-    <button type="button" :disabled="saving" @click="$emit('cancel')">Cancel</button>
+    <p :if="formError" class="notice error form-error" role="alert">{{ formError }}</p>
+
+    <div class="footer">
+      <button
+        :if="machine"
+        type="button"
+        class="btn btn-ghost btn-danger delete-btn"
+        :disabled="busy()"
+        @click="remove"
+      >
+        {{ deleting ? "Deleting…" : "Delete machine" }}
+      </button>
+      <button type="button" class="btn btn-ghost" :disabled="busy()" @click="dismiss">Cancel</button>
+      <button type="submit" class="btn btn-primary" :disabled="busy()">
+        {{ saving ? "Saving…" : machine ? "Save changes" : "Continue to SSH" }}
+      </button>
+    </div>
+    </form>
+
+    <div :else class="ssh-tab">
+      <SshPanel
+        :api
+        :machine
+        @changed="$emit('changed')"
+        @busy="sshBusy = $event.detail"
+      />
+      <div class="footer">
+        <button type="button" class="btn btn-primary" :disabled="busy()" @click="dismiss">Done</button>
+      </div>
+    </div>
   </div>
-</form>
+</dialog>
 
 <style scoped>
   .machine-form {
-    border: 1px solid #c7d2fe;
-    background: #f8faff;
-    border-radius: 0.5rem;
-    padding: 1rem;
-    margin-bottom: 1rem;
+    padding: 1.5rem;
   }
-  h3 {
-    font-size: 1rem;
-    margin: 0 0 0.75rem;
+  .header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-bottom: 1.25rem;
+  }
+  .header.with-tabs {
+    margin-bottom: 0.875rem;
+  }
+  .tabs {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 1.25rem;
+  }
+  .tab-btn {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    font: inherit;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    color: var(--ink-2);
+    background: transparent;
+    border: 0;
+    padding: 0.5rem 0.75rem;
+    margin-bottom: -1px;
+    border-bottom: 2px solid transparent;
+    cursor: pointer;
+    transition: color 0.14s ease, border-color 0.14s ease;
+  }
+  .tab-btn:hover:not(:disabled) {
+    color: var(--ink);
+  }
+  .tab-btn.active {
+    color: var(--indigo);
+    font-weight: 600;
+    border-bottom-color: var(--indigo);
+  }
+  .tab-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+  .tab-btn svg {
+    width: 0.875rem;
+    height: 0.875rem;
+  }
+  .tab-dot {
+    width: 0.4375rem;
+    height: 0.4375rem;
+    border-radius: 50%;
+    background: var(--warn-dot);
+  }
+  .tab-dot.bad {
+    background: var(--bad-dot);
+  }
+  h1 {
+    font-size: 1.125rem;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+    margin: 0;
+  }
+  .subtitle {
+    margin: 0.25rem 0 0;
+    font-size: 0.8125rem;
+    color: var(--ink-2);
   }
   .grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
-    gap: 0.75rem 1rem;
+    grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+    gap: 1rem;
   }
-  label {
+  .field {
     display: flex;
     flex-direction: column;
-    gap: 0.25rem;
-    font-size: 0.875rem;
+    gap: 0.3125rem;
   }
-  label > span {
-    font-weight: 600;
-  }
-  input,
-  select {
-    font: inherit;
-    padding: 0.375rem 0.5rem;
-    border: 1px solid #d1d5db;
-    border-radius: 0.375rem;
-    background: #fff;
-  }
-  input.invalid {
-    border-color: #dc2626;
+  .label {
+    font-size: 0.8125rem;
+    font-weight: 500;
+    color: var(--ink);
   }
   small {
-    color: #6b7280;
+    color: var(--ink-3);
     font-size: 0.75rem;
+    line-height: 1.35;
   }
   small.error {
-    color: #b91c1c;
+    color: var(--bad);
   }
-  details {
-    margin-top: 1rem;
-    font-size: 0.875rem;
+  .advanced {
+    margin-top: 1.125rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--border);
   }
-  summary {
-    cursor: pointer;
-    font-weight: 600;
+  .advanced-body {
+    padding-top: 0.75rem;
   }
   .note {
-    color: #6b7280;
+    color: var(--ink-2);
     font-size: 0.8125rem;
+    margin: 0 0 0.75rem;
   }
   .form-error {
-    color: #991b1b;
-    background: #fef2f2;
-    padding: 0.5rem 0.75rem;
-    border-radius: 0.375rem;
-    font-size: 0.875rem;
+    margin: 1rem 0 0;
   }
-  .buttons {
+  .footer {
     display: flex;
+    align-items: center;
+    justify-content: flex-end;
     gap: 0.5rem;
-    margin-top: 1rem;
+    margin-top: 1.5rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--border);
   }
-  button {
-    font: inherit;
-    font-size: 0.875rem;
-    padding: 0.375rem 0.75rem;
-    border: 1px solid #d1d5db;
-    border-radius: 0.375rem;
-    background: #fff;
-    color: #1f2937;
-    cursor: pointer;
-  }
-  button:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-  button.primary {
-    background: #1d4ed8;
-    border-color: #1d4ed8;
-    color: #fff;
+  .delete-btn {
+    margin-right: auto;
   }
 </style>

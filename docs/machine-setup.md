@@ -543,3 +543,37 @@ once.
   new on the server. Removing it from a page opened through the tunnel cuts that page
   off; the LAN still works.
 
+
+## Remote screen (VNC / noVNC)
+
+lan-coders can open a machine's desktop in a browser tab via noVNC. It bridges a
+WebSocket to an SSH `direct-tcpip` channel targeting `127.0.0.1:5900` on the machine
+only (`permitopen="127.0.0.1:5900"` in `authorized_keys`). VNC credentials are typed in
+the browser and never stored.
+
+> If a machine was enrolled before M11, open **Edit → SSH** and click **Replace key**
+> so its `authorized_keys` line gains `port-forwarding,permitopen="127.0.0.1:5900"`.
+
+### macOS (Screen Sharing)
+
+1. System Settings › General › Sharing › turn on **Screen Sharing** and allow the user
+   you want to sign in as.
+2. In the info (`i`) dialog of Screen Sharing, you may optionally enable "VNC viewers
+   may control screen with password" (useful when connecting from noVNC).
+3. Restrict port `5900` in the macOS firewall if you do not want it exposed on the LAN
+   (lan-coders connects over SSH to `127.0.0.1:5900`).
+4. For a headless Mac mini, plug in a **dummy HDMI adapter** so macOS exposes a full
+   desktop resolution.
+5. After a reboot with FileVault enabled, unlock the disk over SSH first; VNC starts
+   only after macOS finishes booting.
+
+### Linux (Ubuntu / N100)
+
+Install and bind a VNC server to **`127.0.0.1:5900`** only (nothing new should listen
+on the LAN interface):
+
+- **GNOME (Ubuntu Desktop):** Settings › System › Remote Desktop › enable **Desktop
+  Sharing** with a legacy VNC password (or `grdctl`), and bind/firewall port `5900` to
+  loopback.
+- **Wayland (wlroots):** `wayvnc 127.0.0.1 5900`.
+- **X11:** `x11vnc -localhost -rfbport 5900 -usepw -forever`.

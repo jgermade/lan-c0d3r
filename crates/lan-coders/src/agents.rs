@@ -541,6 +541,166 @@ pub struct Launch {
     /// The command, as arguments: no shell reads them.
     pub argv: Vec<String>,
     pub awake: Awake,
+    /// `Some(true|false)` for profiles that support `--remote-control`
+    /// (`claude` and `agy`), `None` for all others.
+    pub remote_control: Option<bool>,
+}
+
+fn remote_control_kind(profile: &Profile) -> Option<&'static str> {
+    if profile.builtin.as_deref() == Some("claude") {
+        return Some("claude");
+    }
+    if profile.builtin.as_deref() == Some("agy") {
+        return Some("agy");
+    }
+    match profile.program.rsplit('/').next().unwrap_or("") {
+        "claude" => Some("claude"),
+        "agy" => Some("agy"),
+        _ => None,
+    }
+}
+
+/// Whether `profile` runs an agent whose CLI accepts `--remote-control`.
+pub fn supports_remote_control(profile: &Profile) -> bool {
+    remote_control_kind(profile).is_some()
+}
+
+/// Whether `args` already turn Remote Control on.
+pub fn has_remote_control(args: &[String]) -> bool {
+    args.iter()
+        .any(|arg| arg == "--remote-control" || arg.starts_with("--remote-control="))
+}
+
+/// Returns a copy of `profile` with `--remote-control` added or removed.
+pub fn with_remote_control(profile: &Profile, enabled: bool) -> Profile {
+    let kind = remote_control_kind(profile);
+    let mut updated = profile.clone();
+    let mut stripped = Vec::with_capacity(profile.args.len());
+    let mut preserved_value: Option<String> = None;
+    let mut iter = profile.args.iter().peekable();
+    while let Some(arg) = iter.next() {
+        if arg == "--remote-control" {
+            if kind == Some("claude")
+                && let Some(next) = iter.peek()
+                && !next.starts_with('-')
+            {
+                preserved_value = Some((*iter.next().unwrap()).clone());
+            }
+            continue;
+        }
+        if let Some(value) = arg.strip_prefix("--remote-control=") {
+            if !value.is_empty() {
+                preserved_value = Some(value.to_string());
+            }
+            continue;
+        }
+        stripped.push(arg.clone());
+    }
+    if enabled {
+        let mut prefix = vec!["--remote-control".to_string()];
+        if kind == Some("claude") {
+            prefix.push(preserved_value.unwrap_or_else(|| "{session} on {machine}".into()));
+        }
+        prefix.extend(stripped);
+        updated.args = prefix;
+    } else {
+        updated.args = stripped;
+    }
+    updated
+}
+
+/// Generates a random RFC 4122 version-4 UUID string.
+pub fn new_uuid() -> String {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).expect("the operating system's randomness");
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        b[0],
+        b[1],
+        b[2],
+        b[3],
+        b[4],
+        b[5],
+        b[6],
+        b[7],
+        b[8],
+        b[9],
+        b[10],
+        b[11],
+        b[12],
+        b[13],
+        b[14],
+        b[15]
+    )
+}
+
+/// Whether `id` is a canonical 36-character hex UUID.
+pub fn is_valid_session_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    bytes.len() == 36
+        && bytes.iter().enumerate().all(|(i, &c)| match i {
+            8 | 13 | 18 | 23 => c == b'-',
+            _ => c.is_ascii_hexdigit(),
+        })
+}
+
+fn has_resume_arg(args: &[String]) -> bool {
+    args.iter().any(|arg| {
+        matches!(
+            arg.as_str(),
+            "-c" | "--continue"
+                | "-r"
+                | "--resume"
+                | "--conversation"
+                | "--session-id"
+                | "--new-project"
+        ) || arg.starts_with("--resume=")
+            || arg.starts_with("--conversation=")
+            || arg.starts_with("--session-id=")
+    })
+}
+
+/// Prepends `--session-id <id>` for new `claude` sessions that do not already
+/// specify a session or resume flag. Returns whether the ID was attached.
+pub fn with_initial_session_id(profile: &Profile, session_id: &str) -> (Profile, bool) {
+    if remote_control_kind(profile) != Some("claude")
+        || has_resume_arg(&profile.args)
+        || !is_valid_session_id(session_id)
+    {
+        return (profile.clone(), false);
+    }
+    let mut updated = profile.clone();
+    let mut args = vec!["--session-id".to_string(), session_id.to_string()];
+    args.extend(profile.args.iter().cloned());
+    updated.args = args;
+    (updated, true)
+}
+
+/// Appends resume arguments for relaunching an agent session (`--resume <id>`
+/// for `claude` when a valid `@lc_session_id` is stored, else `--continue` for
+/// both `claude` and `agy`), unless the profile already specifies one.
+pub fn with_resume(profile: &Profile, session_id: Option<&str>) -> Profile {
+    if has_resume_arg(&profile.args) {
+        return profile.clone();
+    }
+    let mut updated = profile.clone();
+    match remote_control_kind(profile) {
+        Some("claude") => {
+            if let Some(id) = session_id.filter(|id| is_valid_session_id(id)) {
+                updated.args.push("--resume".into());
+                updated.args.push(id.into());
+            } else {
+                updated.args.push("--continue".into());
+            }
+        }
+        Some("agy") => {
+            updated.args.push("--continue".into());
+        }
+        _ => {}
+    }
+    updated
 }
 
 /// The command for `profile` in session `session` of machine `machine`:
@@ -625,7 +785,126 @@ pub fn launch(
             .map(|(key, value)| format!("{key}={value}")),
     );
 
-    Ok(Launch { env, argv, awake })
+    let remote_control =
+        supports_remote_control(profile).then(|| has_remote_control(&profile.args));
+
+    Ok(Launch {
+        env,
+        argv,
+        awake,
+        remote_control,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct UsageBucket {
+    pub id: String,
+    pub name: String,
+    pub window: String,
+    /// Remaining quota percentage, 0..=100.
+    pub remaining_percent: u8,
+    pub reset_time: Option<String>,
+    pub description: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct UsageGroup {
+    pub name: String,
+    pub description: Option<String>,
+    pub buckets: Vec<UsageBucket>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AgentUsage {
+    pub agent: &'static str,
+    pub description: Option<String>,
+    pub groups: Vec<UsageGroup>,
+}
+
+/// Parses the stdout of `agy usage --json`.
+pub fn parse_agy_usage(stdout: &str) -> Result<AgentUsage, String> {
+    let line = stdout
+        .lines()
+        .rev()
+        .find(|line| line.trim_start().starts_with('{'))
+        .ok_or_else(|| "agy usage returned no JSON output".to_string())?;
+    let root: serde_json::Value =
+        serde_json::from_str(line).map_err(|error| format!("invalid agy usage JSON: {error}"))?;
+    let data = root
+        .get("command")
+        .and_then(|command| command.get("data"))
+        .ok_or_else(|| "agy usage JSON is missing command.data".to_string())?;
+    let description = data
+        .get("description")
+        .and_then(|value| value.as_str())
+        .filter(|text| !text.is_empty())
+        .map(str::to_string);
+    let mut groups = Vec::new();
+    if let Some(raw_groups) = data.get("groups").and_then(|value| value.as_array()) {
+        for group in raw_groups {
+            let Some(name) = group.get("name").and_then(|value| value.as_str()) else {
+                continue;
+            };
+            let group_desc = group
+                .get("description")
+                .and_then(|value| value.as_str())
+                .filter(|text| !text.is_empty())
+                .map(str::to_string);
+            let mut buckets = Vec::new();
+            if let Some(raw_buckets) = group.get("buckets").and_then(|value| value.as_array()) {
+                for bucket in raw_buckets {
+                    let Some(id) = bucket.get("id").and_then(|value| value.as_str()) else {
+                        continue;
+                    };
+                    let b_name = bucket
+                        .get("name")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or(id);
+                    let window = bucket
+                        .get("window")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or("");
+                    let Some(fraction) = bucket
+                        .get("remaining_fraction")
+                        .and_then(|value| value.as_f64())
+                    else {
+                        continue;
+                    };
+                    let remaining_percent = (fraction.clamp(0.0, 1.0) * 100.0).round() as u8;
+                    let reset_time = bucket
+                        .get("reset_time")
+                        .and_then(|value| value.as_str())
+                        .filter(|text| !text.is_empty())
+                        .map(str::to_string);
+                    let b_desc = bucket
+                        .get("description")
+                        .and_then(|value| value.as_str())
+                        .filter(|text| !text.is_empty())
+                        .map(str::to_string);
+                    buckets.push(UsageBucket {
+                        id: id.to_string(),
+                        name: b_name.to_string(),
+                        window: window.to_string(),
+                        remaining_percent,
+                        reset_time,
+                        description: b_desc,
+                    });
+                }
+            }
+            if !buckets.is_empty() {
+                groups.push(UsageGroup {
+                    name: name.to_string(),
+                    description: group_desc,
+                    buckets,
+                });
+            }
+        }
+    }
+    Ok(AgentUsage {
+        agent: "agy",
+        description,
+        groups,
+    })
 }
 
 #[cfg(test)]
@@ -900,5 +1179,136 @@ mod tests {
             names,
             ["Antigravity CLI (2)", "Claude Code", "Antigravity CLI"]
         );
+    }
+
+    #[test]
+    fn remote_control_flag_is_toggled_per_profile_kind() {
+        let mut claude = Profile {
+            id: 1,
+            builtin: Some("claude".into()),
+            name: "Claude Code".into(),
+            program: "claude".into(),
+            args: vec![
+                "--remote-control".into(),
+                "{session} on {machine}".into(),
+                "--model".into(),
+                "opus".into(),
+            ],
+            folder: "~".into(),
+            env: BTreeMap::new(),
+            keep_awake: true,
+            login_hint: String::new(),
+            remote_hint: String::new(),
+            created_at: 0,
+            updated_at: 0,
+        };
+        assert!(supports_remote_control(&claude));
+        assert!(has_remote_control(&claude.args));
+
+        let off = with_remote_control(&claude, false);
+        assert!(!has_remote_control(&off.args));
+        assert_eq!(off.args, ["--model", "opus"]);
+
+        let back_on = with_remote_control(&off, true);
+        assert_eq!(
+            back_on.args,
+            [
+                "--remote-control",
+                "{session} on {machine}",
+                "--model",
+                "opus"
+            ]
+        );
+
+        claude.args = vec!["--remote-control".into(), "custom".into()];
+        assert_eq!(
+            with_remote_control(&claude, true).args,
+            ["--remote-control", "custom"]
+        );
+
+        let agy = Profile {
+            builtin: Some("agy".into()),
+            program: "/opt/homebrew/bin/agy".into(),
+            args: vec!["--remote-control".into(), "--sandbox".into()],
+            ..claude.clone()
+        };
+        assert!(supports_remote_control(&agy));
+        assert_eq!(with_remote_control(&agy, false).args, ["--sandbox"]);
+        assert_eq!(
+            with_remote_control(&with_remote_control(&agy, false), true).args,
+            ["--remote-control", "--sandbox"]
+        );
+
+        let other = Profile {
+            builtin: None,
+            program: "/bin/sh".into(),
+            args: vec![],
+            ..claude
+        };
+        assert!(!supports_remote_control(&other));
+    }
+
+    #[test]
+    fn agy_usage_json_is_parsed() {
+        let stdout = "some warning line\n\
+            {\"status\":\"SUCCESS\",\"command\":{\"name\":\"usage\",\"data\":{\"description\":\"Shared\",\
+            \"groups\":[{\"name\":\"Gemini Models\",\"description\":\"Gemini 4\",\"buckets\":[\
+            {\"id\":\"gemini-5h\",\"name\":\"Five Hour\",\"window\":\"5h\",\"remaining_fraction\":0.174,\
+            \"reset_time\":\"2026-12-18T18:23:44Z\"},\
+            {\"id\":\"gemini-weekly\",\"name\":\"Weekly\",\"window\":\"weekly\",\"remaining_fraction\":1.2}\
+            ]}]}}}\n";
+        let usage = parse_agy_usage(stdout).unwrap();
+        assert_eq!(usage.agent, "agy");
+        assert_eq!(usage.groups.len(), 1);
+        assert_eq!(usage.groups[0].buckets[0].remaining_percent, 17);
+        assert_eq!(
+            usage.groups[0].buckets[0].reset_time.as_deref(),
+            Some("2026-12-18T18:23:44Z")
+        );
+        assert_eq!(usage.groups[0].buckets[1].remaining_percent, 100);
+        assert!(parse_agy_usage("no json").is_err());
+    }
+
+    #[test]
+    fn session_id_and_resume_args_match_agent_kind() {
+        let id = new_uuid();
+        assert!(is_valid_session_id(&id));
+        assert!(!is_valid_session_id("not-a-uuid"));
+
+        let claude = Profile {
+            id: 1,
+            builtin: Some("claude".into()),
+            name: "Claude Code".into(),
+            program: "claude".into(),
+            args: vec!["--remote-control".into(), "{session}".into()],
+            folder: "~".into(),
+            env: BTreeMap::new(),
+            keep_awake: true,
+            login_hint: String::new(),
+            remote_hint: String::new(),
+            created_at: 0,
+            updated_at: 0,
+        };
+        let (started, attached) = with_initial_session_id(&claude, &id);
+        assert!(attached);
+        assert_eq!(started.args[..2], ["--session-id", id.as_str()]);
+        // Does not double-attach when a resume/session flag is already present.
+        assert!(!with_initial_session_id(&started, &id).1);
+
+        assert_eq!(
+            with_resume(&claude, Some(&id)).args[2..],
+            ["--resume", id.as_str()]
+        );
+        assert_eq!(with_resume(&claude, None).args[2..], ["--continue"]);
+        assert_eq!(with_resume(&claude, Some("bad")).args[2..], ["--continue"]);
+
+        let agy = Profile {
+            builtin: Some("agy".into()),
+            program: "agy".into(),
+            args: vec![],
+            ..claude
+        };
+        assert!(!with_initial_session_id(&agy, &id).1);
+        assert_eq!(with_resume(&agy, Some(&id)).args, ["--continue"]);
     }
 }

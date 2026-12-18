@@ -1,12 +1,16 @@
-<script :setup="{ api, sessionsFor = null }">
-  const MachineForm = await import("./MachineForm.html")
-  const SshPanel = await import("./SshPanel.html")
+<script :setup="{ api, machines = [], selectedId = null, loaded = false, loadError = '', now = Date.now() / 1000, openSessionsFor = null, sessionsByMachine = {}, profiles = [] }">
+  // Right-pane workspace view for the machine selected in the sidebar.
   const SessionsPanel = await import("./SessionsPanel.html")
+  const InstallLogPanel = await import("./InstallLogPanel.html")
+  const ToolDetailModal = await import("./ToolDetailModal.html")
+  const ToolIcon = await import("./ToolIcon.html")
   const { sessionsBlocker } = await import("./sessions")
+  const { screenHref } = await import("./routes")
   const { copyText } = await import("./clipboard")
+  const { confirmDialog } = await import("./dialog")
+  const { showToast } = await import("./toast")
   const {
     canInstallTmux,
-    canRemoveLine,
     inputWith,
     macHint,
     platformLabel,
@@ -16,77 +20,53 @@
     statusDetail,
     statusView,
     tmuxCommand,
-    toolSummary,
+    toolViews,
     wakeBlocker,
   } = await import("./machines")
 
-  let machines = []
-  let loaded = false
-  let loadError = ""
-  // null, "new", or the machine being edited.
-  let editing = null
-  let notice = ""
-  let noticeIsError = false
-  // Machine id -> the action in flight.
   let busy = {}
-  // The machine whose SSH panel is open, by id.
-  let sshFor = null
-  // The machine whose sessions are open, by id: coming back from a terminal
-  // opens that machine's.
-  let sessionsOpen = sessionsFor
-  let now = Date.now() / 1000
+  let selectedTool = null
+  let logOpen = {}
+  let logInitial = {}
+  let logHidden = {}
 
-  const say = (message, isError = false) => {
-    notice = message
-    noticeIsError = isError
+  let lastSelectedId = selectedId
+  $: if (selectedId !== lastSelectedId) {
+    lastSelectedId = selectedId
+    selectedTool = null
   }
 
-  const refresh = () =>
-    api
-      .listMachines()
-      .then((list) => {
-        machines = list
-        loaded = true
-        loadError = ""
-        now = Date.now() / 1000
-      })
-      .catch((error) => {
-        loadError = error.message
-      })
+  const selected = () => machines.find((m) => m.id === selectedId) ?? machines[0] ?? null
 
-  // Polls while the page is on screen: listing is also what tells the server
-  // someone is looking, so a hidden tab lets the prober go quiet.
-  const poller = (() => {
-    let timer = null
-    let running = false
-    const tick = async () => {
-      if (!document.hidden) await refresh()
-      if (!running) return
-      const waking = machines.some((machine) => machine.status.waking)
-      timer = setTimeout(tick, waking ? 2000 : 5000)
-    }
-    const onVisible = () => {
-      if (!document.hidden && running) {
-        clearTimeout(timer)
-        tick()
+  const sortedTools = (machine) => {
+    const cap = machine.ssh.capabilities
+    if (!cap) return []
+    const all = toolViews(cap)
+    return [...all.filter((t) => t.found), ...all.filter((t) => !t.found)]
+  }
+
+  // Auto-open log panel while a tmux install is running (e.g. after reload),
+  // unless the user explicitly hid it.
+  $: {
+    let nextOpen = null
+    let nextHidden = null
+    for (const machine of machines) {
+      if (machine.ssh.tmux_install === "running") {
+        if (!logOpen[machine.id] && !logHidden[machine.id]) {
+          nextOpen = { ...(nextOpen ?? logOpen), [machine.id]: true }
+        }
+      } else if (logHidden[machine.id]) {
+        const { [machine.id]: _, ...rest } = nextHidden ?? logHidden
+        nextHidden = rest
       }
     }
-    return {
-      start: () => {
-        running = true
-        document.addEventListener("visibilitychange", onVisible)
-        clearTimeout(timer)
-        tick()
-      },
-      stop: () => {
-        running = false
-        document.removeEventListener("visibilitychange", onVisible)
-        clearTimeout(timer)
-      },
-    }
-  })()
-  $attached(() => poller.start())
-  $detached(() => poller.stop())
+    if (nextOpen) logOpen = nextOpen
+    if (nextHidden) logHidden = nextHidden
+  }
+
+  const say = (message, isError = false) => {
+    showToast(message, { tone: isError ? "error" : "ok" })
+  }
 
   const track = async (machine, action, work) => {
     busy = { ...busy, [machine.id]: action }
@@ -100,414 +80,536 @@
     }
   }
 
-  const replace = (updated) => {
-    machines = machines.map((machine) => (machine.id === updated.id ? updated : machine))
-  }
-
   const wake = (machine) =>
     track(machine, "wake", async () => {
       const report = await api.wakeMachine(machine.id)
       const failed = report.failed.length
-        ? ` (failed: ${report.failed.map((failure) => `${failure.target}: ${failure.error}`).join("; ")})`
+        ? ` (failed: ${report.failed.map((f) => `${f.target}: ${f.error}`).join("; ")})`
         : ""
       say(`Magic packet sent to ${report.sent_to.join(", ")}${failed}. Waiting for ${machine.name}…`)
-      await refresh()
+      $emit("refresh")
     })
 
   const check = (machine) =>
     track(machine, "check", async () => {
-      replace(await api.checkMachine(machine.id))
+      const updated = await api.checkMachine(machine.id)
+      $emit("replace", updated)
+      if (!sessionsBlocker(updated) && updated.status.state === "online") {
+        $emit("refresh-sessions", { id: updated.id, background: true })
+      }
     })
 
   const useMac = (machine, mac) =>
     track(machine, "save", async () => {
-      replace(await api.updateMachine(machine.id, inputWith(machine, { mac })))
+      const updated = await api.updateMachine(machine.id, inputWith(machine, { mac }))
+      $emit("replace", updated)
       say(`${machine.name}: MAC address set to ${mac}.`)
     })
 
-  const sleep = (machine) => {
-    if (!window.confirm(`Put ${machine.name} to sleep? What runs on it pauses until it wakes.`)) return
+  const sleep = async (machine) => {
+    const ok = await confirmDialog({
+      title: `Put ${machine.name} to sleep?`,
+      message: "What runs on it pauses until it wakes.",
+      confirmLabel: "Sleep",
+    })
+    if (!ok) return
     return track(machine, "sleep", async () => {
       await api.sleepMachine(machine.id)
       say(`${machine.name} is going to sleep.`)
-      await refresh()
+      $emit("refresh")
     })
   }
 
-  // Missing tmux: Homebrew on the machine installs it, as the SSH user and
-  // without sudo; otherwise the card shows the command to run by hand.
   const missingTmux = (machine) =>
     machine.ssh.state === "ready" && !!machine.ssh.capabilities && !machine.ssh.capabilities.tools.tmux
 
-  const installTmux = (machine) => {
-    const question =
-      `Install tmux on ${machine.name} with its Homebrew (brew install tmux, as ${machine.ssh_user})? ` +
-      "It can take a few minutes."
-    if (!window.confirm(question)) return
-    return track(machine, "tmux", async () => {
-      const updated = await api.installTmux(machine.id)
-      replace(updated)
-      say(
-        updated.ssh.capabilities?.tools.tmux
-          ? `tmux installed on ${machine.name}: its sessions are ready.`
-          : `Homebrew finished, but lan-coders still does not find tmux on ${machine.name}.`,
-        !updated.ssh.capabilities?.tools.tmux,
-      )
+  const isInstallingTmux = (machine) =>
+    busy[machine.id] === "tmux" || machine.ssh.tmux_install === "running"
+
+  const cardBusy = (machine) => !!busy[machine.id] || machine.ssh.tmux_install === "running"
+  const hasInstallLog = (machine) => !!logOpen[machine.id] || machine.ssh.tmux_install !== null
+  const logToggleLabel = (machine) =>
+    logOpen[machine.id] ? "Hide log" : isInstallingTmux(machine) ? "Show log" : "Show last log"
+
+  const openLog = (machine) => {
+    const { [machine.id]: _, ...restHidden } = logHidden
+    logHidden = restHidden
+    logOpen = { ...logOpen, [machine.id]: true }
+  }
+
+  const closeLog = (machine) => {
+    const { [machine.id]: _open, ...restOpen } = logOpen
+    const { [machine.id]: _init, ...restInitial } = logInitial
+    logOpen = restOpen
+    logInitial = restInitial
+    if (machine.ssh.tmux_install === "running") {
+      logHidden = { ...logHidden, [machine.id]: true }
+    }
+  }
+
+  const toggleLog = (machine) => {
+    if (logOpen[machine.id]) closeLog(machine)
+    else openLog(machine)
+  }
+
+  const installTmux = async (machine) => {
+    const ok = await confirmDialog({
+      title: `Install tmux on ${machine.name}?`,
+      message: `Runs brew install tmux with its Homebrew as ${machine.ssh_user}. It can take a few minutes.`,
+      confirmLabel: "Install tmux",
     })
+    if (!ok) return
+    return track(machine, "tmux", async () => {
+      const install = await api.installTmux(machine.id)
+      const { [machine.id]: _hidden, ...restHidden } = logHidden
+      logHidden = restHidden
+      if (logOpen[machine.id]) {
+        const { [machine.id]: _open, ...restOpen } = logOpen
+        logOpen = restOpen
+        await $tick()
+      }
+      logInitial = { ...logInitial, [machine.id]: install }
+      logOpen = { ...logOpen, [machine.id]: true }
+      $emit("replace", { ...machine, ssh: { ...machine.ssh, tmux_install: install.state } })
+    })
+  }
+
+  const onInstallDone = async (machine, install) => {
+    $emit("refresh")
+    if (install.state === "failed") {
+      say(`${machine.name}: ${install.error ?? "tmux installation failed."}`, true)
+    } else {
+      say(`tmux installation finished on ${machine.name}.`)
+    }
   }
 
   const copyCommand = async (command) => {
     say((await copyText(command)) ? `Copied: ${command}` : "Select the command and copy it by hand.")
   }
 
-  // Detects again, after installing something by hand.
   const testAgain = (machine) =>
     track(machine, "detect", async () => {
       await api.detect(machine.id)
-      await refresh()
+      $emit("refresh")
     })
 
-  // With SSH working, lan-coders removes its own line from the machine
-  // first; if it cannot, the user decides whether to delete anyway.
-  const remove = (machine) => {
-    const withLine = canRemoveLine(machine)
-    const question = withLine
-      ? `Delete ${machine.name}? lan-coders also removes its line from ~/.ssh/authorized_keys on the machine.`
-      : `Delete ${machine.name}? If you added lan-coders' line on the machine, it stays there: remove it by hand.`
-    if (!window.confirm(question)) return
-    return track(machine, "delete", async () => {
-      try {
-        await api.deleteMachine(machine.id, withLine)
-      } catch (error) {
-        if (!withLine || error.status === 0) throw error
-        const anyway =
-          `Could not remove the line from ${machine.name}: ${error.message}\n\n` +
-          "Delete it from lan-coders anyway? The line stays on the machine; it ends in " +
-          `"lan-coders:…:${machine.id}".`
-        if (!window.confirm(anyway)) return
-        await api.deleteMachine(machine.id, false)
-      }
-      if (editing && editing !== "new" && editing.id === machine.id) editing = null
-      if (sshFor === machine.id) sshFor = null
-      if (sessionsOpen === machine.id) sessionsOpen = null
-      say(`${machine.name} deleted.`)
-      await refresh()
-    })
-  }
-
-  const toggleSsh = (machine) => {
-    sshFor = sshFor === machine.id ? null : machine.id
-  }
-
-  const toggleSessions = (machine) => {
-    sessionsOpen = sessionsOpen === machine.id ? null : machine.id
-  }
-
-  // Closing the form first makes a fresh one, filled from this machine.
-  const open = async (target) => {
-    editing = null
-    notice = ""
-    await $tick()
-    editing = target
-    window.scrollTo({ top: 0, behavior: "smooth" })
-  }
-
-  const saved = (machine) => {
-    const isNew = editing === "new"
-    editing = null
-    say(isNew ? `${machine.name} added.` : `${machine.name} saved.`)
-    refresh()
+  const openSsh = (machine) => {
+    $emit("ssh", machine)
   }
 </script>
 
-<section>
-  <div class="toolbar">
-    <h2>Machines</h2>
-    <button :if="!editing" type="button" class="primary" @click="open('new')">Add machine</button>
-  </div>
-
-  <MachineForm
-    :if="editing"
-    :api
-    :machine="editing === 'new' ? null : editing"
-    @saved="saved($event.detail)"
-    @cancel="editing = null"
-  />
-
-  <p :if="notice" class="notice" :class.error="noticeIsError" role="status">{{ notice }}</p>
+<section class="detail">
   <p :if="loadError" class="notice error" role="alert">Could not load the machines: {{ loadError }}</p>
 
-  <p :if="loaded && !machines.length && !editing" class="empty">
-    No machines yet. Prepare each one first (see docs/machine-setup.md), then add it here.
-  </p>
+  <div :if="loaded && !selected()" class="empty-state">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <rect x="3" y="4" width="18" height="12" rx="2" />
+      <path d="M7 20h10M12 16v4" />
+    </svg>
+    <h2>No machines yet</h2>
+    <p>Add a Mac or Linux host on your LAN to connect over SSH and launch coding-agent sessions.</p>
+    <button type="button" class="btn btn-primary" @click="$emit('add')">Add your first machine</button>
+  </div>
 
-  <ul class="machines">
-    <li :each="machine in machines" :key="machine.id" class="machine">
-      <div class="head">
-        <strong class="name">{{ machine.name }}</strong>
-        <span class="pills">
-          <span class="pill" :class="sshView(machine.ssh).tone">{{ sshView(machine.ssh).label }}</span>
-          <span class="pill" :class="statusView(machine.status).tone">{{ statusView(machine.status).label }}</span>
-        </span>
-      </div>
-      <div class="target">{{ sshTarget(machine) }}</div>
-      <div class="meta">
-        <span :if="machine.mac">MAC {{ machine.mac }}</span>
-        <span :else class="missing">no MAC address</span>
-        <span>· {{ machine.power_method === "wol" ? "Wake-on-LAN" : "powered on by hand" }}</span>
-      </div>
-      <div :if="statusDetail(machine.status, now)" class="detail">{{ statusDetail(machine.status, now) }}</div>
-      <div :if="machine.ssh.capabilities" class="detail">
-        {{ platformLabel(machine.ssh.capabilities) }}<span :if="toolSummary(machine.ssh.capabilities).found.length">
-          · {{ toolSummary(machine.ssh.capabilities).found.join(", ") }}</span><span :if="toolSummary(machine.ssh.capabilities).missing.length" class="missing">
-          · no {{ toolSummary(machine.ssh.capabilities).missing.join(", ") }}</span>
-      </div>
-      <p :if="missingTmux(machine)" class="hint warn">
-        tmux is missing: sessions need it.
-        <span :if="canInstallTmux(machine)">
-          <button type="button" class="link" :disabled="!!busy[machine.id]" @click="installTmux(machine)">
-            {{ busy[machine.id] === "tmux" ? "Installing tmux…" : "Install tmux with Homebrew" }}
+  <div :elseif="selected()" class="machine-view">
+    <div class="header-grid">
+      <div class="header-left">
+        <div class="identity">
+          <h1 class="name">{{ selected().name }}</h1>
+          <code class="target">{{ sshTarget(selected()) }}</code>
+        </div>
+
+        <div class="facts">
+          <span :if="selected().ssh.capabilities" class="fact">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="14" height="10" rx="1.5" />
+              <path d="M7 17h6M10 14v3" />
+            </svg>
+            {{ platformLabel(selected().ssh.capabilities) }}
+          </span>
+          <span class="fact" :class.warn-text="!selected().mac">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M11 2L4 11h6l-1 7 7-9h-6l1-7z" />
+            </svg>
+            <span :if="selected().mac" class="mono">{{ selected().mac }}</span>
+            <span :else>No MAC</span>
+            <span class="sep">·</span>
+            <span>{{ selected().power_method === "wol" ? "Wake-on-LAN" : "Manual power" }}</span>
+          </span>
+          <span :if="statusDetail(selected().status, now)" class="fact probe">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="10" cy="10" r="7.5" />
+              <path d="M10 6v4l2.5 1.5" />
+            </svg>
+            {{ statusDetail(selected().status, now) }}
+          </span>
+        </div>
+
+        <div :if="selected().ssh.capabilities" class="tools">
+          <button
+            :each="tool in sortedTools(selected())"
+            :key="tool.name"
+            type="button"
+            class="tool"
+            :class="tool.found ? 'found' : 'missing'"
+            :title="tool.found ? `${tool.label}${tool.detail ? ' ' + tool.detail : ''} (${tool.title})` : `${tool.label} — not installed`"
+            @click="selectedTool = tool.name"
+          >
+            <ToolIcon :name="tool.name" :muted="!tool.found" />
+            <span>{{ tool.label }}</span>
+            <span :if="tool.found && tool.detail" class="tool-ver">{{ tool.detail }}</span>
           </button>
+        </div>
+      </div>
+
+      <div class="header-right">
+        <div class="pills">
+          <span class="pill" :class="sshView(selected().ssh).tone">
+            <span class="dot" aria-hidden="true"></span>
+            {{ sshView(selected().ssh).label }}
+          </span>
+          <span class="pill" :class="statusView(selected().status).tone">
+            <span class="dot" aria-hidden="true"></span>
+            {{ statusView(selected().status).label }}
+          </span>
+        </div>
+
+        <div class="actions-side">
+          <button type="button" class="btn btn-ghost btn-sm" :disabled="cardBusy(selected())" @click="$emit('edit', selected())">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M13.5 3.5l3 3L7 16H4v-3l9.5-9.5z" />
+            </svg>
+            Edit
+          </button>
+        </div>
+
+        <div class="actions-main">
+          <button
+            :if="selected().ssh.state !== 'ready'"
+            type="button"
+            class="btn btn-sm btn-primary"
+            @click="openSsh(selected())"
+          >
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="7" cy="10" r="3" />
+              <path d="M10 10h7M14 10v2.5M17 10v2" />
+            </svg>
+            Set up SSH
+          </button>
+          <a
+            :elseif="selected().status.state === 'online'"
+            class="btn btn-sm"
+            :href="screenHref(selected().id)"
+            title="Open the machine's desktop (noVNC over SSH)"
+          >
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="2.5" y="3.5" width="15" height="10.5" rx="2" />
+              <path d="M7 17h6M10 14v3" />
+            </svg>
+            Screen
+          </a>
+          <button
+            type="button"
+            class="btn btn-sm"
+            :disabled="cardBusy(selected()) || !!wakeBlocker(selected())"
+            :title="wakeBlocker(selected()) || 'Send a Wake-on-LAN magic packet'"
+            @click="wake(selected())"
+          >
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M11 2L4 11h6l-1 7 7-9h-6l1-7z" />
+            </svg>
+            {{ busy[selected().id] === "wake" ? "Waking…" : "Wake" }}
+          </button>
+          <button
+            type="button"
+            class="btn btn-sm"
+            :disabled="cardBusy(selected()) || !!sleepBlocker(selected())"
+            :title="sleepBlocker(selected()) || 'Put the machine to sleep over SSH'"
+            @click="sleep(selected())"
+          >
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M15.5 11.8A6 6 0 018.2 4.5a6 6 0 107.3 7.3z" />
+            </svg>
+            {{ busy[selected().id] === "sleep" ? "Sleeping…" : "Sleep" }}
+          </button>
+          <button
+            type="button"
+            class="btn btn-sm"
+            :disabled="cardBusy(selected())"
+            :title="selected().ssh.state === 'ready' ? 'Check that it answers, and what it has installed' : 'Check that it answers'"
+            @click="check(selected())"
+          >
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M16 10a6 6 0 11-1.76-4.24M16 4v3.5h-3.5" />
+            </svg>
+            {{ busy[selected().id] === "check" ? "Checking…" : "Check now" }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div :if="missingTmux(selected())" class="callout warn">
+      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M10 3L2.5 16.5h15L10 3zM10 8.5v3.5M10 14.25h.01" />
+      </svg>
+      <div>
+        <strong>tmux is missing</strong> — sessions need it.
+        <span :if="canInstallTmux(selected())">
+          <button type="button" class="btn-link" :disabled="cardBusy(selected())" @click="installTmux(selected())">
+            {{ isInstallingTmux(selected()) ? "Installing tmux…" : "Install with Homebrew" }}
+          </button>
+          <span :if="hasInstallLog(selected())">
+            ·
+            <button type="button" class="btn-link" :aria-expanded="!!logOpen[selected().id]" @click="toggleLog(selected())">
+              {{ logToggleLabel(selected()) }}
+            </button>
+          </span>
         </span>
         <span :else>
-          <span :if="tmuxCommand(machine.ssh.capabilities)">
-            Run <code>{{ tmuxCommand(machine.ssh.capabilities) }}</code>
-            (<button type="button" class="link" @click="copyCommand(tmuxCommand(machine.ssh.capabilities))">copy</button>)
-            on it as an administrator,
+          <span :if="tmuxCommand(selected().ssh.capabilities)">
+            Run <code class="inline-code">{{ tmuxCommand(selected().ssh.capabilities) }}</code>
+            (<button type="button" class="btn-link" @click="copyCommand(tmuxCommand(selected().ssh.capabilities))">copy</button>)
+            as an administrator,
           </span>
           <span :else>Install it with the system's package manager,</span>
           then
-          <button type="button" class="link" :disabled="!!busy[machine.id]" @click="testAgain(machine)">
-            {{ busy[machine.id] === "detect" ? "testing…" : "test again" }}</button>.
-          <span :if="machine.ssh.capabilities.os === 'macos'">It needs <a href="https://brew.sh" target="_blank" rel="noopener noreferrer">Homebrew</a> first.</span>
-          <span :else>With Homebrew on the machine, lan-coders can install it for you.</span>
+          <button type="button" class="btn-link" :disabled="cardBusy(selected())" @click="testAgain(selected())">
+            {{ busy[selected().id] === "detect" ? "testing…" : "test again" }}</button>.
         </span>
-      </p>
-      <p :if="machine.ssh.state === 'host_key_changed'" class="hint bad">
-        This machine showed a different host key, so lan-coders refuses to connect to it. Open SSH to check it.
-      </p>
+      </div>
+    </div>
 
-      <p :if="macHint(machine)?.kind === 'suggest'" class="hint">
-        The gateway sees this machine as <code>{{ macHint(machine).mac }}</code>.
-        <button type="button" class="link" :disabled="!!busy[machine.id]" @click="useMac(machine, macHint(machine).mac)">
+    <div :if="selected().ssh.state === 'host_key_changed'" class="callout bad">
+      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="10" cy="10" r="8" />
+        <path d="M10 6v4M10 14h.01" />
+      </svg>
+      <span>This machine showed a different host key, so lan-coders refuses to connect. Open SSH to verify it.</span>
+    </div>
+
+    <div :if="macHint(selected())?.kind === 'suggest'" class="callout">
+      <span>
+        Gateway sees <code class="inline-code">{{ macHint(selected()).mac }}</code> at this address.
+        <button type="button" class="btn-link" :disabled="!!busy[selected().id]" @click="useMac(selected(), macHint(selected()).mac)">
           Use this MAC address
         </button>
-      </p>
-      <p :elseif="macHint(machine)?.kind === 'mismatch'" class="hint warn">
-        The gateway sees <code>{{ macHint(machine).mac }}</code> at this address, not the registered MAC:
-        a typo, another network card, or a sleep proxy answering for a sleeping Mac.
-      </p>
+      </span>
+    </div>
+    <div :elseif="macHint(selected())?.kind === 'mismatch'" class="callout warn">
+      <span>
+        Gateway sees <code class="inline-code">{{ macHint(selected()).mac }}</code> here instead of the registered MAC.
+      </span>
+    </div>
 
-      <div class="actions">
-        <button
-          type="button"
-          class="primary"
-          :disabled="!!busy[machine.id] || !!wakeBlocker(machine)"
-          :title="wakeBlocker(machine) || 'Send a Wake-on-LAN magic packet'"
-          @click="wake(machine)"
-        >
-          {{ busy[machine.id] === "wake" ? "Waking…" : "Wake" }}
-        </button>
-        <button
-          type="button"
-          :disabled="!!busy[machine.id] || !!sleepBlocker(machine)"
-          :title="sleepBlocker(machine) || 'Put the machine to sleep over SSH'"
-          @click="sleep(machine)"
-        >
-          {{ busy[machine.id] === "sleep" ? "Sleeping…" : "Sleep" }}
-        </button>
-        <button
-          type="button"
-          :disabled="!!busy[machine.id]"
-          :title="machine.ssh.state === 'ready' ? 'Check that it answers, and what it has installed' : 'Check that it answers'"
-          @click="check(machine)"
-        >
-          {{ busy[machine.id] === "check" ? "Checking…" : "Check now" }}
-        </button>
-        <button
-          type="button"
-          :disabled="!!sessionsBlocker(machine)"
-          :title="sessionsBlocker(machine) || 'tmux sessions on this machine'"
-          :aria-expanded="sessionsOpen === machine.id"
-          @click="toggleSessions(machine)"
-        >
-          Sessions
-        </button>
-        <button
-          type="button"
-          :class.primary="machine.ssh.state !== 'ready' && sshFor !== machine.id"
-          :aria-expanded="sshFor === machine.id"
-          @click="toggleSsh(machine)"
-        >
-          {{ machine.ssh.state === "ready" ? "SSH" : "Set up SSH" }}
-        </button>
-        <button type="button" :disabled="!!busy[machine.id]" @click="open(machine)">Edit</button>
-        <button type="button" class="danger" :disabled="!!busy[machine.id]" @click="remove(machine)">Delete</button>
-      </div>
+    <InstallLogPanel
+      :if="logOpen[selected().id]"
+      :api
+      :machine="selected()"
+      :initial="logInitial[selected().id] ?? null"
+      @done="onInstallDone(selected(), $event.detail)"
+      @close="closeLog(selected())"
+    />
 
-      <SessionsPanel
-        :if="sessionsOpen === machine.id && !sessionsBlocker(machine)"
-        :api
-        :machine
-        @close="sessionsOpen = null"
-      />
-      <SshPanel :if="sshFor === machine.id" :api :machine @changed="refresh()" @close="sshFor = null" />
-    </li>
-  </ul>
+    <SessionsPanel
+      :if="!sessionsBlocker(selected())"
+      :api
+      :machine="selected()"
+      :state="sessionsByMachine[selected().id] ?? null"
+      :profiles
+      :now
+      @refresh="$emit('refresh-sessions', $event.detail)"
+    />
+    <div :elseif="selected().ssh.state !== 'ready'" class="setup-cta">
+      <p>Set up SSH to manage terminal and agent sessions on <strong>{{ selected().name }}</strong>.</p>
+      <button type="button" class="btn btn-primary btn-sm" @click="openSsh(selected())">Set up SSH</button>
+    </div>
+
+    <ToolDetailModal
+      :if="selectedTool && selected().ssh.capabilities"
+      :machine="selected()"
+      :toolName="selectedTool"
+      :busy="cardBusy(selected())"
+      @detect="testAgain(selected())"
+      @install-tmux="installTmux(selected())"
+      @close="selectedTool = null"
+    />
+  </div>
 </section>
 
 <style scoped>
-  .toolbar {
+  .detail {
+    padding: 1.5rem;
+    max-width: 62rem;
+  }
+  .header-grid {
     display: flex;
-    align-items: center;
+    align-items: stretch;
     justify-content: space-between;
-    gap: 1rem;
-    margin-bottom: 1rem;
+    flex-wrap: wrap;
+    gap: 1rem 1.5rem;
   }
-  h2 {
-    font-size: 1.125rem;
-    margin: 0;
+  .header-left {
+    flex: 1 1 22rem;
+    min-width: 0;
   }
-  .machines {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: grid;
-    gap: 0.75rem;
-  }
-  .machine {
-    border: 1px solid #e5e7eb;
-    border-radius: 0.5rem;
-    padding: 0.875rem 1rem;
-    background: #fff;
-  }
-  .head {
+  .header-right {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.75rem;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 0.5rem;
+    flex: none;
+  }
+  .identity {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0.375rem 0.625rem;
   }
   .name {
-    font-size: 1rem;
+    font-size: 1.375rem;
+    font-weight: 650;
+    letter-spacing: -0.025em;
+    margin: 0;
+  }
+  .target {
+    font-size: 0.8125rem;
+    color: var(--ink-2);
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    padding: 0.125rem 0.5rem;
+    border-radius: var(--radius-sm);
   }
   .pills {
     display: flex;
+    flex-wrap: wrap;
     gap: 0.375rem;
   }
-
-  .target {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 0.875rem;
-    margin-top: 0.25rem;
-  }
-  .meta,
-  .detail {
-    color: #6b7280;
-    font-size: 0.8125rem;
-    margin-top: 0.25rem;
-    overflow-wrap: anywhere;
-  }
-  .missing {
-    color: #b45309;
-  }
-  .pill {
-    font-size: 0.75rem;
-    font-weight: 600;
-    padding: 0.125rem 0.5rem;
-    border-radius: 999px;
-    white-space: nowrap;
-  }
-  .ok {
-    background: #dcfce7;
-    color: #166534;
-  }
-  .warn {
-    background: #fef3c7;
-    color: #92400e;
-  }
-  .off {
-    background: #f3f4f6;
-    color: #4b5563;
-  }
-  .busy {
-    background: #dbeafe;
-    color: #1e40af;
-  }
-  .bad {
-    background: #fee2e2;
-    color: #991b1b;
-  }
-  .muted {
-    background: #f9fafb;
-    color: #6b7280;
-  }
-  .hint {
-    font-size: 0.8125rem;
-    margin: 0.5rem 0 0;
-    padding: 0.5rem 0.625rem;
-    border-radius: 0.375rem;
-    background: #eff6ff;
-    color: #1e3a8a;
-  }
-  .hint.warn {
-    background: #fffbeb;
-    color: #92400e;
-  }
-  .hint.bad {
-    background: #fef2f2;
-    color: #991b1b;
-  }
-  .actions {
+  .facts {
     display: flex;
     flex-wrap: wrap;
-    gap: 0.5rem;
+    gap: 0.375rem 1rem;
     margin-top: 0.75rem;
+    font-size: 0.8125rem;
+    color: var(--ink-2);
   }
-  button {
-    font: inherit;
-    font-size: 0.875rem;
-    padding: 0.375rem 0.75rem;
-    border: 1px solid #d1d5db;
-    border-radius: 0.375rem;
-    background: #fff;
-    color: #1f2937;
-    cursor: pointer;
-  }
-  button:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-  button.primary {
-    background: #1d4ed8;
-    border-color: #1d4ed8;
-    color: #fff;
-  }
-  button.danger {
-    color: #b91c1c;
-  }
-  button.link {
-    border: none;
-    background: none;
-    padding: 0;
-    color: #1d4ed8;
-    text-decoration: underline;
-  }
-  .notice {
-    font-size: 0.875rem;
-    padding: 0.5rem 0.75rem;
-    border-radius: 0.375rem;
-    background: #f0fdf4;
-    color: #166534;
+  .fact {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3125rem;
     overflow-wrap: anywhere;
   }
-  .notice.error {
-    background: #fef2f2;
-    color: #991b1b;
+  .fact svg {
+    width: 0.875rem;
+    height: 0.875rem;
+    color: var(--ink-3);
+    flex: none;
   }
-  .empty {
-    color: #6b7280;
+  .fact.warn-text { color: var(--warn); }
+  .fact.warn-text svg { color: var(--warn-dot); }
+  .fact.probe { color: var(--ink-3); }
+  .sep { opacity: 0.5; }
+  .tools {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.375rem;
+    margin-top: 0.875rem;
   }
-  code {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  .tool {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    font: inherit;
+    font-size: 0.75rem;
+    font-weight: 500;
+    padding: 0.25rem 0.625rem;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: background-color 0.14s ease, border-color 0.14s ease, transform 0.08s ease;
+  }
+  .tool:hover {
+    background: var(--surface-hover);
+    border-color: var(--indigo-border);
+  }
+  .tool:active {
+    transform: translateY(0.5px);
+  }
+  .tool.found {
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--border-strong);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+  }
+  .tool.missing {
+    background: var(--surface-subtle);
+    color: var(--ink-3);
+    border: 1px dashed var(--border);
+  }
+  .tool-ver {
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    color: var(--ink-3);
+  }
+  .actions-main {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 0.375rem;
+    margin-top: auto;
+    padding-top: 0.5rem;
+  }
+  .actions-side {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+  }
+  .setup-cta {
+    margin-top: 1.5rem;
+    padding: 1.25rem;
+    border-top: 1px solid var(--border);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    font-size: 0.875rem;
+    color: var(--ink-2);
+  }
+  .setup-cta p {
+    margin: 0;
+  }
+  @media (max-width: 48rem) {
+    .header-right {
+      align-items: flex-start;
+      width: 100%;
+    }
+    .actions-main {
+      justify-content: flex-start;
+      margin-top: 0;
+      padding-top: 0.25rem;
+    }
+  }
+  .empty-state {
+    display: grid;
+    place-items: center;
+    text-align: center;
+    gap: 0.5rem;
+    padding: 5rem 1.5rem;
+  }
+  .empty-state svg {
+    width: 2.5rem;
+    height: 2.5rem;
+    color: var(--ink-3);
+    margin-bottom: 0.25rem;
+  }
+  .empty-state h2 {
+    margin: 0;
+    font-size: 1.0625rem;
+    font-weight: 600;
+  }
+  .empty-state p {
+    margin: 0 0 0.75rem;
+    max-width: 26rem;
+    font-size: 0.875rem;
+    color: var(--ink-2);
   }
 </style>

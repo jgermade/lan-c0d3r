@@ -22,7 +22,7 @@ export const machineJson = (changes: Record<string, unknown> = {}) => ({
     seen_mac: null,
     waking: false,
   },
-  ssh: { state: "needs_host_key", key_verified_at: null, capabilities: null },
+  ssh: { state: "needs_host_key", key_verified_at: null, capabilities: null, tmux_install: null },
   ...changes,
 })
 
@@ -73,10 +73,22 @@ export const profileJson = (changes: Record<string, unknown> = {}) => ({
   ...changes,
 })
 
+export const tmuxInstallJson = (changes: Record<string, unknown> = {}) => ({
+  state: "running",
+  command: "/home/linuxbrew/.linuxbrew/bin/brew install tmux",
+  log: "==> Fetching tmux\n",
+  truncated: false,
+  error: null,
+  started_at: 10,
+  finished_at: null,
+  ...changes,
+})
+
 export const enrollmentJson = (changes: Record<string, unknown> = {}) => ({
   state: "needs_host_key",
   key_verified_at: null,
   capabilities: null,
+  tmux_install: null,
   public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKEY lan-coders:0123456789ab:1",
   key_fingerprint: "SHA256:client",
   key_created_at: 1,

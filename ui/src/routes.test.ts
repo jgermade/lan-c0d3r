@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
-import { DEVICES_HREF, PROFILES_HREF, parseRoute, sessionsHref, terminalHref } from "./routes"
-import { agentState, runsLabel, sessionInfo, sessionsBlocker, suggestName } from "./sessions"
+import { DEVICES_HREF, PROFILES_HREF, parseRoute, screenHref, sessionsHref, terminalHref } from "./routes"
+import { agentState, remoteControlState, runsLabel, sessionInfo, sessionsBlocker, suggestName } from "./sessions"
 import { capabilitiesJson, profileJson } from "./fixtures"
 import { parseCapabilities, parseProfile, type Machine, type TmuxSession } from "./api"
 
@@ -9,6 +9,7 @@ describe("routes", () => {
     expect(parseRoute("#/m/3/s/work")).toEqual({ page: "terminal", machine: 3, session: "work" })
     expect(parseRoute(terminalHref(12, "a-b_1"))).toEqual({ page: "terminal", machine: 12, session: "a-b_1" })
     expect(parseRoute(sessionsHref(4))).toEqual({ page: "machines", sessionsFor: 4 })
+    expect(parseRoute(screenHref(4))).toEqual({ page: "screen", machine: 4 })
     expect(parseRoute("")).toEqual({ page: "machines", sessionsFor: null })
     expect(parseRoute(PROFILES_HREF)).toEqual({ page: "profiles" })
     expect(parseRoute(DEVICES_HREF)).toEqual({ page: "devices" })
@@ -32,6 +33,7 @@ describe("sessions", () => {
     exit_status: null,
     profile: null,
     keep_awake: null,
+    remote_control: null,
     ...extra,
   })
 
@@ -60,6 +62,11 @@ describe("sessions", () => {
       exited: true,
     })
     expect(agentState(session("a", { profile: 1, running: false }))?.label).toBe("exited")
+
+    expect(remoteControlState(session("a"), profiles)).toBeNull()
+    expect(remoteControlState(session("a", { profile: 1, remote_control: true }), profiles)).toEqual({ enabled: true })
+    expect(remoteControlState(session("a", { profile: 1, remote_control: false }), profiles)).toEqual({ enabled: false })
+    expect(remoteControlState(session("a", { profile: 1, remote_control: null }), profiles)).toEqual({ enabled: true })
   })
 
   it("describe themselves", () => {

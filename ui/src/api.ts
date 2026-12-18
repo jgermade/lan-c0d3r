@@ -44,6 +44,17 @@ export interface MachineStatus {
 }
 
 export type SshState = "needs_host_key" | "host_key_changed" | "needs_key" | "ready"
+export type InstallState = "running" | "succeeded" | "failed"
+
+export interface TmuxInstall {
+  state: InstallState
+  command: string
+  log: string
+  truncated: boolean
+  error: string | null
+  started_at: number
+  finished_at: number | null
+}
 
 export interface Tool {
   path: string
@@ -92,6 +103,7 @@ export interface SshSummary {
   state: SshState
   key_verified_at: number | null
   capabilities: Capabilities | null
+  tmux_install: InstallState | null
 }
 
 /** Fingerprints of the machine's host key: the pinned one, and the one it showed. */
@@ -171,6 +183,29 @@ export interface TmuxSession {
   /** The agent profile it was started with; null for a shell. */
   profile: number | null
   keep_awake: Awake | null
+  /** Whether `--remote-control` was requested for this session; null when unset or unsupported. */
+  remote_control: boolean | null
+}
+
+export interface UsageBucket {
+  id: string
+  name: string
+  window: string
+  remaining_percent: number
+  reset_time: string | null
+  description: string | null
+}
+
+export interface UsageGroup {
+  name: string
+  description: string | null
+  buckets: UsageBucket[]
+}
+
+export interface AgentUsage {
+  agent: string
+  description: string | null
+  groups: UsageGroup[]
 }
 
 /** A command that runs in a session: an agent, or anything else. */
@@ -309,6 +344,9 @@ export function parseStatus(value: unknown): MachineStatus {
 
 const SSH_STATES: readonly string[] = ["needs_host_key", "host_key_changed", "needs_key", "ready"]
 const isSshState = (value: unknown): value is SshState => isString(value) && SSH_STATES.includes(value)
+const INSTALL_STATES: readonly string[] = ["running", "succeeded", "failed"]
+const isInstallState = (value: unknown): value is InstallState =>
+  isString(value) && INSTALL_STATES.includes(value)
 const isStringList = (value: unknown): value is string[] => Array.isArray(value) && value.every(isString)
 
 function parseTool(value: unknown): Tool | null {
@@ -384,11 +422,31 @@ export function parseCapabilities(value: unknown): Capabilities | null {
 
 export function parseSshSummary(value: unknown): SshSummary {
   if (!isObject(value)) fail("ssh is not an object")
+  const tmuxInstall = value.tmux_install ?? null
+  if (!orNull(isInstallState)(tmuxInstall)) fail("tmux_install is not a known install state")
   return {
     state: field(value, "state", isSshState, "a known SSH state"),
     key_verified_at: field(value, "key_verified_at", orNull(isNumber), "a number or null"),
     capabilities: parseCapabilities(value.capabilities ?? null),
+    tmux_install: tmuxInstall,
   }
+}
+
+export function parseTmuxInstall(value: unknown): TmuxInstall {
+  if (!isObject(value)) fail("tmux install is not an object")
+  return {
+    state: field(value, "state", isInstallState, "a known install state"),
+    command: field(value, "command", isString, "a string"),
+    log: field(value, "log", isString, "a string"),
+    truncated: field(value, "truncated", isBoolean, "a boolean"),
+    error: field(value, "error", orNull(isString), "a string or null"),
+    started_at: field(value, "started_at", isNumber, "a number"),
+    finished_at: field(value, "finished_at", orNull(isNumber), "a number or null"),
+  }
+}
+
+export function parseOptionalTmuxInstall(value: unknown): TmuxInstall | null {
+  return value === null ? null : parseTmuxInstall(value)
 }
 
 export function parseEnrollment(value: unknown): Enrollment {
@@ -479,12 +537,46 @@ export function parseSession(value: unknown): TmuxSession {
     exit_status: field(value, "exit_status", orNull(isNumber), "a number or null"),
     profile: field(value, "profile", orNull(isNumber), "a number or null"),
     keep_awake: field(value, "keep_awake", orNull(isAwake), "full, idle, no or null"),
+    remote_control:
+      value.remote_control === undefined
+        ? null
+        : field(value, "remote_control", orNull(isBoolean), "a boolean or null"),
   }
 }
 
 export function parseSessions(value: unknown): TmuxSession[] {
   if (!Array.isArray(value)) fail("the session list is not an array")
   return value.map(parseSession)
+}
+
+export function parseUsage(value: unknown): AgentUsage {
+  if (!isObject(value)) fail("usage is not an object")
+  const rawGroups = value.groups
+  if (!Array.isArray(rawGroups)) fail("usage groups is not an array")
+  return {
+    agent: field(value, "agent", isString, "a string"),
+    description: field(value, "description", orNull(isString), "a string or null"),
+    groups: rawGroups.map((group) => {
+      if (!isObject(group)) fail("usage group is not an object")
+      const rawBuckets = group.buckets
+      if (!Array.isArray(rawBuckets)) fail("usage buckets is not an array")
+      return {
+        name: field(group, "name", isString, "a string"),
+        description: field(group, "description", orNull(isString), "a string or null"),
+        buckets: rawBuckets.map((bucket) => {
+          if (!isObject(bucket)) fail("usage bucket is not an object")
+          return {
+            id: field(bucket, "id", isString, "a string"),
+            name: field(bucket, "name", isString, "a string"),
+            window: field(bucket, "window", isString, "a string"),
+            remaining_percent: field(bucket, "remaining_percent", isNumber, "a number"),
+            reset_time: field(bucket, "reset_time", orNull(isString), "a string or null"),
+            description: field(bucket, "description", orNull(isString), "a string or null"),
+          }
+        }),
+      }
+    }),
+  }
 }
 
 export function parseProfile(value: unknown): Profile {
@@ -534,6 +626,12 @@ export function attachUrl(
     `/api/machines/${encodeURIComponent(String(machineId))}` +
     `/sessions/${encodeURIComponent(name)}/attach`
   return `${scheme}//${page.host}${path}?cols=${cols}&rows=${rows}`
+}
+
+/** The WebSocket address that bridges noVNC to a machine's local VNC server. */
+export function screenUrl(page: { protocol: string; host: string }, machineId: number): string {
+  const scheme = page.protocol === "https:" ? "wss:" : "ws:"
+  return `${scheme}//${page.host}/api/machines/${encodeURIComponent(String(machineId))}/screen`
 }
 
 /** Turns an error response into an `ApiError`. */
@@ -605,8 +703,10 @@ export interface Api {
   /** Pins the fetched host key; `fingerprint` is the one the user compared. */
   pinHostKey(id: number, fingerprint: string): Promise<Enrollment>
   detect(id: number): Promise<Enrollment>
-  /** Installs tmux with the machine's Homebrew, then detects again. Takes minutes at most. */
-  installTmux(id: number): Promise<Machine>
+  /** Starts installing tmux with the machine's Homebrew; returns the live status and log. */
+  installTmux(id: number): Promise<TmuxInstall>
+  /** The latest tmux installation status and log for a machine, or null if none ran. */
+  getTmuxInstall(id: number): Promise<TmuxInstall | null>
   rotateKey(id: number): Promise<Rotation>
   resetKey(id: number): Promise<Enrollment>
   listSessions(id: number): Promise<TmuxSession[]>
@@ -616,6 +716,8 @@ export interface Api {
   killSession(id: number, name: string): Promise<void>
   /** Runs an exited agent again, in the same session. */
   restartSession(id: number, name: string): Promise<void>
+  setSessionRemoteControl(id: number, name: string, enabled: boolean): Promise<TmuxSession>
+  machineUsage(id: number): Promise<AgentUsage>
   /** The links on the session's screen and in its recent scrollback, latest first. */
   sessionLinks(id: number, name: string): Promise<string[]>
   listProfiles(): Promise<Profile[]>
@@ -700,7 +802,8 @@ export function createApi(rawFetch: Fetch = browserFetch): Api {
     pinHostKey: (id, fingerprint) =>
       call("POST", `${machine(id)}/ssh/pin`, parseEnrollment, { fingerprint }),
     detect: (id) => call("POST", `${machine(id)}/ssh/detect`, parseEnrollment),
-    installTmux: (id) => call("POST", `${machine(id)}/ssh/install-tmux`, parseMachine),
+    installTmux: (id) => call("POST", `${machine(id)}/ssh/install-tmux`, parseTmuxInstall),
+    getTmuxInstall: (id) => call("GET", `${machine(id)}/ssh/install-tmux`, parseOptionalTmuxInstall),
     rotateKey: (id) => call("POST", `${machine(id)}/ssh/rotate`, parseRotation),
     resetKey: (id) => call("POST", `${machine(id)}/ssh/reset`, parseEnrollment),
     listSessions: (id) => call("GET", `${machine(id)}/sessions`, parseSessions),
@@ -708,6 +811,9 @@ export function createApi(rawFetch: Fetch = browserFetch): Api {
       call("POST", `${machine(id)}/sessions`, parseSession, { name, profile, folder }),
     killSession: (id, name) => call("DELETE", session(id, name), nothing),
     restartSession: (id, name) => call("POST", `${session(id, name)}/restart`, nothing),
+    setSessionRemoteControl: (id, name, enabled) =>
+      call("POST", `${session(id, name)}/remote-control`, parseSession, { enabled }),
+    machineUsage: (id) => call("GET", `${machine(id)}/usage`, parseUsage),
     sessionLinks: (id, name) => call("GET", `${session(id, name)}/links`, parseLinks),
     listProfiles: () => call("GET", "/api/profiles", parseProfiles),
     getProfile: (id) => call("GET", profile(id), parseProfile),

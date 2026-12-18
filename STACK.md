@@ -63,7 +63,7 @@ not listed still needs asking.
 - Rust, optional: ts-rs (TypeScript types generated from the API types).
 - Rust, tests only: tokio-tungstenite (WebSocket client; M3, the version axum's `ws`
   feature already uses).
-- npm: vite, typescript, jq79, @xterm/xterm, @xterm/addon-fit (M3), vitest.
+- npm: vite, typescript, jq79, @xterm/xterm, @xterm/addon-fit (M3), @novnc/novnc (M11), vitest.
 - Tools that are not linked into the binary: cargo-zigbuild with zig (cross-compiling),
   shellcheck.
 
@@ -102,6 +102,7 @@ crates/lan-coders/          # library + the `lan-coders` binary
   src/web/auth.rs           # /api/auth, /api/devices, /api/totp; device check on the API
   src/web/guard.rs          # Host and Origin checks on every request
   src/web/profiles.rs       # /api/profiles
+  src/web/screen.rs         # WebSocket <-> SSH direct-tcpip bridge (noVNC remote screen)
   src/web/sessions.rs       # /api/machines/{id}/sessions
   src/web/terminal.rs       # WebSocket <-> SSH PTY bridge (browser terminals)
   src/web/tunnel.rs         # /api/tunnel: set-up, state, TOTP over it, key rotation
@@ -207,6 +208,9 @@ binary.
   host's own configuration in host mode). The gateway never stores or relays them.
 - **No external resources at runtime.** The UI is served only from the embedded build:
   no CDNs, remote fonts or third-party scripts.
+- **No browser system dialogs.** Never call `window.alert`, `window.confirm` or
+  `window.prompt` in the UI; use native `<dialog>` modals (`confirmDialog` in
+  `ui/src/dialog.ts`).
 - **Never use runtime features that publish ports to the internet** (such as
   `kiri share`): they would bypass every access control below.
 - Ask before adding dependencies, changing a security invariant, or changing the
@@ -274,8 +278,10 @@ each one needs tests.
       stored with mode `0600`. Private keys never leave the gateway; the UI shows only
       public keys.
     - The `authorized_keys` line offered for a machine is
-      `from="<gateway address>",restrict,pty <public key> lan-coders:<gateway id>:<machine id>`:
-      usable only from the gateway, with no agent, port or X11 forwarding.
+      `from="<gateway address>",restrict,pty,port-forwarding,permitopen="127.0.0.1:5900" <public key> lan-coders:<gateway id>:<machine id>`:
+      usable only from the gateway, with no agent or X11 forwarding, and port forwarding
+      restricted strictly to `127.0.0.1:5900` (the machine's local VNC server; updated in
+      M11 with user approval, record `2026-12-18.m11-vnc`).
     - Rotation adds the new key's line using the current key, checks that the new key
       works, and only then removes the old line, over the new key's connection. Until
       the new key works, the old one stays. Removing a machine offers to remove its line.

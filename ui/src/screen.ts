@@ -27,7 +27,7 @@ export async function openScreen(
     fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace',
     fontSize: 14,
     scrollback: 5000,
-    theme: { background: "#111827", foreground: "#f3f4f6", cursor: "#f3f4f6" },
+    theme: { background: "#0d121c", foreground: "#f1f5f9", cursor: "#a3e635" },
   })
   const fit = new FitAddon()
   term.loadAddon(fit)

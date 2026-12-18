@@ -1,6 +1,4 @@
 <script :setup="{ api, auth, token = null }">
-  // First run: only the browser that opened the setup link gets the secret.
-  // A code from it ends setup; emits `done`.
   const CodeForm = await import("./CodeForm.html")
   const Enroll = await import("./Enroll.html")
   const { SETUP_QR } = await import("./auth")
@@ -17,7 +15,6 @@
           enrollment = await api.claimSetup(token)
           return
         } catch (error) {
-          // A reload after the link was used: this browser may still hold it.
           if (!auth.enrolling) throw error
         }
       }
@@ -37,72 +34,67 @@
   }
 </script>
 
-<main class="card">
-  <h1>Set up lan-coders</h1>
-  <p :if="loading">Opening the setup link…</p>
+<div class="auth-shell">
+  <section class="auth-card wide">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+        <rect width="32" height="32" rx="7" fill="#181e29" />
+        <path d="M8.5 11l6 5-6 5M16.5 22h7" fill="none" stroke="#a3e635" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+      </svg>
+      <span>lan-coders</span>
+    </div>
+    <h1>Set up lan-coders</h1>
+    <p :if="loading" class="lead">Opening the setup link…</p>
 
-  <div :elseif="enrollment">
-    <p>
-      lan-coders asks for a code from an authenticator app, here and on every other device. Add
-      the gateway to the app:
-    </p>
-    <Enroll :enrollment :qr="SETUP_QR" />
-    <p>Then enter the code the app shows, to finish. This browser stays signed in.</p>
-    <CodeForm :submit="confirm" button="Finish setup" :askName="true" :lockedUntil="auth.locked_until" />
-  </div>
+    <div :elseif="enrollment">
+      <p class="lead">Add the gateway to your authenticator app to protect every machine on your LAN.</p>
+      <Enroll :enrollment :qr="SETUP_QR" />
+      <p class="lead">Then enter the 6-digit code to finish. This browser stays signed in.</p>
+      <CodeForm :submit="confirm" button="Finish setup" :askName="true" :lockedUntil="auth.locked_until" />
+    </div>
 
-  <div :else>
-    <p :if="failureCode === 'bad_setup_link'" class="notice error" role="alert">
-      This setup link was used already, or a newer one replaced it.
-    </p>
-    <p :elseif="failure" class="notice error" role="alert">{{ failure }}</p>
-    <p>
-      lan-coders is not set up yet. On the gateway, as the user lan-coders runs as, run this
-      command and open the link it prints:
-    </p>
-    <pre><code>lan-coders setup-url</code></pre>
-    <p class="small">
-      Each run prints a new link, and the one before stops working. The link works once, in one
-      browser.
-    </p>
-  </div>
-</main>
+    <div :else>
+      <p :if="failureCode === 'bad_setup_link'" class="notice error" role="alert">
+        This setup link was already used, or a newer one replaced it.
+      </p>
+      <p :elseif="failure" class="notice error" role="alert">{{ failure }}</p>
+      <p class="lead">
+        lan-coders is not set up yet. On the gateway, run this command and open the link it prints:
+      </p>
+      <pre class="code-well"><code>lan-coders setup-url</code></pre>
+      <p class="small">Each run prints a new single-use link and invalidates the previous one.</p>
+    </div>
+  </section>
+</div>
 
 <style scoped>
-  .card {
-    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-    color: #1f2937;
-    line-height: 1.4;
-    max-width: 40rem;
-    margin: 2rem auto;
-    padding: 1.5rem;
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-weight: 650;
     font-size: 0.9375rem;
+    letter-spacing: -0.02em;
+    margin-bottom: 1.25rem;
+  }
+  .logo {
+    width: 1.75rem;
+    height: 1.75rem;
   }
   h1 {
     font-size: 1.375rem;
+    font-weight: 650;
+    letter-spacing: -0.025em;
+    margin: 0 0 0.375rem;
+  }
+  .lead {
+    color: var(--ink-2);
+    font-size: 0.875rem;
     margin: 0 0 1rem;
   }
-  pre {
-    background: #f3f4f6;
-    padding: 0.5rem 0.75rem;
-    border-radius: 0.375rem;
-    overflow-x: auto;
-  }
-  code {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 0.875rem;
-  }
   .small {
-    color: #4b5563;
+    color: var(--ink-3);
     font-size: 0.8125rem;
-  }
-  .notice {
-    font-size: 0.875rem;
-    padding: 0.5rem 0.75rem;
-    border-radius: 0.375rem;
-  }
-  .notice.error {
-    background: #fef2f2;
-    color: #991b1b;
+    margin: 0.75rem 0 0;
   }
 </style>

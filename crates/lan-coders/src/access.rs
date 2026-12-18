@@ -10,10 +10,11 @@ use std::time::Duration;
 
 use serde::Serialize;
 
-use crate::db::{Db, DbError};
+use crate::db::{Db, DbError, unix_now};
 use crate::detect::{self, Capabilities, Detected, SleepCommand};
 use crate::keys::{self, HostKeys, KeyRole, MachineKey, PinError};
 use crate::machines::{Machine, StoreError};
+use crate::net::MacAddress;
 use crate::remote::{self, QuoteError, RemoteCommand, Script};
 use crate::ssh::{self, Session, SshError};
 
@@ -22,6 +23,8 @@ const DETECT_TIMEOUT: Duration = Duration::from_secs(90);
 const SLEEP_TIMEOUT: Duration = Duration::from_secs(15);
 /// `brew install` may update Homebrew and download a few bottles first.
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(600);
+/// Maximum size kept for one machine's tmux installation log.
+const MAX_INSTALL_LOG: usize = 256 * 1024;
 
 /// Prints a machine's host key fingerprint, on macOS and Linux alike.
 pub const FINGERPRINT_COMMAND: &str = "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub";
@@ -99,12 +102,38 @@ fn state(host: &HostKeys, key: Option<&MachineKey>) -> SshState {
     }
 }
 
+/// Where a machine's tmux installation stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallState {
+    Running,
+    Succeeded,
+    Failed,
+}
+
+/// Live state and output of a tmux installation on a machine.
+#[derive(Clone, Debug, Serialize)]
+pub struct TmuxInstall {
+    pub state: InstallState,
+    /// Human-readable command run on the machine.
+    pub command: String,
+    /// Combined stdout and stderr, cleaned of terminal control sequences.
+    pub log: String,
+    /// True when earlier output was dropped to stay within the memory limit.
+    pub truncated: bool,
+    /// Concise error message when `state == InstallState::Failed`.
+    pub error: Option<String>,
+    pub started_at: i64,
+    pub finished_at: Option<i64>,
+}
+
 /// The SSH side of a machine, for lists.
 #[derive(Clone, Debug, Serialize)]
 pub struct Summary {
     pub state: SshState,
     pub key_verified_at: Option<i64>,
     pub capabilities: Option<Detected>,
+    pub tmux_install: Option<InstallState>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -144,10 +173,42 @@ pub struct Rotation {
     pub warning: Option<String>,
 }
 
+#[derive(Default)]
+struct Installs {
+    next_id: u64,
+    by_machine: HashMap<i64, InstallEntry>,
+}
+
+struct InstallEntry {
+    run_id: u64,
+    state: InstallState,
+    command: String,
+    log: InstallLog,
+    error: Option<String>,
+    started_at: i64,
+    finished_at: Option<i64>,
+    abort: Option<tokio::task::AbortHandle>,
+}
+
+impl InstallEntry {
+    fn snapshot(&self) -> TmuxInstall {
+        TmuxInstall {
+            state: self.state,
+            command: self.command.clone(),
+            log: self.log.text.clone(),
+            truncated: self.log.truncated,
+            error: self.error.clone(),
+            started_at: self.started_at,
+            finished_at: self.finished_at,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Access {
     db: Db,
     locks: Arc<Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>>,
+    installs: Arc<Mutex<Installs>>,
 }
 
 impl Access {
@@ -155,6 +216,7 @@ impl Access {
         Access {
             db,
             locks: Arc::default(),
+            installs: Arc::default(),
         }
     }
 
@@ -172,11 +234,30 @@ impl Access {
     pub async fn summary(&self, machine_id: i64) -> Result<Summary, DbError> {
         let host = self.db.host_keys(machine_id).await?;
         let key = self.db.machine_key(machine_id, KeyRole::Active).await?;
+        let tmux_install = self
+            .installs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .by_machine
+            .get(&machine_id)
+            .map(|entry| entry.state);
         Ok(Summary {
             state: state(&host, key.as_ref()),
             key_verified_at: key.and_then(|key| key.verified_at),
             capabilities: self.db.capabilities(machine_id).await?,
+            tmux_install,
         })
+    }
+
+    /// The latest tmux installation status and log for a machine, if one has
+    /// started since the server started.
+    pub fn tmux_install(&self, machine_id: i64) -> Option<TmuxInstall> {
+        self.installs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .by_machine
+            .get(&machine_id)
+            .map(InstallEntry::snapshot)
     }
 
     pub async fn enrollment(&self, machine: &Machine) -> Result<Enrollment, DbError> {
@@ -383,6 +464,14 @@ impl Access {
         self.db
             .store_capabilities(machine.id, &capabilities)
             .await?;
+        if let Some(mac) = capabilities
+            .mac
+            .as_deref()
+            .and_then(|value| value.parse::<MacAddress>().ok())
+            && self.db.set_machine_mac_if_empty(machine.id, mac).await?
+        {
+            tracing::info!(machine = machine.name, %mac, "MAC address discovered over SSH");
+        }
         tracing::info!(
             machine = machine.name,
             os = capabilities.os,
@@ -501,13 +590,26 @@ impl Access {
             session.close().await;
             tracing::info!(machine = machine.name, removed = removed?, "lines removed");
         }
-        self.db
+        let deleted = self
+            .db
             .delete_machine(machine.id)
             .await
             .map_err(|error| match error {
                 StoreError::Db(error) => AccessError::Db(error),
                 other => AccessError::Remote(other.to_string()),
-            })
+            })?;
+        if deleted
+            && let Some(entry) = self
+                .installs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .by_machine
+                .remove(&machine.id)
+            && let Some(abort) = entry.abort
+        {
+            abort.abort();
+        }
+        Ok(deleted)
     }
 
     /// An authenticated connection for work that does not touch keys, such
@@ -554,11 +656,12 @@ impl Access {
         Ok((tmux, detected.capabilities))
     }
 
-    /// Installs tmux with the machine's own Homebrew, as the machine's SSH
-    /// user, then detects again. Never with sudo: without Homebrew, the user
-    /// installs tmux by hand. The machine's lock is held only while
-    /// connecting and while detecting, not for the install's minutes.
-    pub async fn install_tmux(&self, machine: &Machine) -> Result<Detected, AccessError> {
+    /// Starts installing tmux with the machine's own Homebrew, as the
+    /// machine's SSH user, streaming output into an in-memory log buffer and
+    /// detecting again once it finishes. Never with sudo: without Homebrew,
+    /// the user installs tmux by hand. If an install is already running for
+    /// this machine, returns its current snapshot without starting another.
+    pub async fn start_install_tmux(&self, machine: &Machine) -> Result<TmuxInstall, AccessError> {
         let detected = self.db.capabilities(machine.id).await?.ok_or_else(|| {
             AccessError::Unsupported(
                 "test the connection first: lan-coders looks for Homebrew then".into(),
@@ -572,19 +675,148 @@ impl Access {
             )
         })?;
         let command = brew_install(&brew.path, "tmux")?;
-        let session = self.session(machine).await?;
-        let result = session.exec(&command, None, INSTALL_TIMEOUT).await;
+        let display_command = format!("{} install tmux", brew.path);
+
+        let (run_id, snapshot) = {
+            let mut installs = self
+                .installs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(existing) = installs.by_machine.get(&machine.id)
+                && existing.state == InstallState::Running
+            {
+                return Ok(existing.snapshot());
+            }
+            installs.next_id += 1;
+            let run_id = installs.next_id;
+            let entry = InstallEntry {
+                run_id,
+                state: InstallState::Running,
+                command: display_command,
+                log: InstallLog::new(MAX_INSTALL_LOG),
+                error: None,
+                started_at: unix_now(),
+                finished_at: None,
+                abort: None,
+            };
+            let snapshot = entry.snapshot();
+            installs.by_machine.insert(machine.id, entry);
+            (run_id, snapshot)
+        };
+
+        let access = self.clone();
+        let target = machine.clone();
+        let handle = tokio::spawn(async move {
+            access.run_install_tmux(target, run_id, command).await;
+        });
+        let mut installs = self
+            .installs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = installs.by_machine.get_mut(&machine.id)
+            && entry.run_id == run_id
+        {
+            entry.abort = Some(handle.abort_handle());
+        } else {
+            handle.abort();
+        }
+        Ok(snapshot)
+    }
+
+    async fn run_install_tmux(&self, machine: Machine, run_id: u64, command: RemoteCommand) {
+        let session = match self.session(&machine).await {
+            Ok(session) => session,
+            Err(error) => {
+                let message = error.to_string();
+                self.append_install_line(machine.id, run_id, &format!("Error: {message}\n"));
+                self.finish_install(machine.id, run_id, InstallState::Failed, Some(message));
+                return;
+            }
+        };
+        let result = session
+            .exec_streaming(&command, None, INSTALL_TIMEOUT, |_, chunk| {
+                self.append_install_bytes(machine.id, run_id, chunk);
+            })
+            .await;
         session.close().await;
-        let output = result?;
+
+        let output = match result {
+            Ok(output) => output,
+            Err(error) => {
+                let message = error.to_string();
+                self.append_install_line(machine.id, run_id, &format!("\nError: {message}\n"));
+                self.finish_install(machine.id, run_id, InstallState::Failed, Some(message));
+                return;
+            }
+        };
         if !output.success() {
-            return Err(AccessError::Remote(format!(
+            let message = format!(
                 "brew install tmux failed: {}. Homebrew installs only as the user that owns it; \
                  otherwise install tmux by hand",
                 brew_error(&output.stderr)
-            )));
+            );
+            self.finish_install(machine.id, run_id, InstallState::Failed, Some(message));
+            return;
         }
         tracing::info!(machine = machine.name, "tmux installed with Homebrew");
-        self.detect(machine).await
+        self.append_install_line(machine.id, run_id, "\n==> Detecting installed tools...\n");
+        match self.detect(&machine).await {
+            Ok(detected) => {
+                let note = match &detected.capabilities.tools.tmux {
+                    Some(tmux) => format!("Found tmux at {}\n", tmux.path),
+                    None => "tmux was still not found after installation.\n".into(),
+                };
+                self.append_install_line(machine.id, run_id, &note);
+                self.finish_install(machine.id, run_id, InstallState::Succeeded, None);
+            }
+            Err(error) => {
+                let message = error.to_string();
+                self.append_install_line(
+                    machine.id,
+                    run_id,
+                    &format!("Detection failed: {message}\n"),
+                );
+                self.finish_install(machine.id, run_id, InstallState::Failed, Some(message));
+            }
+        }
+    }
+
+    fn append_install_bytes(&self, machine_id: i64, run_id: u64, bytes: &[u8]) {
+        let mut installs = self
+            .installs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = installs.by_machine.get_mut(&machine_id)
+            && entry.run_id == run_id
+        {
+            entry.log.push_bytes(bytes);
+        }
+    }
+
+    fn append_install_line(&self, machine_id: i64, run_id: u64, text: &str) {
+        self.append_install_bytes(machine_id, run_id, text.as_bytes());
+    }
+
+    fn finish_install(
+        &self,
+        machine_id: i64,
+        run_id: u64,
+        state: InstallState,
+        error: Option<String>,
+    ) {
+        let mut installs = self
+            .installs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = installs.by_machine.get_mut(&machine_id)
+            && entry.run_id == run_id
+        {
+            entry.log.flush_utf8();
+            entry.state = state;
+            entry.error = error;
+            entry.finished_at = Some(unix_now());
+            entry.abort = None;
+        }
     }
 
     /// Puts the machine to sleep the way detection found.
@@ -678,6 +910,163 @@ fn brew_error(stderr: &[u8]) -> String {
     }
 }
 
+/// Streaming, bounded plain-text log buffer for a remote command.
+///
+/// Handles arbitrary UTF-8 chunk boundaries, strips ANSI CSI/OSC escape
+/// sequences, turns `\r\n` into `\n`, lets bare `\r` overwrite the current
+/// line (progress bars), and drops the oldest lines when exceeding `max_bytes`.
+struct InstallLog {
+    text: String,
+    truncated: bool,
+    max_bytes: usize,
+    utf8_buf: Vec<u8>,
+    ansi: AnsiState,
+    pending_cr: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AnsiState {
+    Normal,
+    Esc,
+    Csi,
+    Osc,
+    OscEsc,
+}
+
+impl InstallLog {
+    fn new(max_bytes: usize) -> Self {
+        InstallLog {
+            text: String::new(),
+            truncated: false,
+            max_bytes,
+            utf8_buf: Vec::new(),
+            ansi: AnsiState::Normal,
+            pending_cr: false,
+        }
+    }
+
+    fn push_bytes(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        let owned;
+        let mut slice = if self.utf8_buf.is_empty() {
+            bytes
+        } else {
+            owned = [self.utf8_buf.as_slice(), bytes].concat();
+            self.utf8_buf.clear();
+            owned.as_slice()
+        };
+        while !slice.is_empty() {
+            match std::str::from_utf8(slice) {
+                Ok(valid) => {
+                    self.push_str(valid);
+                    break;
+                }
+                Err(error) => {
+                    let valid_up_to = error.valid_up_to();
+                    if valid_up_to > 0 {
+                        // Safe: `from_utf8` verified the prefix up to `valid_up_to`.
+                        let valid = std::str::from_utf8(&slice[..valid_up_to]).expect("valid utf8");
+                        self.push_str(valid);
+                    }
+                    match error.error_len() {
+                        Some(bad_len) => {
+                            self.push_char('\u{FFFD}');
+                            slice = &slice[valid_up_to + bad_len..];
+                        }
+                        None => {
+                            self.utf8_buf.extend_from_slice(&slice[valid_up_to..]);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn flush_utf8(&mut self) {
+        if !self.utf8_buf.is_empty() {
+            self.utf8_buf.clear();
+            self.push_char('\u{FFFD}');
+        }
+    }
+
+    fn push_str(&mut self, text: &str) {
+        for ch in text.chars() {
+            self.push_char(ch);
+        }
+        self.trim();
+    }
+
+    fn push_char(&mut self, ch: char) {
+        match self.ansi {
+            AnsiState::Normal => match ch {
+                '\x1b' => self.ansi = AnsiState::Esc,
+                '\r' => self.pending_cr = true,
+                '\n' => {
+                    self.pending_cr = false;
+                    self.text.push('\n');
+                }
+                '\t' => {
+                    self.apply_cr();
+                    self.text.push('\t');
+                }
+                c if !c.is_control() => {
+                    self.apply_cr();
+                    self.text.push(c);
+                }
+                _ => {}
+            },
+            AnsiState::Esc => match ch {
+                '[' => self.ansi = AnsiState::Csi,
+                ']' => self.ansi = AnsiState::Osc,
+                _ => self.ansi = AnsiState::Normal,
+            },
+            AnsiState::Csi => {
+                if ('@'..='~').contains(&ch) {
+                    self.ansi = AnsiState::Normal;
+                }
+            }
+            AnsiState::Osc => match ch {
+                '\x07' => self.ansi = AnsiState::Normal,
+                '\x1b' => self.ansi = AnsiState::OscEsc,
+                _ => {}
+            },
+            AnsiState::OscEsc => match ch {
+                '\\' | '\x07' => self.ansi = AnsiState::Normal,
+                _ => self.ansi = AnsiState::Osc,
+            },
+        }
+    }
+
+    fn apply_cr(&mut self) {
+        if self.pending_cr {
+            self.pending_cr = false;
+            let line_start = self.text.rfind('\n').map_or(0, |index| index + 1);
+            self.text.truncate(line_start);
+        }
+    }
+
+    fn trim(&mut self) {
+        if self.text.len() <= self.max_bytes {
+            return;
+        }
+        self.truncated = true;
+        let mut cut = self.text.len() - self.max_bytes;
+        while cut < self.text.len() && !self.text.is_char_boundary(cut) {
+            cut += 1;
+        }
+        if let Some(newline) = self.text[cut..].find('\n') {
+            let after_line = cut + newline + 1;
+            if after_line < self.text.len() {
+                cut = after_line;
+            }
+        }
+        self.text.drain(..cut);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -709,6 +1098,31 @@ mod tests {
         );
         assert_eq!(brew_error(b"a\nb\n\nc\nd\n"), "b; c; d");
         assert_eq!(brew_error(b""), "it printed no error");
+    }
+
+    #[test]
+    fn install_log_cleans_utf8_ansi_cr_and_bounds_size() {
+        let mut log = InstallLog::new(1024);
+        // Multi-byte UTF-8 emoji split across chunks.
+        let beer = "🍺 tmux\r\n".as_bytes();
+        log.push_bytes(&beer[..2]);
+        log.push_bytes(&beer[2..]);
+        // Bare CR overwrites the current line (progress bar); split CRLF stays newline.
+        log.push_bytes(b"10%\r50%\r100%\r");
+        log.push_bytes(b"\n");
+        // ANSI CSI and OSC sequences split across chunks are stripped.
+        log.push_bytes(b"\x1b[32m==> Pouring\x1b[0");
+        log.push_bytes(b"m tmux\x1b]0;title\x07\x08!\n");
+        log.flush_utf8();
+        assert_eq!(log.text, "🍺 tmux\n100%\n==> Pouring tmux!\n");
+        assert!(!log.truncated);
+
+        // Bounding drops oldest lines cleanly on a line boundary.
+        let mut small = InstallLog::new(20);
+        small.push_bytes(b"line one\nline two\nline three\n");
+        assert!(small.truncated);
+        assert!(small.text.len() <= 20);
+        assert_eq!(small.text, "line three\n");
     }
 
     #[test]

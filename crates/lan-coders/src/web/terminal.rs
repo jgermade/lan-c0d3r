@@ -130,15 +130,15 @@ pub async fn attach(
         }))
 }
 
-/// Watches for the end of the device that opened a terminal.
-struct DeviceWatch {
+/// Watches for the end of the device that opened a terminal or screen.
+pub(super) struct DeviceWatch {
     auth: Auth,
     device: i64,
     revocations: broadcast::Receiver<i64>,
 }
 
 impl DeviceWatch {
-    fn new(auth: Auth, device: i64) -> Self {
+    pub(super) fn new(auth: Auth, device: i64) -> Self {
         DeviceWatch {
             revocations: auth.revocations(),
             auth,
@@ -172,8 +172,8 @@ impl DeviceWatch {
     }
 }
 
-/// A future that completes when the terminal's device is gone, or never.
-async fn signed_out(watch: Option<DeviceWatch>) {
+/// A future that completes when the device is gone, or never.
+pub(super) async fn signed_out(watch: Option<DeviceWatch>) {
     match watch {
         Some(watch) => watch.gone().await,
         None => std::future::pending().await,

@@ -1,11 +1,21 @@
 import { describe, expect, it } from "vitest"
-import { ApiError, createApi, parseCapabilities, parseEnrollment, parseMachine, type Fetch } from "./api"
+import {
+  ApiError,
+  createApi,
+  parseCapabilities,
+  parseEnrollment,
+  parseMachine,
+  parseOptionalTmuxInstall,
+  parseTmuxInstall,
+  type Fetch,
+} from "./api"
 import { copyText } from "./clipboard"
-import { capabilitiesJson, enrollmentJson, machineJson } from "./fixtures"
+import { capabilitiesJson, enrollmentJson, machineJson, tmuxInstallJson } from "./fixtures"
 import {
   canInstallTmux,
   canRemoveLine,
   capabilityNotes,
+  installStateView,
   platformLabel,
   sleepBlocker,
   sshErrorHint,
@@ -181,15 +191,41 @@ describe("SSH views", () => {
     expect(canInstallTmux(notReady)).toBe(false)
   })
 
-  it("install tmux through the API", async () => {
+  it("start and poll a tmux install through the API", async () => {
     const calls: string[] = []
+    let gets = 0
     const fetch: Fetch = async (url, init) => {
-      calls.push(`${init?.method} ${url}`)
-      return jsonResponse(machineJson({ id: 7 }))
+      const method = init?.method ?? "GET"
+      calls.push(`${method} ${url}`)
+      if (method === "POST") return jsonResponse(tmuxInstallJson(), 202)
+      gets += 1
+      return jsonResponse(gets === 1 ? null : tmuxInstallJson({ state: "succeeded", finished_at: 20 }))
     }
-    const machine = await createApi(fetch).installTmux(7)
-    expect(machine.id).toBe(7)
-    expect(calls).toEqual(["POST /api/machines/7/ssh/install-tmux"])
+    const api = createApi(fetch)
+    const started = await api.installTmux(7)
+    expect(started.state).toBe("running")
+    expect(started.log).toContain("Fetching tmux")
+    await expect(api.getTmuxInstall(7)).resolves.toBeNull()
+    const finished = await api.getTmuxInstall(7)
+    expect(finished?.state).toBe("succeeded")
+    expect(finished?.finished_at).toBe(20)
+    expect(calls).toEqual([
+      "POST /api/machines/7/ssh/install-tmux",
+      "GET /api/machines/7/ssh/install-tmux",
+      "GET /api/machines/7/ssh/install-tmux",
+    ])
+  })
+
+  it("validate and label tmux install states", () => {
+    expect(parseOptionalTmuxInstall(null)).toBeNull()
+    expect(parseTmuxInstall(tmuxInstallJson()).state).toBe("running")
+    expect(() => parseTmuxInstall(tmuxInstallJson({ state: "paused" }))).toThrow(/install state/)
+    expect(() =>
+      parseMachine(machineJson({ ssh: { state: "ready", key_verified_at: 5, capabilities: null, tmux_install: "bad" } })),
+    ).toThrow(/tmux_install/)
+    expect(installStateView("running")).toEqual({ label: "installing…", tone: "busy" })
+    expect(installStateView("succeeded")).toEqual({ label: "installed", tone: "ok" })
+    expect(installStateView("failed")).toEqual({ label: "failed", tone: "bad" })
   })
 
   it("say when sleep and line removal are possible", () => {

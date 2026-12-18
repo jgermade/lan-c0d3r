@@ -1,3 +1,4 @@
+import "./theme.css"
 import Gate from "./Gate.html"
 import { createApi } from "./api"
 

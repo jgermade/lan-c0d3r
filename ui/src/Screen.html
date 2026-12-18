@@ -1,0 +1,506 @@
+<script :setup="{ machine, machineName = '', platform = '', active = true }">
+  // A remote desktop (noVNC) attached to machine `machine`'s local VNC server
+  // over `/api/machines/{id}/screen`. noVNC is lazy-loaded when this tab opens.
+  // VNC credentials are typed here and never stored.
+  const { screenUrl } = await import("./api")
+  const { copyText } = await import("./clipboard")
+  const { showToast } = await import("./toast")
+  const { loadRfb } = await import("./vnc")
+
+  const clipPopId = `vnc-clip-${machine}`
+  let rfb = null
+  let gone = false
+  let status = "connecting" // connecting | open | disconnected | failed
+  let detail = ""
+  let desktopName = ""
+  let scale = true
+  let needCreds = null // array of required types, e.g. ["username", "password"]
+  let username = ""
+  let password = ""
+  let clipText = ""
+  let RFBCtor = null
+
+  const emitState = (next) => {
+    status = next
+    const kind = next === "open" ? "open" : next === "connecting" ? "connecting" : next === "failed" ? "failed" : "ended"
+    $emit("state", { kind })
+  }
+
+  const badge = () => {
+    if (status === "open") return { label: "Connected", tone: "ok" }
+    if (status === "connecting") return { label: "Connecting…", tone: "busy" }
+    if (status === "failed") return { label: "Disconnected", tone: "bad" }
+    return { label: "Disconnected", tone: "off" }
+  }
+
+  const disconnect = () => {
+    if (rfb) {
+      try {
+        rfb.disconnect()
+      } catch {
+        // Ignore.
+      }
+      rfb = null
+    }
+  }
+
+  const connect = async () => {
+    const container = $self(".viewport")
+    if (!container || gone) return
+    disconnect()
+    needCreds = null
+    username = ""
+    password = ""
+    detail = ""
+    emitState("connecting")
+    try {
+      if (!RFBCtor) {
+        RFBCtor = $raw(await loadRfb())
+      }
+      if (gone) return
+      const client = new RFBCtor(container, screenUrl(window.location, machine), {
+        wsProtocols: ["binary"],
+      })
+      client.scaleViewport = scale
+      client.clipViewport = false
+      client.resizeSession = false
+      client.showDotCursor = true
+      client.background = "#0b0e14"
+
+      client.addEventListener("connect", () => {
+        if (gone) return
+        needCreds = null
+        password = ""
+        emitState("open")
+        if (active) client.focus()
+      })
+      client.addEventListener("disconnect", (event) => {
+        if (gone) return
+        rfb = null
+        needCreds = null
+        password = ""
+        const clean = !!event.detail?.clean
+        detail = clean
+          ? "The remote screen closed."
+          : "Could not reach VNC on 127.0.0.1:5900. Make sure Screen Sharing / VNC is enabled, and if this machine was added earlier, click Replace key in Edit → SSH."
+        emitState(clean ? "disconnected" : "failed")
+      })
+      client.addEventListener("credentialsrequired", (event) => {
+        if (gone) return
+        const types = Array.isArray(event.detail?.types) ? event.detail.types : ["password"]
+        needCreds = types
+        $tick().then(() => $self(".creds input")?.focus())
+      })
+      client.addEventListener("securityfailure", (event) => {
+        if (gone) return
+        detail = event.detail?.reason || "Authentication failed."
+        showToast(detail, { tone: "error" })
+      })
+      client.addEventListener("desktopname", (event) => {
+        desktopName = event.detail?.name ?? ""
+      })
+      client.addEventListener("clipboard", (event) => {
+        clipText = event.detail?.text ?? ""
+      })
+      rfb = $raw(client)
+    } catch (error) {
+      if (gone) return
+      detail = `Could not start noVNC: ${error.message}`
+      emitState("failed")
+    }
+  }
+
+  const submitCreds = () => {
+    if (!rfb || !needCreds) return
+    const creds = {}
+    if (needCreds.includes("username")) creds.username = username
+    if (needCreds.includes("password")) creds.password = password
+    needCreds = null
+    password = ""
+    rfb.sendCredentials(creds)
+  }
+
+  const toggleScale = () => {
+    scale = !scale
+    if (rfb) rfb.scaleViewport = scale
+  }
+
+  const focusKeyboard = () => {
+    rfb?.focus()
+  }
+
+  const sendClipboard = () => {
+    if (!rfb || status !== "open") return
+    rfb.clipboardPasteFrom(clipText)
+    showToast("Sent clipboard text to the remote screen.")
+  }
+
+  const copyClipboard = async () => {
+    const ok = await copyText(clipText)
+    showToast(ok ? "Copied remote clipboard text." : "Could not copy clipboard text.", { tone: ok ? "ok" : "error" })
+  }
+
+  const titleLabel = () => desktopName || (machineName ? `${machineName} — screen` : "Screen")
+
+  await $mounted()
+  connect()
+  $destroyed(() => {
+    gone = true
+    disconnect()
+  })
+
+  $: if (active && status === "open" && rfb && !needCreds) {
+    requestAnimationFrame(() => rfb?.focus())
+  }
+</script>
+
+<div class="screen-wrap">
+  <div class="chrome">
+    <div class="chrome-left">
+      <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="2.5" y="3.5" width="15" height="10.5" rx="2" />
+        <path d="M7 17h6M10 14v3" />
+      </svg>
+      <span class="title">{{ titleLabel() }}</span>
+      <span :if="platform" class="platform">— {{ platform }}</span>
+      <span class="sep" aria-hidden="true">·</span>
+      <span class="conn-pill" :data-tone="badge().tone">
+        <span class="conn-dot" aria-hidden="true"></span>
+        {{ badge().label }}
+      </span>
+    </div>
+
+    <div class="chrome-right">
+      <button
+        type="button"
+        class="tool-btn"
+        :class.active="scale"
+        :disabled="status !== 'open'"
+        :title="scale ? 'Fit to window (click for 1:1)' : '1:1 scale (click to fit)'"
+        @click="toggleScale"
+      >
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 8V3h5M17 8V3h-5M3 12v5h5M17 12v5h-5" />
+        </svg>
+        <span class="btn-label">{{ scale ? "Fit" : "1:1" }}</span>
+      </button>
+
+      <button
+        type="button"
+        class="tool-btn"
+        :style="`anchor-name: --clip-trigger-${machine}`"
+        :popovertarget="clipPopId"
+        :disabled="status !== 'open'"
+        title="Remote clipboard (text)"
+      >
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="5" y="4" width="10" height="13" rx="1.5" />
+          <path d="M8 4V3a1 1 0 011-1h2a1 1 0 011 1v1" />
+        </svg>
+        <span class="btn-label">Clipboard</span>
+      </button>
+      <div
+        :id="clipPopId"
+        class="lc-popover clip-pop"
+        :style="`position-anchor: --clip-trigger-${machine}`"
+        popover="auto"
+        aria-label="Remote clipboard"
+      >
+        <div class="clip-head">Remote clipboard (text)</div>
+        <textarea
+          class="clip-area"
+          rows="4"
+          placeholder="Paste text to send, or copy text received from the remote machine…"
+          :value="clipText"
+          @input="clipText = $event.target.value"
+        ></textarea>
+        <div class="clip-actions">
+          <button type="button" class="tool-btn" @click="copyClipboard">Copy local</button>
+          <button type="button" class="tool-btn primary" @click="sendClipboard">Send to screen</button>
+        </div>
+      </div>
+
+      <button
+        type="button"
+        class="tool-btn kbd-btn"
+        :disabled="status !== 'open'"
+        title="Focus keyboard"
+        aria-label="Focus keyboard"
+        @click="focusKeyboard"
+      >
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="2.5" y="5" width="15" height="10" rx="2" />
+          <path d="M6 8.5h.01M9 8.5h.01M12 8.5h.01M14 8.5h.01M6.5 11.5h7" />
+        </svg>
+      </button>
+    </div>
+  </div>
+
+  <div class="body">
+    <div class="viewport"></div>
+
+    <div :if="needCreds" class="overlay">
+      <form class="creds" @submit.prevent="submitCreds">
+        <h2>Sign in to VNC</h2>
+        <p>Credentials are sent directly to the machine and never stored by lan-coders.</p>
+        <label :if="needCreds.includes('username')" class="field">
+          <span>Username</span>
+          <input
+            type="text"
+            autocomplete="username"
+            :value="username"
+            @input="username = $event.target.value"
+          />
+        </label>
+        <label :if="needCreds.includes('password')" class="field">
+          <span>Password</span>
+          <input
+            type="password"
+            autocomplete="current-password"
+            :value="password"
+            @input="password = $event.target.value"
+          />
+        </label>
+        <div class="creds-actions">
+          <button type="button" class="tool-btn" @click="disconnect">Cancel</button>
+          <button type="submit" class="tool-btn primary">Connect</button>
+        </div>
+      </form>
+    </div>
+
+    <div :elseif="status !== 'open'" class="overlay" :class.bad="status === 'failed'" role="status">
+      <span>{{ status === "connecting" ? "Connecting to remote screen…" : detail }}</span>
+      <button :if="status !== 'connecting'" type="button" class="tool-btn primary" @click="connect">Reconnect</button>
+    </div>
+  </div>
+</div>
+
+<style scoped>
+  .screen-wrap {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--term-bg);
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+    color-scheme: dark;
+  }
+  .chrome {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0 0.875rem;
+    height: 2.625rem;
+    background: var(--term-chrome);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    flex: none;
+    min-width: 0;
+  }
+  .chrome-left {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+    overflow: hidden;
+    font-size: 0.8125rem;
+  }
+  .chrome-right {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    flex: none;
+  }
+  .icon {
+    width: 1rem;
+    height: 1rem;
+    color: #94a3b8;
+    flex: none;
+  }
+  .title {
+    color: #f1f5f9;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .platform {
+    color: #94a3b8;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .sep {
+    color: #475569;
+    flex: none;
+  }
+  .conn-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3125rem;
+    font-size: 0.75rem;
+    font-weight: 500;
+    padding: 0.1875rem 0.5rem;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.14);
+    color: #cbd5e1;
+    white-space: nowrap;
+    flex: none;
+  }
+  .conn-pill[data-tone="ok"] { background: rgba(34, 197, 94, 0.16); color: #4ade80; }
+  .conn-pill[data-tone="busy"] { background: rgba(245, 158, 11, 0.16); color: #fbbf24; }
+  .conn-pill[data-tone="bad"] { background: rgba(239, 68, 68, 0.18); color: #f87171; }
+  .conn-dot {
+    width: 0.375rem;
+    height: 0.375rem;
+    border-radius: 50%;
+    background: currentColor;
+  }
+  .tool-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    font: inherit;
+    font-size: 0.75rem;
+    font-weight: 500;
+    padding: 0.3125rem 0.625rem;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: var(--radius-sm);
+    background: rgba(255, 255, 255, 0.04);
+    color: #e2e8f0;
+    cursor: pointer;
+    transition: background-color 0.12s ease, border-color 0.12s ease;
+  }
+  .tool-btn:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.1);
+    border-color: rgba(255, 255, 255, 0.24);
+  }
+  .tool-btn.active {
+    background: rgba(99, 102, 241, 0.22);
+    border-color: rgba(129, 140, 248, 0.45);
+    color: #c7d2fe;
+  }
+  .tool-btn.primary {
+    background: var(--indigo);
+    border-color: var(--indigo);
+    color: #fff;
+  }
+  .tool-btn.primary:hover:not(:disabled) {
+    background: var(--indigo-hover);
+  }
+  .tool-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  .tool-btn svg {
+    width: 0.875rem;
+    height: 0.875rem;
+  }
+  .clip-pop {
+    width: min(22rem, calc(100vw - 1.5rem));
+  }
+  .clip-head {
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: #f1f5f9;
+    margin-bottom: 0.5rem;
+  }
+  .clip-area {
+    width: 100%;
+    font: inherit;
+    font-size: 0.8125rem;
+    padding: 0.5rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(0, 0, 0, 0.35);
+    color: #f1f5f9;
+    resize: vertical;
+  }
+  .clip-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.375rem;
+    margin-top: 0.5rem;
+  }
+  .body {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+    background: #0b0e14;
+  }
+  .viewport {
+    width: 100%;
+    height: 100%;
+  }
+  .overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.875rem;
+    padding: 1.5rem;
+    background: rgba(11, 14, 20, 0.86);
+    color: #cbd5e1;
+    font-size: 0.875rem;
+    text-align: center;
+  }
+  .overlay span {
+    max-width: 30rem;
+    line-height: 1.5;
+  }
+  .overlay.bad span {
+    color: #fca5a5;
+  }
+  .creds {
+    width: min(21rem, 100%);
+    padding: 1.25rem;
+    border-radius: var(--radius-lg);
+    background: #161d2b;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    text-align: left;
+    display: grid;
+    gap: 0.75rem;
+  }
+  .creds h2 {
+    margin: 0;
+    font-size: 1rem;
+    color: #f1f5f9;
+  }
+  .creds p {
+    margin: 0;
+    font-size: 0.75rem;
+    line-height: 1.45;
+    color: #94a3b8;
+  }
+  .creds .field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    font-size: 0.75rem;
+    color: #cbd5e1;
+  }
+  .creds input {
+    font: inherit;
+    font-size: 0.875rem;
+    padding: 0.4375rem 0.625rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    background: #0d121c;
+    color: #f1f5f9;
+  }
+  .creds-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.375rem;
+    margin-top: 0.25rem;
+  }
+  @media (max-width: 40rem) {
+    .platform,
+    .sep,
+    .btn-label {
+      display: none;
+    }
+  }
+</style>

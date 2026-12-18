@@ -119,6 +119,14 @@ pub async fn create(
     let folder = agents::check_folder(&folder).map_err(ApiError::Invalid)?;
 
     let (tmux, capabilities) = state.access.tmux_and_capabilities(&machine).await?;
+    let (profile, session_id) = match profile {
+        Some(profile) => {
+            let candidate = agents::new_uuid();
+            let (updated, attached) = agents::with_initial_session_id(&profile, &candidate);
+            (Some(updated), attached.then_some(candidate))
+        }
+        None => (None, None),
+    };
     let launch = match &profile {
         Some(profile) => Some(
             agents::launch(profile, &machine.name, &name, &capabilities).map_err(
@@ -141,10 +149,12 @@ pub async fn create(
         (Some(profile), Some(launch)) => NewSession {
             env: &launch.env,
             agent: Some((profile.id, launch)),
+            session_id: session_id.as_deref(),
         },
         _ => NewSession {
             env: &shell_env,
             agent: None,
+            session_id: None,
         },
     };
 
@@ -173,6 +183,101 @@ pub async fn create(
         "tmux session created"
     );
     Ok((StatusCode::CREATED, Json(created)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteControlInput {
+    enabled: bool,
+}
+
+/// Restarts a session's agent pane with or without `--remote-control`.
+pub async fn remote_control(
+    State(state): State<AppState>,
+    path: Result<Path<(i64, String)>, PathRejection>,
+    input: Result<Json<RemoteControlInput>, JsonRejection>,
+) -> ApiResult<Json<TmuxSession>> {
+    let (machine, name) = named(&state, path).await?;
+    let Json(input) = input?;
+    let (tmux, capabilities) = state.access.tmux_and_capabilities(&machine).await?;
+    let session = state.access.session(&machine).await?;
+    let existing = async {
+        let list = tmux::list(&session, &tmux).await?;
+        list.into_iter()
+            .find(|item| item.name == name)
+            .ok_or(TmuxError::NotFound)
+    }
+    .await;
+    let existing = match existing {
+        Ok(found) => found,
+        Err(error) => {
+            session.close().await;
+            return Err(error.into());
+        }
+    };
+    let Some(profile_id) = existing.profile else {
+        session.close().await;
+        return Err(ApiError::Coded {
+            status: StatusCode::BAD_REQUEST,
+            code: "unsupported",
+            message: "shell sessions do not support Remote Control".into(),
+        });
+    };
+    let profile = match state.db.get_profile(profile_id).await {
+        Ok(Some(profile)) => profile,
+        Ok(None) => {
+            session.close().await;
+            return Err(ApiError::Coded {
+                status: StatusCode::BAD_REQUEST,
+                code: "unsupported",
+                message: "the session's profile no longer exists".into(),
+            });
+        }
+        Err(error) => {
+            session.close().await;
+            return Err(error.into());
+        }
+    };
+    if !agents::supports_remote_control(&profile) {
+        session.close().await;
+        return Err(ApiError::Coded {
+            status: StatusCode::BAD_REQUEST,
+            code: "unsupported",
+            message: "this profile does not support Remote Control".into(),
+        });
+    }
+    let updated_profile = agents::with_resume(
+        &agents::with_remote_control(&profile, input.enabled),
+        existing.session_id.as_deref(),
+    );
+    let launch = match agents::launch(&updated_profile, &machine.name, &name, &capabilities) {
+        Ok(launch) => launch,
+        Err(error @ LaunchError::NotFound(_)) => {
+            session.close().await;
+            return Err(ApiError::Coded {
+                status: StatusCode::BAD_REQUEST,
+                code: "unsupported",
+                message: error.to_string(),
+            });
+        }
+    };
+    let result = async {
+        tmux::relaunch(&session, &tmux, &name, &launch).await?;
+        tmux::list(&session, &tmux).await
+    }
+    .await;
+    session.close().await;
+    let updated = result?
+        .into_iter()
+        .find(|item| item.name == name)
+        .ok_or(TmuxError::NotFound)?;
+    tracing::info!(
+        machine = machine.name,
+        session = name,
+        remote_control = input.enabled,
+        "tmux session remote control updated"
+    );
+    Ok(Json(updated))
 }
 
 /// Runs an exited agent's command again.
@@ -213,6 +318,55 @@ pub async fn links(
     let result = tmux::links(&session, &tmux, &name).await;
     session.close().await;
     Ok(Json(Links { links: result? }))
+}
+
+/// Account quota usage for Antigravity CLI on a machine (`agy usage --json`).
+pub async fn usage(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> ApiResult<Json<agents::AgentUsage>> {
+    let machine = state.machine(id).await?;
+    let (_, capabilities) = state.access.tmux_and_capabilities(&machine).await?;
+    let Some(agy) = capabilities.tools.agy else {
+        return Err(ApiError::Coded {
+            status: StatusCode::NOT_FOUND,
+            code: "not_installed",
+            message: "Antigravity CLI is not installed on this machine".into(),
+        });
+    };
+    let command = crate::remote::RemoteCommand::found_program(&agy.path)
+        .map_err(|error| ApiError::Coded {
+            status: StatusCode::BAD_GATEWAY,
+            code: "remote_command",
+            message: error.to_string(),
+        })?
+        .flag("usage")
+        .flag("--json");
+    let session = state.access.session(&machine).await?;
+    let output = session
+        .exec(&command, None, std::time::Duration::from_secs(20))
+        .await;
+    session.close().await;
+    let output = output.map_err(AccessError::Ssh)?;
+    if !output.success() {
+        let detail = output.stderr_summary();
+        return Err(ApiError::Coded {
+            status: StatusCode::BAD_GATEWAY,
+            code: "remote_command",
+            message: if detail.is_empty() {
+                "agy usage failed".into()
+            } else {
+                detail
+            },
+        });
+    }
+    let parsed =
+        agents::parse_agy_usage(&output.stdout_text()).map_err(|message| ApiError::Coded {
+            status: StatusCode::BAD_GATEWAY,
+            code: "remote_command",
+            message,
+        })?;
+    Ok(Json(parsed))
 }
 
 /// Ends a session and everything running in it.
