@@ -168,9 +168,10 @@ TARGETS=aarch64-unknown-linux-musl` builds one. `make dist` packs each into
   there is none.
 - Run it for development: `make up`. It starts the server on `https://127.0.0.1:8443`,
   with its database in `.tmp/dev-data`, and Vite on `http://localhost:5173`, which
-  proxies `/api` to it and reloads the UI on each change. On the first run it prints
-  the setup link and the certificate's fingerprint. The certificate is self-signed, so
-  the browser warns. Ctrl-C stops both.
+  proxies `/api` to it and reloads the UI on each change. Until TOTP is set up, it
+  makes a new setup link on each run and Vite opens it in the browser
+  (`http://localhost:5173/#/setup/<token>`): no need to run `setup-url` by hand.
+  `BROWSER=none make up` only prints it. Ctrl-C stops both.
 - By hand: `cargo run -- setup-url --data-dir .tmp/data --listen 127.0.0.1:8443`, then
   `cargo run -- serve` with the same flags. Without `--data-dir` the database goes to
   `~/.local/share/lan-coders`, or, where the service is installed, to its

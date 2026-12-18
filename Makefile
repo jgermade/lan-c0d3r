@@ -57,14 +57,22 @@ test-setup: ui
 	$(SUDO) scripts/test-setup.sh $(SETUP_TEST)
 
 # The server on https://$(DEV_LISTEN), and Vite on http://localhost:$(DEV_UI_PORT),
-# which proxies /api to it. On the first run it prints the setup link; Ctrl-C stops both.
+# which proxies /api to it. Until TOTP is set up, it makes a setup link and Vite opens
+# it in the browser (no need to run setup-url by hand). Ctrl-C stops both.
 up: ui
 	cargo build
-	@$(BINARY) setup-url $(DEV_FLAGS) || true
-	@echo "UI with live reload: http://localhost:$(DEV_UI_PORT) (the setup link works there too, with the same #/setup/ part)"
-	@trap 'kill $$server $$vite 2>/dev/null' EXIT INT TERM; \
+	@setup=$$($(BINARY) setup-url $(DEV_FLAGS) 2>/dev/null \
+		| sed -n 's|^ *https://[^/]*\(/#/setup/[0-9a-fA-F]\{64\}\)$$|\1|p' | head -n 1); \
+	if [ -n "$$setup" ]; then \
+		echo "First run: opening http://localhost:$(DEV_UI_PORT)$$setup to set up the authenticator"; \
+		open="--open $$setup"; \
+	else \
+		echo "UI with live reload: http://localhost:$(DEV_UI_PORT)"; \
+		open=; \
+	fi; \
+	trap 'kill $$server $$vite 2>/dev/null' EXIT INT TERM; \
 	$(BINARY) serve $(DEV_FLAGS) & server=$$!; \
-	(cd ui && exec ./node_modules/.bin/vite --port $(DEV_UI_PORT) --strictPort) & vite=$$!; \
+	(cd ui && exec ./node_modules/.bin/vite --port $(DEV_UI_PORT) --strictPort $$open) & vite=$$!; \
 	wait
 
 tools:
