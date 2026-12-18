@@ -1,6 +1,8 @@
-# Preparing machines for lan-coders
+# Preparing machines for lan-c0d3r
 
-lan-coders is agentless: it installs nothing on the machines it manages. Each machine
+lan-c0d3r is agentless: it runs no daemon on the machines it manages, and installs
+nothing on them but tmux, with the machine's own Homebrew, when you ask (see
+[Installing tmux](#installing-tmux)). Each machine
 needs a few settings, done once by hand, so that the gateway can wake it and reach it
 over SSH. This guide covers the network, the Mac minis (macOS 26) and the Intel N100
 mini PCs (Linux).
@@ -32,7 +34,7 @@ change the rest of the machine.
   example `coder`).
 - **Linux**: `sudo adduser coder`, and do not add it to the `sudo` group.
 
-This is the user you give lan-coders as the machine's SSH user.
+This is the user you give lan-c0d3r as the machine's SSH user.
 
 ## Mac mini (macOS 26)
 
@@ -57,7 +59,7 @@ never shut it down.
    under "Allow access for", choose "Only these users" and add the dedicated user (and
    your own admin user, see FileVault below).
 
-3. **Sleep from lan-coders.** The Sleep button runs `pmset sleepnow` as the machine's
+3. **Sleep from lan-c0d3r.** The Sleep button runs `pmset sleepnow` as the machine's
    user, over SSH. That a Standard user may do this over SSH is still to be confirmed
    on a Mac mini; if it may not, the UI shows the error.
 
@@ -73,14 +75,14 @@ never shut it down.
 5. **FileVault.** With FileVault on, a Mac that restarts (a power cut, an update) waits
    at the unlock screen, and nothing runs until someone unlocks it. macOS 26 can unlock
    it over SSH: connect as a FileVault-enabled user and enter that user's password.
-   Keep password authentication on in the SSH server for this. lan-coders never asks
+   Keep password authentication on in the SSH server for this. lan-c0d3r never asks
    for or stores that password; unlocking is up to you.
 
 ### Sleep proxies
 
 If an Apple TV or a HomePod is on the network, it can act as a *Bonjour Sleep Proxy*:
 it answers for a sleeping Mac, and a connection to the Mac's SSH port wakes it up.
-lan-coders checks a machine's SSH port only while its web UI is open, and for three
+lan-c0d3r checks a machine's SSH port only while its web UI is open, and for three
 minutes after a wake, so an idle gateway leaves sleeping Macs alone; but with a sleep
 proxy around, opening the UI can wake them. When a proxy answers for a Mac, the UI warns
 that the gateway sees another MAC address at the Mac's address.
@@ -144,15 +146,15 @@ card powered and the operating system arms it before shutting down.
    After a reboot, `sudo ethtool enp1s0` must show `Wake-on: g`.
 
 4. **Test it.** Shut down with `sudo poweroff`; the network port's lights should stay
-   on. Then wake it from lan-coders.
+   on. Then wake it from lan-c0d3r.
 
-5. **Optional: let lan-coders suspend it.** The Sleep button runs
+5. **Optional: let lan-c0d3r suspend it.** The Sleep button runs
    `sudo -n /usr/bin/systemctl suspend` as the machine's user, which works only if
-   sudoers allows exactly that command without a password. lan-coders never changes
+   sudoers allows exactly that command without a password. lan-c0d3r never changes
    sudoers itself. As your admin user:
 
    ```bash
-   sudo visudo -f /etc/sudoers.d/lan-coders
+   sudo visudo -f /etc/sudoers.d/lan-c0d3r
    ```
 
    with this one line (`coder` being the machine's user):
@@ -161,12 +163,12 @@ card powered and the operating system arms it before shutting down.
    coder ALL=(root) NOPASSWD: /usr/bin/systemctl suspend
    ```
 
-   Then select "Test and detect again" in lan-coders: the Sleep button turns on. Before
+   Then select "Test and detect again" in lan-c0d3r: the Sleep button turns on. Before
    relying on it, check that the machine wakes from suspend with a magic packet: some
    boards only support a light suspend (`cat /sys/power/mem_sleep` shows `[s2idle]`)
    that the network card does not wake from. Shutting down and waking still works.
 
-## Adding a machine to lan-coders
+## Adding a machine to lan-c0d3r
 
 Give it a name, its address, the dedicated SSH user and, if SSH listens elsewhere, the
 port. The MAC address can wait: once the machine is up, select "Check now" and the UI
@@ -179,22 +181,22 @@ broadcast address (such as `192.168.1.255`) under "Wake-on-LAN delivery".
 
 ### Setting up SSH access
 
-lan-coders gets into a machine with an SSH key of its own, one per machine, made when
+lan-c0d3r gets into a machine with an SSH key of its own, one per machine, made when
 the machine is added. Its private half never leaves the gateway. Select "Set up SSH" on
 the machine and follow the three steps:
 
-1. **Add lan-coders' key.** Copy the command and run it on the machine, logged in as
+1. **Add lan-c0d3r' key.** Copy the command and run it on the machine, logged in as
    the machine's user (in Terminal on macOS). It adds one line to
    `~/.ssh/authorized_keys`, creating the file with private permissions if needed, and
    does nothing if the line is already there. The line looks like this:
 
    ```text
-   from="192.168.1.2",restrict,pty ssh-ed25519 AAAA… lan-coders:3f9a1c0b7d2e:1
+   from="192.168.1.2",restrict,pty ssh-ed25519 AAAA… lan-c0d3r:3f9a1c0b7d2e:1
    ```
 
    `from=` makes the key useless from anywhere but the gateway's address, and
    `restrict,pty` allows commands and a terminal but no forwarding. The comment at the
-   end marks the line as this gateway's, for this machine: lan-coders edits only lines
+   end marks the line as this gateway's, for this machine: lan-c0d3r edits only lines
    with its own comment or key, never yours.
 
 2. **Check the machine's host key.** Select "Fetch the host key", then run this on the
@@ -204,17 +206,18 @@ the machine and follow the three steps:
    ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
    ```
 
-   If the `SHA256:…` it prints is the one lan-coders shows, pin it. From then on
-   lan-coders refuses any other host key from that address. The machine needs an
+   If the `SHA256:…` it prints is the one lan-c0d3r shows, pin it. From then on
+   lan-c0d3r refuses any other host key from that address. The machine needs an
    ed25519 host key; macOS and current Linux distributions make one when SSH is turned
    on.
 
-3. **Test the connection.** lan-coders logs in and runs a read-only script that reports
+3. **Test the connection.** lan-c0d3r logs in and runs a read-only script that reports
    the operating system, the architecture, and where tmux, Colima, Docker, Claude Code,
    the Antigravity CLI and Homebrew are. A non-interactive SSH session does not read
    `~/.zprofile`, so Homebrew's tools are not on its `PATH`: the script looks in
    `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin`, and in the `PATH` the
-   user's login shell sets up. Run it again after installing something.
+   user's login shell sets up. Run it again after installing something: "Check now" on
+   the machine's card does too, once SSH is set up and the machine answers.
 
 Later:
 
@@ -222,14 +225,32 @@ Later:
   the new key works, and only then removes the old line. Only the new line is left.
 - **Reset the key** is for a key that no longer works, such as after the gateway's
   address changed (the old line's `from=` no longer matches). It makes a new key whose
-  line you add by hand, as in step 1; once it works, lan-coders removes the stale line.
-- **A changed host key** blocks the machine: lan-coders shows the new fingerprint and
+  line you add by hand, as in step 1; once it works, lan-c0d3r removes the stale line.
+- **A changed host key** blocks the machine: lan-c0d3r shows the new fingerprint and
   connects to nothing until you check it on the machine and pin it again. Expect it
   after reinstalling the machine; otherwise, find out why first.
-- **Deleting a machine** also removes lan-coders' line from it, when the machine is
+- **Deleting a machine** also removes lan-c0d3r' line from it, when the machine is
   reachable. If it is not, the UI asks before deleting it anyway; the line then stays on
-  the machine until you remove it (it ends in `lan-coders:…:<machine id>`). Without the
+  the machine until you remove it (it ends in `lan-c0d3r:…:<machine id>`). Without the
   gateway's key, the line is useless.
+
+### Installing tmux
+
+Sessions need tmux. When detection finds no tmux, the machine's card says so:
+
+- **With Homebrew on the machine** (macOS, or [Homebrew on Linux](https://docs.brew.sh/Homebrew-on-Linux)),
+  "Install tmux with Homebrew" runs `brew install tmux` over SSH, as the machine's SSH
+  user, and then tests the connection again. It takes up to a few minutes. Homebrew
+  installs only as the user that owns it: with a dedicated user and Homebrew owned by
+  your admin user, it fails, and you run `brew install tmux` as the admin user
+  instead.
+- **Without Homebrew**, the card shows the command to run as an administrator, such as
+  `sudo apt install tmux` on Ubuntu or Debian, then "test again". lan-c0d3r never uses
+  sudo, and never installs Homebrew itself.
+
+Detection finds Homebrew on Linux in `/home/linuxbrew/.linuxbrew` (its default place)
+and `~/.linuxbrew`, even though its `brew shellenv` line in `~/.bashrc` does not apply
+to SSH commands.
 
 ### Terminal sessions
 
@@ -255,7 +276,7 @@ letter or digit.
   ends a session and everything running in it.
 - Sessions live in the machine's memory: they survive sleep, not a restart or a
   shutdown (an N100 woken from shutdown has none).
-- lan-coders can only list, open and kill sessions whose names it would make itself.
+- lan-c0d3r can only list, open and kill sessions whose names it would make itself.
   Sessions you start by hand with other names keep working, but do not show up.
 
 ### Agent sessions
@@ -273,7 +294,7 @@ profile's, `~` by default). Containers come in a later milestone.
 
 1. **Install the agent as the machine's user**, following its own documentation (the
    sign-in is per user, so install and sign in as the dedicated user, not your admin
-   user). Then select "Test and detect again" in lan-coders: the machine lists Claude
+   user). Then select "Test and detect again" in lan-c0d3r: the machine lists Claude
    Code or Antigravity CLI once detection finds them, in the login shell's `PATH` or
    in the usual places (`~/.local/bin`, Homebrew). Until then, the profile shows as
    "not installed" and cannot start.
@@ -282,7 +303,7 @@ profile's, `~` by default). Containers come in a later milestone.
    in the bar, at the top right, to open or copy the links on the terminal's screen.
    Sign in in the browser, then paste the code it gives you back into the terminal.
    Answer its first-run questions (theme, trusting the folder, Remote Control) in the
-   terminal too. The sign-in stays on the machine; lan-coders never stores it.
+   terminal too. The sign-in stays on the machine; lan-c0d3r never stores it.
    - Claude Code's Remote Control needs a claude.ai subscription (Pro, Max, Team or
      Enterprise) sign-in, not an API key.
    - Antigravity CLI signs in with a Google account; on a Workspace account, its admin
@@ -293,7 +314,7 @@ profile's, `~` by default). Containers come in a later milestone.
 
 Profiles:
 
-- A built-in profile can be edited, and **Reset** puts it back as lan-coders ships it.
+- A built-in profile can be edited, and **Reset** puts it back as lan-c0d3r ships it.
   It cannot be deleted. Profiles you add can be deleted; their sessions keep running.
 - A profile runs one program with its arguments, one per line, passed as they are: no
   shell reads them. `{session}` and `{machine}` stand for the session's and the
@@ -316,7 +337,7 @@ machine allows:
   block sleep: a suspend asked for on the machine (or by its desktop) still happens.
   To let the dedicated user block sleep too, add a polkit rule as your admin user,
   on systems whose polkit reads JavaScript rules (polkit 0.106 or later, as on
-  Ubuntu 24.04). Create `/etc/polkit-1/rules.d/50-lan-coders.rules` (`coder` being
+  Ubuntu 24.04). Create `/etc/polkit-1/rules.d/50-lan-c0d3r.rules` (`coder` being
   the machine's user):
 
   ```js
@@ -346,36 +367,36 @@ no SSH server did: still booting, or SSH is off), **offline** (no answer: asleep
 or unreachable), **unknown host** (the name does not resolve) and **waking…** (a wake
 was sent and the machine is not online yet).
 
-## Installing lan-coders on the gateway
+## Installing lan-c0d3r on the gateway
 
 The gateway runs 64-bit Linux with systemd: Raspberry Pi OS Lite (64-bit) on the Pi
 Zero 2 W. On it, as a user that can use sudo:
 
 ```bash
-curl -fsSL https://jgermade.github.io/lan-coders/setup.sh | sh
+curl -fsSL https://jgermade.github.io/lan-c0d3r/setup.sh | sh
 ```
 
-(`wget -qO- https://jgermade.github.io/lan-coders/setup.sh | sh` where curl is
+(`wget -qO- https://jgermade.github.io/lan-c0d3r/setup.sh | sh` where curl is
 missing.) The script:
 
 - downloads the latest release for the gateway (arm64, or x86-64) from GitHub, checks
   it against the release's `SHA256SUMS`, and runs it once before it replaces anything;
-- creates the user `lan-coders`, and installs `/usr/local/bin/lan-coders` as the
-  systemd service `lan-coders`: started at boot and restarted if it fails, without
+- creates the user `lan-c0d3r`, and installs `/usr/local/bin/lan-c0d3r` as the
+  systemd service `lan-c0d3r`: started at boot and restarted if it fails, without
   privileges, able to write only to its data directory;
-- keeps the data (the database, the keys, the certificate) in `/var/lib/lan-coders`,
-  and the options in `/etc/default/lan-coders`;
+- keeps the data (the database, the keys, the certificate) in `/var/lib/lan-c0d3r`,
+  and the options in `/etc/default/lan-c0d3r`;
 - starts it, and prints the link to the first-run setup.
 
-lan-coders listens on the LAN over HTTPS, on port 8443, and asks every browser for a
+lan-c0d3r listens on the LAN over HTTPS, on port 8443, and asks every browser for a
 code from an authenticator app. It answers to its hostname, `<hostname>.local` and any
 of its addresses. To change the port, or to add names, at install:
 
 ```bash
-curl -fsSL https://jgermade.github.io/lan-coders/setup.sh | sh -s -- --port 9443 --name gate.home
+curl -fsSL https://jgermade.github.io/lan-c0d3r/setup.sh | sh -s -- --port 9443 --name gate.home
 ```
 
-Later, edit `/etc/default/lan-coders`, then `sudo systemctl restart lan-coders`. A new
+Later, edit `/etc/default/lan-c0d3r`, then `sudo systemctl restart lan-c0d3r`. A new
 name makes a new certificate, with a new fingerprint to compare. A pre-release
 installs with `--version`, such as `sh -s -- --version 0.2.0`.
 
@@ -394,11 +415,11 @@ certificate's SHA-256 fingerprint. Open the link in the browser of a device on t
 The link works once, in one browser. A new one, which replaces it:
 
 ```bash
-sudo -u lan-coders lan-coders setup-url
+sudo -u lan-c0d3r lan-c0d3r setup-url
 ```
 
-Commands on the gateway run as the service's user, `lan-coders`. Run as anyone else,
-lan-coders refuses, and prints the command to type instead.
+Commands on the gateway run as the service's user, `lan-c0d3r`. Run as anyone else,
+lan-c0d3r refuses, and prints the command to type instead.
 
 ### Other devices
 
@@ -415,7 +436,7 @@ further wrong code doubles the wait, up to an hour.
 On the gateway:
 
 ```bash
-sudo -u lan-coders lan-coders totp reset
+sudo -u lan-c0d3r lan-c0d3r totp reset
 ```
 
 It removes the secret, signs every device out and prints a new setup link. If the code
@@ -424,41 +445,41 @@ was off for the tunnel, it is back on.
 ### Updating and uninstalling
 
 ```bash
-curl -fsSL https://jgermade.github.io/lan-coders/setup.sh | sh -s -- update
+curl -fsSL https://jgermade.github.io/lan-c0d3r/setup.sh | sh -s -- update
 ```
 
 It updates to the latest release and keeps the data and the options. It first stops
 the service, and copies the database and the old binary to
-`/var/lib/lan-coders/before-update`: if the new version does not start, it puts them
-back and starts the old one. With no command, on a gateway where lan-coders is
+`/var/lib/lan-c0d3r/before-update`: if the new version does not start, it puts them
+back and starts the old one. With no command, on a gateway where lan-c0d3r is
 installed, the script asks what to do.
 
 ```bash
-curl -fsSL https://jgermade.github.io/lan-coders/setup.sh | sh -s -- uninstall
+curl -fsSL https://jgermade.github.io/lan-c0d3r/setup.sh | sh -s -- uninstall
 ```
 
 It removes the service and the binary, and keeps the data and the options: installing
-again picks them up. With `--purge` it also deletes them, and the user `lan-coders`.
-Before that, it offers to remove lan-coders' line from each machine's
+again picks them up. With `--purge` it also deletes them, and the user `lan-c0d3r`.
+Before that, it offers to remove lan-c0d3r' line from each machine's
 `authorized_keys`, over SSH: wake the machines first. It names the ones it could not
 reach, with the end of their line, to remove by hand. The tunnel's key stays on the
 tunnel server: remove it from the subdomain there.
 
-The service's log is in the journal: `journalctl -u lan-coders`. With
-`LAN_CODERS_LOG=debug` in `/etc/default/lan-coders`, it logs every request.
+The service's log is in the journal: `journalctl -u lan-c0d3r`. With
+`LAN_C0D3R_LOG=debug` in `/etc/default/lan-c0d3r`, it logs every request.
 
 ### Without the installer
 
 For development, or on a system without systemd, run the binary by hand:
-`./lan-coders` serves, with its data in `~/.local/share/lan-coders` (`--data-dir`
+`./lan-c0d3r` serves, with its data in `~/.local/share/lan-c0d3r` (`--data-dir`
 changes it; `--listen` and `--name` as above). Then, in another terminal, with the same
-options, `./lan-coders setup-url` prints the setup link. Start lan-coders first: when
+options, `./lan-c0d3r setup-url` prints the setup link. Start lan-c0d3r first: when
 it starts with a name its certificate does not have, it makes a new certificate, and a
 fingerprint printed before no longer matches.
 
-## Reaching lan-coders from anywhere: the tunnel
+## Reaching lan-c0d3r from anywhere: the tunnel
 
-lan-coders can also answer on a subdomain of an
+lan-c0d3r can also answer on a subdomain of an
 [intergate](https://github.com/jgermade/intergate) server, or of another sish-compatible
 server. The gateway connects out to the server over SSH, with a key pair of its own, and
 the server hands it the visitors of `https://<subdomain>.<domain>`: no port to open on
@@ -472,13 +493,13 @@ adds it where it is missing.
 
 ### With intergate
 
-1. In the intergate dashboard, register a subdomain for lan-coders, such as `coders`,
+1. In the intergate dashboard, register a subdomain for lan-c0d3r, such as `coders`,
    and choose who may open it (see [Signing in over the tunnel](#signing-in-over-the-tunnel)).
 2. In the "Tunnel" tab, choose intergate, type the dashboard's address, such as
-   `https://gate.example.com`, and press "Look it up". lan-coders asks the dashboard,
+   `https://gate.example.com`, and press "Look it up". lan-c0d3r asks the dashboard,
    over HTTPS, for its SSH server, its host key and the domain tunnels are on.
 3. Type the subdomain and a code, and press "Save and connect".
-4. The first try is refused: the server does not know lan-coders' key yet. Copy the key
+4. The first try is refused: the server does not know lan-c0d3r' key yet. Copy the key
    the page shows, add it to the subdomain in the dashboard, and press "Retry now". The
    status turns to "Connected", with the tunnel's address.
 
@@ -486,10 +507,10 @@ adds it where it is missing.
 
 Choose "another sish server", type its SSH address (`host:port`) and press "Fetch its
 host key". Compare the fingerprint shown with the one the server's operator gives you,
-taken on the server itself, and tick "It matches" only if they are the same: lan-coders
+taken on the server itself, and tick "It matches" only if they are the same: lan-c0d3r
 refuses any other host key from then on, so this comparison is what keeps something else
 from passing for the server. Type the domain the server puts tunnels on and the
-subdomain, save, and give lan-coders' key to the operator to allow it.
+subdomain, save, and give lan-c0d3r' key to the operator to allow it.
 
 ### Signing in over the tunnel
 
@@ -501,7 +522,7 @@ server keeps strangers out itself: an intergate subdomain that is private, or on
 the dashboard's signed-in users. Never with a public subdomain: anyone with the address
 would get in. The LAN always asks for a code.
 
-While the code is off, lan-coders checks that strangers do not get in: when the tunnel
+While the code is off, lan-c0d3r checks that strangers do not get in: when the tunnel
 connects and every 15 minutes, it requests a one-off address on the tunnel, without a
 sign-in, and watches whether the request reaches it. When it does, every page shows a
 warning, and the log has one, until the code is back on or the subdomain is closed
@@ -513,12 +534,46 @@ once.
 - A dropped connection comes back by itself, after 1 second at first and up to 30
   seconds between tries.
 - "Make a new key", once the server accepts the current one, makes a second key: add it
-  to the subdomain too, and press "Try the new key". lan-coders moves to it only once the
+  to the subdomain too, and press "Try the new key". lan-c0d3r moves to it only once the
   server accepts it; then remove the old one from the server.
-- If the server shows a host key other than the one set up, lan-coders stops connecting
+- If the server shows a host key other than the one set up, lan-c0d3r stops connecting
   and shows both fingerprints. Servers that are rebuilt do that, but so does something
   else answering in the server's place: ask its operator before "Set it up again…".
 - "Remove…" disconnects the tunnel. Its key stays, so setting it up again needs nothing
   new on the server. Removing it from a page opened through the tunnel cuts that page
   off; the LAN still works.
 
+
+## Remote screen (VNC / noVNC)
+
+lan-c0d3r can open a machine's desktop in a browser tab via noVNC. It bridges a
+WebSocket to an SSH `direct-tcpip` channel targeting `127.0.0.1:5900` on the machine
+only (`permitopen="127.0.0.1:5900"` in `authorized_keys`). VNC credentials are typed in
+the browser and never stored.
+
+> If a machine was enrolled before M11, open **Edit → SSH** and click **Replace key**
+> so its `authorized_keys` line gains `port-forwarding,permitopen="127.0.0.1:5900"`.
+
+### macOS (Screen Sharing)
+
+1. System Settings › General › Sharing › turn on **Screen Sharing** and allow the user
+   you want to sign in as.
+2. In the info (`i`) dialog of Screen Sharing, you may optionally enable "VNC viewers
+   may control screen with password" (useful when connecting from noVNC).
+3. Restrict port `5900` in the macOS firewall if you do not want it exposed on the LAN
+   (lan-c0d3r connects over SSH to `127.0.0.1:5900`).
+4. For a headless Mac mini, plug in a **dummy HDMI adapter** so macOS exposes a full
+   desktop resolution.
+5. After a reboot with FileVault enabled, unlock the disk over SSH first; VNC starts
+   only after macOS finishes booting.
+
+### Linux (Ubuntu / N100)
+
+Install and bind a VNC server to **`127.0.0.1:5900`** only (nothing new should listen
+on the LAN interface):
+
+- **GNOME (Ubuntu Desktop):** Settings › System › Remote Desktop › enable **Desktop
+  Sharing** with a legacy VNC password (or `grdctl`), and bind/firewall port `5900` to
+  loopback.
+- **Wayland (wlroots):** `wayvnc 127.0.0.1 5900`.
+- **X11:** `x11vnc -localhost -rfbport 5900 -usepw -forever`.

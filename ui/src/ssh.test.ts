@@ -1,14 +1,26 @@
 import { describe, expect, it } from "vitest"
-import { ApiError, createApi, parseCapabilities, parseEnrollment, parseMachine, type Fetch } from "./api"
-import { copyText } from "./clipboard"
-import { capabilitiesJson, enrollmentJson, machineJson } from "./fixtures"
 import {
+  ApiError,
+  createApi,
+  parseCapabilities,
+  parseEnrollment,
+  parseMachine,
+  parseOptionalTmuxInstall,
+  parseTmuxInstall,
+  type Fetch,
+} from "./api"
+import { copyText } from "./clipboard"
+import { capabilitiesJson, enrollmentJson, machineJson, tmuxInstallJson } from "./fixtures"
+import {
+  canInstallTmux,
   canRemoveLine,
   capabilityNotes,
+  installStateView,
   platformLabel,
   sleepBlocker,
   sshErrorHint,
   sshView,
+  tmuxCommand,
   toolSummary,
   toolViews,
   versionNumber,
@@ -46,6 +58,29 @@ describe("SSH responses", () => {
     const capabilities = parseCapabilities(capabilitiesJson({ tools }))
     expect(Object.keys(capabilities?.tools ?? {})).toEqual(["tmux", "colima", "docker", "claude", "agy", "brew"])
     expect(capabilities?.tools.colima).toBeNull()
+  })
+
+  it("parse screen listener capabilities and allow absent/null values", () => {
+    expect(parseCapabilities(capabilitiesJson())?.screen).toBeNull()
+    const withScreen = parseCapabilities(
+      capabilitiesJson({
+        screen: {
+          vnc_5900: true,
+          vnc_5900_ipv6: false,
+          vnc_other_ports: [5901],
+          rdp_3389: false,
+          session_type: "wayland",
+        },
+      }),
+    )
+    expect(withScreen?.screen).toEqual({
+      vnc_5900: true,
+      vnc_5900_ipv6: false,
+      vnc_other_ports: [5901],
+      rdp_3389: false,
+      session_type: "wayland",
+    })
+    expect(() => parseCapabilities(capabilitiesJson({ screen: "yes" }))).toThrow(/screen is not an object/)
   })
 })
 
@@ -134,12 +169,86 @@ describe("SSH views", () => {
   it("note what to fix", () => {
     const capabilities = parseCapabilities(capabilitiesJson())!
     expect(capabilityNotes(capabilities)).toEqual([])
-    const linux = { ...capabilities, os: "linux", admin: true, sleep: null, tools: { ...capabilities.tools, tmux: null } }
+    const linux = {
+      ...capabilities,
+      os: "linux",
+      os_name: "Ubuntu",
+      admin: true,
+      sleep: null,
+      tools: { ...capabilities.tools, tmux: null, brew: null },
+    }
     const notes = capabilityNotes(linux)
     expect(notes).toHaveLength(3)
     expect(notes[0]).toContain("sudo apt install tmux")
     expect(notes[1]).toContain("administrator")
     expect(notes[2]).toContain("sudoers")
+    const withBrew = { ...linux, tools: { ...linux.tools, brew: capabilities.tools.brew } }
+    expect(capabilityNotes(withBrew)[0]).toContain("Install tmux on the machine's card")
+  })
+
+  it("say how to get tmux", () => {
+    const mac = parseCapabilities(capabilitiesJson({ tools: { ...capabilitiesJson().tools, tmux: null } }))!
+    const linux = (os_name: string | null, brew = false) => ({
+      ...mac,
+      os: "linux",
+      os_name,
+      tools: { ...mac.tools, brew: brew ? mac.tools.brew : null },
+    })
+    expect(tmuxCommand(mac)).toBe("brew install tmux")
+    expect(tmuxCommand({ ...mac, tools: { ...mac.tools, brew: null } })).toBe("brew install tmux")
+    expect(tmuxCommand(linux("Ubuntu"))).toBe("sudo apt install tmux")
+    expect(tmuxCommand(linux("Debian GNU/Linux"))).toBe("sudo apt install tmux")
+    expect(tmuxCommand(linux("Fedora Linux"))).toBe("sudo dnf install tmux")
+    expect(tmuxCommand(linux("Arch Linux"))).toBe("sudo pacman -S tmux")
+    expect(tmuxCommand(linux("Ubuntu", true))).toBe("brew install tmux")
+    expect(tmuxCommand(linux("Gentoo"))).toBeNull()
+    expect(tmuxCommand(linux(null))).toBeNull()
+    expect(tmuxCommand({ ...mac, os: "freebsd", tools: { ...mac.tools, brew: null } })).toBeNull()
+
+    const tools = (changes: Record<string, unknown>) => capabilitiesJson({ tools: { ...capabilitiesJson().tools, ...changes } })
+    expect(canInstallTmux(ready(tools({ tmux: null })))).toBe(true)
+    expect(canInstallTmux(ready(tools({ tmux: null, brew: null })))).toBe(false)
+    expect(canInstallTmux(ready())).toBe(false)
+    expect(canInstallTmux(ready(null))).toBe(false)
+    const notReady = parseMachine(machineJson({ ssh: { state: "needs_key", key_verified_at: null, capabilities: tools({ tmux: null }) } }))
+    expect(canInstallTmux(notReady)).toBe(false)
+  })
+
+  it("start and poll a tmux install through the API", async () => {
+    const calls: string[] = []
+    let gets = 0
+    const fetch: Fetch = async (url, init) => {
+      const method = init?.method ?? "GET"
+      calls.push(`${method} ${url}`)
+      if (method === "POST") return jsonResponse(tmuxInstallJson(), 202)
+      gets += 1
+      return jsonResponse(gets === 1 ? null : tmuxInstallJson({ state: "succeeded", finished_at: 20 }))
+    }
+    const api = createApi(fetch)
+    const started = await api.installTmux(7)
+    expect(started.state).toBe("running")
+    expect(started.log).toContain("Fetching tmux")
+    await expect(api.getTmuxInstall(7)).resolves.toBeNull()
+    const finished = await api.getTmuxInstall(7)
+    expect(finished?.state).toBe("succeeded")
+    expect(finished?.finished_at).toBe(20)
+    expect(calls).toEqual([
+      "POST /api/machines/7/ssh/install-tmux",
+      "GET /api/machines/7/ssh/install-tmux",
+      "GET /api/machines/7/ssh/install-tmux",
+    ])
+  })
+
+  it("validate and label tmux install states", () => {
+    expect(parseOptionalTmuxInstall(null)).toBeNull()
+    expect(parseTmuxInstall(tmuxInstallJson()).state).toBe("running")
+    expect(() => parseTmuxInstall(tmuxInstallJson({ state: "paused" }))).toThrow(/install state/)
+    expect(() =>
+      parseMachine(machineJson({ ssh: { state: "ready", key_verified_at: 5, capabilities: null, tmux_install: "bad" } })),
+    ).toThrow(/tmux_install/)
+    expect(installStateView("running")).toEqual({ label: "installing…", tone: "busy" })
+    expect(installStateView("succeeded")).toEqual({ label: "installed", tone: "ok" })
+    expect(installStateView("failed")).toEqual({ label: "failed", tone: "bad" })
   })
 
   it("say when sleep and line removal are possible", () => {

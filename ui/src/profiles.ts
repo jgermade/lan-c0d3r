@@ -47,7 +47,7 @@ export function emptyProfileForm(): ProfileForm {
     name: "",
     program: "",
     args: "",
-    folder: "~",
+    folder: "~/c0d3r",
     env: "",
     keep_awake: true,
     login_hint: "",
@@ -113,7 +113,7 @@ export function inputFromProfileForm(form: ProfileForm): ProfileFormResult {
       name,
       program,
       args: argsFromText(form.args),
-      folder: form.folder.trim() || "~",
+      folder: form.folder.trim() || "~/c0d3r",
       env: env.env,
       keep_awake: form.keep_awake,
       login_hint: form.login_hint.trim(),
@@ -145,8 +145,8 @@ export function awakeNote(profile: Profile, capabilities: Capabilities | null): 
   const awake = capabilities?.keep_awake ?? null
   if (!awake) {
     return (
-      "lan-coders found no way to keep this machine awake, so it may sleep while the program works. " +
-      "If it was detected by an older lan-coders, test the connection again."
+      "lan-c0d3r found no way to keep this machine awake, so it may sleep while the program works. " +
+      "If it was detected by an older lan-c0d3r, test the connection again."
     )
   }
   if (awake.method === "caffeinate") return "caffeinate keeps the Mac awake while the program runs."
@@ -157,15 +157,32 @@ export function awakeNote(profile: Profile, capabilities: Capabilities | null): 
   )
 }
 
-/** A start for session names of `profile`: its built-in key, or its name made fit. */
-export function nameBase(profile: Profile | null): string {
-  if (!profile) return "main"
-  if (profile.builtin) return profile.builtin
-  const slug = profile.name
+const slugify = (value: string): string =>
+  value
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, "-")
-    .replace(/^[-_]+/, "")
-    .slice(0, 30)
-    .replace(/[-_]+$/, "")
-  return slug || "agent"
+    .replace(/^[-_]+|[-_]+$/g, "")
+
+function folderSlug(folder: string): string {
+  const trimmed = folder.trim()
+  if (!trimmed || trimmed === "~") return "home"
+  if (trimmed === "/") return "root"
+  const withoutTrailing = trimmed.replace(/\/+$/, "")
+  if (withoutTrailing === "~") return "home"
+  const last = withoutTrailing.split("/").pop() ?? ""
+  return slugify(last) || "home"
+}
+
+/** A start for session names: `{sh,ag,cc}-<folder>` (or custom profile slug + folder). */
+export function nameBase(profile: Profile | null, folder = ""): string {
+  let prefix: string
+  if (!profile) prefix = "sh"
+  else if (profile.builtin === "agy") prefix = "ag"
+  else if (profile.builtin === "claude") prefix = "cc"
+  else prefix = slugify(profile.name).slice(0, 20).replace(/[-_]+$/, "") || "agent"
+
+  const effectiveFolder = folder.trim() || profile?.folder || ""
+  if (!effectiveFolder) return prefix
+  const suffix = folderSlug(effectiveFolder)
+  return `${prefix}-${suffix}`.slice(0, 34).replace(/[-_]+$/, "") || prefix
 }

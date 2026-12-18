@@ -56,7 +56,7 @@ export interface TunnelView {
   check: TunnelCheck
   /** Whether visitors through the tunnel need a code. */
   totp: boolean
-  /** How this browser reached lan-coders. */
+  /** How this browser reached lan-c0d3r. */
   via: Via
 }
 
@@ -238,7 +238,7 @@ export function stateText(status: TunnelStatus, settings: TunnelSettings | null,
         tone: "bad",
         title: "The server shows a different host key",
         detail:
-          "lan-coders will not connect until the tunnel is set up again. That happens when the server is " +
+          "lan-c0d3r will not connect until the tunnel is set up again. That happens when the server is " +
           "rebuilt, but also when something else answers in its place.",
       }
     case "unreachable":
@@ -270,12 +270,12 @@ export function checkText(check: TunnelCheck): CheckText {
     case "exposed":
       return {
         tone: "bad",
-        text: "A request without a sign-in reached lan-coders: anyone with the address gets in.",
+        text: "A request without a sign-in reached lan-c0d3r: anyone with the address gets in.",
       }
     case "not_reached":
       return {
         tone: "ok",
-        text: `A request without a sign-in did not reach lan-coders: the tunnel server answered it (HTTP ${check.status}).`,
+        text: `A request without a sign-in did not reach lan-c0d3r: the tunnel server answered it (HTTP ${check.status}).`,
       }
     case "failed":
       return { tone: "busy", text: `The check failed, so nothing is known: ${check.error}.` }

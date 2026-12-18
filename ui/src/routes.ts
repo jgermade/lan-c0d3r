@@ -8,20 +8,25 @@ export type Route =
   | { page: "machines"; sessionsFor: number | null }
   | { page: "profiles" }
   | { page: "devices" }
+  | { page: "settings" }
   | { page: "tunnel" }
   | { page: "terminal"; machine: number; session: string }
+  | { page: "screen"; machine: number }
 
 export const PROFILES_HREF = "#/profiles"
 export const DEVICES_HREF = "#/devices"
+export const SETTINGS_HREF = "#/settings"
 export const TUNNEL_HREF = "#/tunnel"
 
 const TERMINAL = /^#\/m\/(\d{1,9})\/s\/([^/]+)$/
+const SCREEN = /^#\/m\/(\d{1,9})\/screen$/
 const MACHINE = /^#\/m\/(\d{1,9})$/
 
 /** Anything it does not know is the machines page. */
 export function parseRoute(hash: string): Route {
   if (hash === PROFILES_HREF) return { page: "profiles" }
   if (hash === DEVICES_HREF) return { page: "devices" }
+  if (hash === SETTINGS_HREF) return { page: "settings" }
   if (hash === TUNNEL_HREF) return { page: "tunnel" }
   const terminal = TERMINAL.exec(hash)
   if (terminal) {
@@ -35,12 +40,19 @@ export function parseRoute(hash: string): Route {
       return { page: "terminal", machine: Number(terminal[1]), session }
     }
   }
+  const screen = SCREEN.exec(hash)
+  if (screen) return { page: "screen", machine: Number(screen[1]) }
   const machine = MACHINE.exec(hash)
   return { page: "machines", sessionsFor: machine ? Number(machine[1]) : null }
 }
 
 export function terminalHref(machine: number, session: string): string {
   return `#/m/${machine}/s/${encodeURIComponent(session)}`
+}
+
+/** The remote screen (noVNC) tab for a machine. */
+export function screenHref(machine: number): string {
+  return `#/m/${machine}/screen`
 }
 
 /** The machines page with this machine's sessions open. */

@@ -1,21 +1,15 @@
 <script :setup="{ api }">
-  // What this browser may see: the setup page (first run), the sign-in page,
-  // or the app once it is a signed-in device. Any request that finds it
-  // signed out (revoked, expired, `totp reset`) brings it back here.
   const App = await import("./App.html")
   const SetupPage = await import("./SetupPage.html")
   const SignInPage = await import("./SignInPage.html")
   const { clockSkew, isSetupHash, setupToken } = await import("./auth")
 
-  // A setup link's token, taken out of the address at once so it stays out
-  // of the history and of anything the address is copied into.
   const token = setupToken(window.location.hash)
   if (isSetupHash(window.location.hash)) {
     window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}#/`)
   }
 
   let auth = null
-  // How far the gateway's clock is ahead of this one, in seconds.
   let skew = 0
   let loadError = ""
 
@@ -35,12 +29,16 @@
   const signedIn = () => auth && (auth.state === "signed_in" || auth.state === "open")
 </script>
 
-<div :if="!auth" class="waiting">
-  <p :if="loadError" role="alert">
-    Could not reach the gateway: {{ loadError }}
-    <button type="button" @click="refresh">Try again</button>
-  </p>
-  <p :else>Connecting…</p>
+<div :if="!auth" class="auth-shell">
+  <div class="auth-card waiting">
+    <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+      <rect width="32" height="32" rx="7" fill="#181e29" />
+      <path d="M8.5 11l6 5-6 5M16.5 22h7" fill="none" stroke="#a3e635" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+    <p :if="loadError" class="notice error" role="alert">Could not reach the gateway: {{ loadError }}</p>
+    <button :if="loadError" type="button" class="btn btn-primary" @click="refresh">Try again</button>
+    <p :else class="muted">Connecting to lan-c0d3r…</p>
+  </div>
 </div>
 <SetupPage :elseif="auth.state === 'setup'" :api :auth :token @done="refresh" />
 <SignInPage :elseif="auth.state === 'sign_in'" :api :auth :skew @done="refresh" />
@@ -48,14 +46,18 @@
 
 <style scoped>
   .waiting {
-    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-    max-width: 32rem;
-    margin: 3rem auto;
-    padding: 0 1rem;
-    color: #374151;
+    display: grid;
+    justify-items: center;
+    text-align: center;
+    gap: 0.75rem;
   }
-  button {
-    font: inherit;
-    margin-left: 0.5rem;
+  .logo {
+    width: 2.5rem;
+    height: 2.5rem;
+  }
+  .muted {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: 0.875rem;
   }
 </style>

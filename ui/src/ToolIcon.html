@@ -1,0 +1,114 @@
+<script :setup="{ name = '', muted = false }"></script>
+
+<svg
+  :if="name === 'tmux'"
+  class="tool-icon"
+  :class.muted="muted"
+  viewBox="0 0 24 24"
+  fill="none"
+  aria-hidden="true"
+>
+  <rect x="2" y="3" width="20" height="18" rx="3" fill="#181c22" stroke="#1bb91f" stroke-width="1.8" />
+  <path d="M12 3v13.5M12 10h10" stroke="#1bb91f" stroke-width="1.8" />
+  <rect x="2.9" y="16.5" width="18.2" height="3.6" rx="1.2" fill="#1bb91f" />
+</svg>
+
+<svg
+  :elseif="name === 'claude'"
+  class="tool-icon"
+  :class.muted="muted"
+  viewBox="0 0 24 24"
+  fill="none"
+  aria-hidden="true"
+>
+  <path
+    d="M12 2.5v19M2.5 12h19M5.28 5.28l13.44 13.44M18.72 5.28L5.28 18.72"
+    stroke="#d97757"
+    stroke-width="2.4"
+    stroke-linecap="round"
+  />
+  <circle cx="12" cy="12" r="2.2" fill="#d97757" />
+</svg>
+
+<svg
+  :elseif="name === 'agy'"
+  class="tool-icon"
+  :class.muted="muted"
+  viewBox="0 0 24 24"
+  fill="none"
+  aria-hidden="true"
+>
+  <path
+    d="M12 2.5L4.2 19.6c-.3.6.3 1.2.9.9L12 17V2.5z"
+    fill="#34a853"
+  />
+  <path
+    d="M12 2.5V17l6.9 3.5c.6.3 1.2-.3.9-.9L12 2.5z"
+    fill="#4285f4"
+  />
+  <path
+    d="M12 2.5L8.6 18.7L12 17l3.4 1.7L12 2.5z"
+    fill="#6366f1"
+    fill-opacity="0.7"
+  />
+</svg>
+
+<svg
+  :elseif="name === 'docker'"
+  class="tool-icon"
+  :class.muted="muted"
+  viewBox="0 0 24 24"
+  fill="none"
+  aria-hidden="true"
+>
+  <rect x="6" y="8" width="2.8" height="2.4" rx="0.4" fill="#2496ed" />
+  <rect x="9.6" y="8" width="2.8" height="2.4" rx="0.4" fill="#2496ed" />
+  <rect x="13.2" y="8" width="2.8" height="2.4" rx="0.4" fill="#2496ed" />
+  <rect x="9.6" y="4.8" width="2.8" height="2.4" rx="0.4" fill="#2496ed" />
+  <path
+    d="M2.5 12h15.2c1.1 0 2-.5 2.7-1.3.4 1.1.2 2.4-.5 3.3.9.1 1.7-.1 2.3-.5-.4 1.6-1.7 2.6-3.4 2.7-1.3 2.5-4.1 4.1-7.8 4.1-5.2 0-8.8-2.9-8.5-8.3z"
+    fill="#2496ed"
+  />
+  <circle cx="7.2" cy="15.2" r="0.75" fill="#fff" />
+</svg>
+
+<svg
+  :elseif="name === 'colima'"
+  class="tool-icon"
+  :class.muted="muted"
+  viewBox="0 0 24 24"
+  fill="none"
+  aria-hidden="true"
+>
+  <rect x="2.5" y="3.5" width="19" height="17" rx="4" fill="#0f172a" />
+  <path d="M5.5 17l4.2-6.5 2.6 3.5 2-2.8L18.5 17H5.5z" fill="#38bdf8" />
+  <circle cx="15.5" cy="8" r="1.4" fill="#f8fafc" />
+</svg>
+
+<svg
+  :else
+  class="tool-icon"
+  :class.muted="muted"
+  viewBox="0 0 20 20"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="1.75"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+  aria-hidden="true"
+>
+  <path d="M10 3l1.7 4.3L16 9l-4.3 1.7L10 15l-1.7-4.3L4 9l4.3-1.7L10 3z" />
+</svg>
+
+<style scoped>
+  .tool-icon {
+    width: 1em;
+    height: 1em;
+    display: block;
+    flex: none;
+  }
+  .tool-icon.muted {
+    filter: grayscale(1);
+    opacity: 0.42;
+  }
+</style>

@@ -1,0 +1,449 @@
+//! A browser terminal attached to a tmux session:
+//! `GET /api/machines/{id}/sessions/{name}/attach?cols=C&rows=R`, upgraded to
+//! a WebSocket.
+//!
+//! Binary messages carry the terminal's bytes, both ways. Text messages are
+//! JSON. The browser sends `{"type":"resize","cols":C,"rows":R}`. The server
+//! sends `{"type":"ready"}` once attached, then, when the terminal ends,
+//! either `{"type":"exit","ended":B,"status":S}` (`ended`: the session is
+//! gone, not just detached) or `{"type":"error","error":"…","code":"…"}`.
+//!
+//! Each side waits for the other instead of buffering: input waits until
+//! the machine takes it, output until the browser does. Closing the
+//! WebSocket closes the SSH connection, which detaches the tmux client; the
+//! session goes on.
+//!
+//! A terminal opened by a device closes when that device is revoked, at
+//! once, or within a minute if another process removed it (`lan-c0d3r totp
+//! reset`). It then sends `{"type":"error","code":"signed_out",...}`.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::Bytes;
+use axum::extract::rejection::{PathRejection, QueryRejection};
+use axum::extract::ws::rejection::WebSocketUpgradeRejection;
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
+use axum::extract::{Extension, Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::Response;
+use russh::{ChannelMsg, ChannelWriteHalf, client};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::sync::{broadcast, mpsc};
+use tokio::time::Instant;
+
+use super::api::{ApiError, ApiResult, AppState};
+use super::auth::Caller;
+use super::sessions;
+use crate::access::{Access, AccessError};
+use crate::auth::Auth;
+use crate::machines::Machine;
+use crate::ssh::{Session, Terminal};
+use crate::tmux::{self, TmuxError};
+
+/// How many terminals may be open at once, over all machines.
+pub const MAX_TERMINALS: usize = 16;
+/// The largest message the browser may send: a big paste comes in pieces.
+const MAX_MESSAGE: usize = 1 << 20;
+const MAX_COLS: u32 = 1000;
+const MAX_ROWS: u32 = 500;
+const PING_EVERY: Duration = Duration::from_secs(30);
+/// A browser that has said nothing for this long, not even a pong, is gone.
+/// Also the longest a message to the browser may wait to be sent.
+const SILENCE_LIMIT: Duration = Duration::from_secs(75);
+/// Inputs waiting for the machine to take them.
+const INPUT_QUEUE: usize = 16;
+/// How often an open terminal checks that its device still exists.
+const DEVICE_CHECK_EVERY: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Size {
+    cols: u32,
+    rows: u32,
+}
+
+fn valid_size(cols: u32, rows: u32) -> bool {
+    (1..=MAX_COLS).contains(&cols) && (1..=MAX_ROWS).contains(&rows)
+}
+
+/// What the browser sends as text.
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum Control {
+    Resize { cols: u32, rows: u32 },
+}
+
+fn parse_control(text: &str) -> Option<Control> {
+    match serde_json::from_str(text).ok()? {
+        Control::Resize { cols, rows } if valid_size(cols, rows) => {
+            Some(Control::Resize { cols, rows })
+        }
+        Control::Resize { .. } => None,
+    }
+}
+
+enum Input {
+    Data(Bytes),
+    Resize { cols: u32, rows: u32 },
+}
+
+pub async fn attach(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    path: Result<Path<(i64, String)>, PathRejection>,
+    size: Result<Query<Size>, QueryRejection>,
+    upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
+) -> ApiResult<Response> {
+    let (machine, name) = sessions::named(&state, path).await?;
+    let Query(size) = size?;
+    if !valid_size(size.cols, size.rows) {
+        return Err(ApiError::BadRequest {
+            status: StatusCode::BAD_REQUEST,
+            message: format!("cols must be 1 to {MAX_COLS}, rows 1 to {MAX_ROWS}"),
+        });
+    }
+    let upgrade = upgrade.map_err(|rejection| ApiError::BadRequest {
+        status: rejection.status(),
+        message: rejection.body_text(),
+    })?;
+    let tmux = state.access.tmux_path(&machine).await?;
+    let permit = Arc::clone(&state.terminals)
+        .try_acquire_owned()
+        .map_err(|_| ApiError::Coded {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: "too_many_terminals",
+            message: format!("{MAX_TERMINALS} terminals are open already: close one first"),
+        })?;
+    let access = state.access.clone();
+    // Subscribed before the upgrade, so no revocation falls in between.
+    let watch = caller
+        .device
+        .map(|device| DeviceWatch::new(state.auth.clone(), device.id));
+    Ok(upgrade
+        .max_message_size(MAX_MESSAGE)
+        .max_frame_size(MAX_MESSAGE)
+        .on_upgrade(move |socket| async move {
+            let _permit = permit;
+            run(socket, access, watch, machine, tmux, name, size).await;
+        }))
+}
+
+/// Watches for the end of the device that opened a terminal or screen.
+pub(super) struct DeviceWatch {
+    auth: Auth,
+    device: i64,
+    revocations: broadcast::Receiver<i64>,
+}
+
+impl DeviceWatch {
+    pub(super) fn new(auth: Auth, device: i64) -> Self {
+        DeviceWatch {
+            revocations: auth.revocations(),
+            auth,
+            device,
+        }
+    }
+
+    /// Completes when the device is gone.
+    async fn gone(mut self) {
+        let mut check = tokio::time::interval(DEVICE_CHECK_EVERY);
+        check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            let recheck = tokio::select! {
+                revoked = self.revocations.recv() => match revoked {
+                    Ok(id) if id == self.device => return,
+                    Ok(_) => false,
+                    Err(broadcast::error::RecvError::Lagged(_)) => true,
+                    Err(broadcast::error::RecvError::Closed) => {
+                        // Only at shutdown: keep checking now and then.
+                        self.revocations = self.auth.revocations();
+                        true
+                    }
+                },
+                _ = check.tick() => true,
+            };
+            // A failed check keeps the terminal: the next one decides.
+            if recheck && matches!(self.auth.is_device(self.device).await, Ok(false)) {
+                return;
+            }
+        }
+    }
+}
+
+/// A future that completes when the device is gone, or never.
+pub(super) async fn signed_out(watch: Option<DeviceWatch>) {
+    match watch {
+        Some(watch) => watch.gone().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Connects, checks that the session is there, and attaches to it.
+async fn open(
+    access: &Access,
+    machine: &Machine,
+    tmux: &str,
+    name: &str,
+    size: Size,
+) -> ApiResult<(Session, Terminal)> {
+    let session = access.session(machine).await?;
+    let opened = async {
+        if !tmux::exists(&session, tmux, name).await? {
+            return Err(TmuxError::NotFound.into());
+        }
+        let command = tmux::attach_command(tmux, name).map_err(AccessError::from)?;
+        Ok(session
+            .open_terminal(&command, size.cols, size.rows)
+            .await
+            .map_err(AccessError::Ssh)?)
+    }
+    .await;
+    match opened {
+        Ok(terminal) => Ok((session, terminal)),
+        Err(error) => {
+            session.close().await;
+            Err(error)
+        }
+    }
+}
+
+/// How a terminal ended.
+enum End {
+    /// The browser closed the WebSocket, or went silent.
+    Browser(&'static str),
+    /// The browser sent something that is not part of the protocol.
+    BadMessage,
+    /// The channel closed: tmux detached or the session ended, or the
+    /// connection dropped.
+    Machine,
+    /// The device that opened the terminal was revoked.
+    SignedOut,
+}
+
+impl End {
+    fn reason(&self) -> &'static str {
+        match self {
+            End::Browser(reason) => reason,
+            End::BadMessage => "bad message",
+            End::Machine => "channel closed",
+            End::SignedOut => "device signed out",
+        }
+    }
+}
+
+async fn run(
+    mut socket: WebSocket,
+    access: Access,
+    watch: Option<DeviceWatch>,
+    machine: Machine,
+    tmux: String,
+    name: String,
+    size: Size,
+) {
+    let (session, terminal) = match open(&access, &machine, &tmux, &name, size).await {
+        Ok(opened) => opened,
+        Err(error) => {
+            tracing::info!(
+                machine = machine.name,
+                session = name,
+                ?error,
+                "terminal not opened"
+            );
+            let (_, body) = error.parts();
+            finish(&mut socket, with_type(body, "error"), close_code::ERROR).await;
+            return;
+        }
+    };
+    tracing::info!(machine = machine.name, session = name, "terminal attached");
+    let (end, status) = bridge(&mut socket, terminal, signed_out(watch)).await;
+    tracing::info!(
+        machine = machine.name,
+        session = name,
+        reason = end.reason(),
+        "terminal closed"
+    );
+    match end {
+        End::Browser(_) => {}
+        End::BadMessage => {
+            let body = json!({
+                "type": "error",
+                "code": "bad_message",
+                "error": "the browser sent a message the terminal does not understand",
+            });
+            finish(&mut socket, body, close_code::POLICY).await;
+        }
+        End::SignedOut => {
+            let body = json!({
+                "type": "error",
+                "code": "signed_out",
+                "error": "this device was signed out",
+            });
+            finish(&mut socket, body, close_code::POLICY).await;
+        }
+        End::Machine => match tmux::exists(&session, &tmux, &name).await {
+            Ok(exists) => {
+                let body = json!({ "type": "exit", "ended": !exists, "status": status });
+                finish(&mut socket, body, close_code::NORMAL).await;
+            }
+            Err(error) => {
+                let (_, body) = ApiError::from(error).parts();
+                finish(&mut socket, with_type(body, "error"), close_code::ERROR).await;
+            }
+        },
+    }
+    session.close().await;
+}
+
+fn with_type(mut body: Value, kind: &str) -> Value {
+    body["type"] = kind.into();
+    body
+}
+
+/// Sends `message`, giving up on a browser that does not take it in time.
+async fn send(socket: &mut WebSocket, message: Message) -> bool {
+    matches!(
+        tokio::time::timeout(SILENCE_LIMIT, socket.send(message)).await,
+        Ok(Ok(()))
+    )
+}
+
+/// Sends a last JSON message and closes the WebSocket.
+async fn finish(socket: &mut WebSocket, body: Value, code: u16) {
+    if send(socket, Message::text(body.to_string())).await {
+        let frame = CloseFrame {
+            code,
+            reason: "".into(),
+        };
+        send(socket, Message::Close(Some(frame))).await;
+    }
+}
+
+/// Moves bytes between the WebSocket and the terminal until either ends.
+/// Returns how, and the command's exit status if it reported one.
+async fn bridge(
+    socket: &mut WebSocket,
+    terminal: Terminal,
+    signed_out: impl Future<Output = ()>,
+) -> (End, Option<u32>) {
+    let mut signed_out = std::pin::pin!(signed_out);
+    let Terminal {
+        mut reader,
+        writer,
+        early,
+    } = terminal;
+    let (queue, inputs) = mpsc::channel(INPUT_QUEUE);
+    let writer = tokio::spawn(write_inputs(writer, inputs));
+    let mut status = None;
+
+    let end = 'bridge: {
+        if !send(
+            socket,
+            Message::text(json!({ "type": "ready" }).to_string()),
+        )
+        .await
+        {
+            break 'bridge End::Browser("gone before the terminal was ready");
+        }
+        for message in early {
+            if let ChannelMsg::Data { data } = message
+                && !send(socket, Message::Binary(data)).await
+            {
+                break 'bridge End::Browser("stopped reading");
+            }
+        }
+        // Read from the browser only when the last input has a place in the
+        // queue: output keeps flowing while the machine is slow to take input.
+        let mut pending: Option<Input> = None;
+        let mut last_heard = Instant::now();
+        let mut ping = tokio::time::interval_at(Instant::now() + PING_EVERY, PING_EVERY);
+        ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                permit = queue.reserve(), if pending.is_some() => match permit {
+                    Ok(permit) => permit.send(pending.take().expect("checked")),
+                    Err(_) => break End::Machine,
+                },
+                message = socket.recv(), if pending.is_none() => {
+                    last_heard = Instant::now();
+                    match message {
+                        Some(Ok(Message::Binary(data))) if !data.is_empty() => {
+                            pending = Some(Input::Data(data));
+                        }
+                        Some(Ok(Message::Binary(_) | Message::Ping(_) | Message::Pong(_))) => {}
+                        Some(Ok(Message::Text(text))) => match parse_control(text.as_str()) {
+                            Some(Control::Resize { cols, rows }) => {
+                                pending = Some(Input::Resize { cols, rows });
+                            }
+                            None => break End::BadMessage,
+                        },
+                        Some(Ok(Message::Close(_))) | None => break End::Browser("closed"),
+                        Some(Err(_)) => break End::Browser("connection failed"),
+                    }
+                }
+                message = reader.wait() => match message {
+                    Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
+                        if !send(socket, Message::Binary(data)).await {
+                            break End::Browser("stopped reading");
+                        }
+                    }
+                    Some(ChannelMsg::ExitStatus { exit_status }) => status = Some(exit_status),
+                    Some(ChannelMsg::Close) | None => break End::Machine,
+                    Some(_) => {}
+                },
+                () = &mut signed_out => break End::SignedOut,
+                _ = ping.tick() => {
+                    if last_heard.elapsed() > SILENCE_LIMIT {
+                        break End::Browser("silent");
+                    }
+                    if !send(socket, Message::Ping(Bytes::new())).await {
+                        break End::Browser("stopped reading");
+                    }
+                }
+            }
+        }
+    };
+    writer.abort();
+    (end, status)
+}
+
+/// Passes the browser's input to the machine, one piece at a time.
+async fn write_inputs(writer: ChannelWriteHalf<client::Msg>, mut inputs: mpsc::Receiver<Input>) {
+    while let Some(input) = inputs.recv().await {
+        let written = match input {
+            Input::Data(data) => writer.data_bytes(data).await,
+            Input::Resize { cols, rows } => writer.window_change(cols, rows, 0, 0).await,
+        };
+        if written.is_err() {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_valid_resizes_are_understood() {
+        assert_eq!(
+            parse_control(r#"{"type":"resize","cols":120,"rows":40}"#),
+            Some(Control::Resize {
+                cols: 120,
+                rows: 40
+            })
+        );
+        for bad in [
+            r#"{"type":"resize","cols":0,"rows":40}"#,
+            r#"{"type":"resize","cols":120,"rows":501}"#,
+            r#"{"type":"resize","cols":120}"#,
+            r#"{"type":"resize","cols":120,"rows":40,"x":1}"#,
+            r#"{"type":"input","data":"ls"}"#,
+            r#"{"cols":120,"rows":40}"#,
+            "resize",
+        ] {
+            assert_eq!(parse_control(bad), None, "{bad}");
+        }
+    }
+}

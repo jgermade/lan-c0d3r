@@ -1,4 +1,4 @@
-// Client for the lan-coders HTTP API. Responses are checked, not trusted:
+// Client for the lan-c0d3r HTTP API. Responses are checked, not trusted:
 // a shape the UI does not expect fails loudly here instead of rendering
 // half a page.
 
@@ -44,6 +44,17 @@ export interface MachineStatus {
 }
 
 export type SshState = "needs_host_key" | "host_key_changed" | "needs_key" | "ready"
+export type InstallState = "running" | "succeeded" | "failed"
+
+export interface TmuxInstall {
+  state: InstallState
+  command: string
+  log: string
+  truncated: boolean
+  error: string | null
+  started_at: number
+  finished_at: number | null
+}
 
 export interface Tool {
   path: string
@@ -64,6 +75,15 @@ export type InhibitWhat = "sleep_and_idle" | "idle"
 export type KeepAwake =
   | { method: "caffeinate"; caffeinate: string }
   | { method: "systemd_inhibit"; inhibit: string; what: InhibitWhat }
+
+/** Remote desktop (VNC / RDP) listeners observed during detection. */
+export interface ScreenInfo {
+  vnc_5900: boolean
+  vnc_5900_ipv6: boolean
+  vnc_other_ports: number[]
+  rdp_3389: boolean
+  session_type: string | null
+}
 
 /** What detection found on a machine. */
 export interface Capabilities {
@@ -86,12 +106,15 @@ export interface Capabilities {
   /** The UTF-8 locale sessions get as `LANG`. */
   locale: string | null
   keep_awake: KeepAwake | null
+  /** Remote desktop listeners found during detection; null if not checked yet. */
+  screen: ScreenInfo | null
 }
 
 export interface SshSummary {
   state: SshState
   key_verified_at: number | null
   capabilities: Capabilities | null
+  tmux_install: InstallState | null
 }
 
 /** Fingerprints of the machine's host key: the pinned one, and the one it showed. */
@@ -120,6 +143,18 @@ export interface Rotation {
   warning: string | null
 }
 
+export interface ScreenSetupScript {
+  path: string
+  run_command: string
+  script: string
+}
+
+export type TerminalScroll = "tmux" | "xterm"
+
+export interface AppSettings {
+  terminal_scroll: TerminalScroll
+}
+
 export interface Machine {
   id: number
   name: string
@@ -130,6 +165,7 @@ export interface Machine {
   power_method: PowerMethod
   wol_target: string | null
   wol_port: number | null
+  color: string | null
   created_at: number
   updated_at: number
   status: MachineStatus
@@ -146,6 +182,7 @@ export interface MachineInput {
   power_method?: PowerMethod
   wol_target?: string | null
   wol_port?: number | null
+  color?: string | null
 }
 
 export interface WakeReport {
@@ -171,6 +208,29 @@ export interface TmuxSession {
   /** The agent profile it was started with; null for a shell. */
   profile: number | null
   keep_awake: Awake | null
+  /** Whether `--remote-control` was requested for this session; null when unset or unsupported. */
+  remote_control: boolean | null
+}
+
+export interface UsageBucket {
+  id: string
+  name: string
+  window: string
+  remaining_percent: number
+  reset_time: string | null
+  description: string | null
+}
+
+export interface UsageGroup {
+  name: string
+  description: string | null
+  buckets: UsageBucket[]
+}
+
+export interface AgentUsage {
+  agent: string
+  description: string | null
+  groups: UsageGroup[]
 }
 
 /** A command that runs in a session: an agent, or anything else. */
@@ -209,11 +269,13 @@ export interface ProfileInput {
 export interface NewSession {
   name: string
   profile?: number | null
-  /** Where it starts; by default the profile's folder, or `~`. */
+  /** Where it starts; by default the profile's folder, or `~/c0d3r`. */
   folder?: string | null
+  /** Override `--remote-control` for supported agent profiles. */
+  remote_control?: boolean
 }
 
-/** The session names lan-coders makes and accepts (the server checks too). */
+/** The session names lan-c0d3r makes and accepts (the server checks too). */
 export const SESSION_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/
 export const SESSION_NAME_RULE =
   "a letter or digit, then up to 39 letters, digits, _ or -"
@@ -246,7 +308,7 @@ export class ApiError extends Error {
   }
 }
 
-/** The codes that mean this browser must sign in (or set lan-coders up) again. */
+/** The codes that mean this browser must sign in (or set lan-c0d3r up) again. */
 export const SIGNED_OUT_CODES: readonly string[] = ["signed_out", "setup_required"]
 
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>
@@ -309,6 +371,9 @@ export function parseStatus(value: unknown): MachineStatus {
 
 const SSH_STATES: readonly string[] = ["needs_host_key", "host_key_changed", "needs_key", "ready"]
 const isSshState = (value: unknown): value is SshState => isString(value) && SSH_STATES.includes(value)
+const INSTALL_STATES: readonly string[] = ["running", "succeeded", "failed"]
+const isInstallState = (value: unknown): value is InstallState =>
+  isString(value) && INSTALL_STATES.includes(value)
 const isStringList = (value: unknown): value is string[] => Array.isArray(value) && value.every(isString)
 
 function parseTool(value: unknown): Tool | null {
@@ -348,13 +413,29 @@ function parseKeepAwake(value: unknown): KeepAwake | null {
   fail("keep_awake has an unknown method")
 }
 
+function parseScreenInfo(value: unknown): ScreenInfo | null {
+  if (value === null || value === undefined) return null
+  if (!isObject(value)) fail("screen is not an object")
+  const ports = value.vnc_other_ports
+  if (!Array.isArray(ports) || !ports.every((p): p is number => typeof p === "number" && Number.isInteger(p))) {
+    fail("vnc_other_ports is not a list of integers")
+  }
+  return {
+    vnc_5900: field(value, "vnc_5900", isBoolean, "a boolean"),
+    vnc_5900_ipv6: field(value, "vnc_5900_ipv6", isBoolean, "a boolean"),
+    vnc_other_ports: ports,
+    rdp_3389: field(value, "rdp_3389", isBoolean, "a boolean"),
+    session_type: field(value, "session_type", orNull(isString), "a string or null"),
+  }
+}
+
 export function parseCapabilities(value: unknown): Capabilities | null {
   if (value === null) return null
   if (!isObject(value)) fail("capabilities is not an object")
   const tools = value.tools
   if (!isObject(tools)) fail("tools is not an object")
   const text = (name: string) => field(value, name, orNull(isString), "a string or null")
-  // Absent from what was detected before lan-coders looked for it.
+  // Absent from what was detected before lan-c0d3r looked for it.
   const locale = value.locale ?? null
   if (!orNull(isString)(locale)) fail("locale is not a string or null")
   return {
@@ -379,16 +460,58 @@ export function parseCapabilities(value: unknown): Capabilities | null {
     sleep: parseSleep(value.sleep ?? null),
     locale,
     keep_awake: parseKeepAwake(value.keep_awake ?? null),
+    screen: parseScreenInfo(value.screen ?? null),
   }
+}
+
+function parseScreenSetupScript(value: unknown): ScreenSetupScript {
+  if (!isObject(value)) fail("screen setup script is not an object")
+  return {
+    path: field(value, "path", isString, "a string"),
+    run_command: field(value, "run_command", isString, "a string"),
+    script: field(value, "script", isString, "a string"),
+  }
+}
+
+function parseAppSettings(value: unknown): AppSettings {
+  if (!isObject(value)) fail("settings is not an object")
+  const mode = value.terminal_scroll
+  if (mode !== "tmux" && mode !== "xterm") fail("terminal_scroll must be tmux or xterm")
+  return { terminal_scroll: mode }
+}
+
+function parseWayvncService(value: unknown): { path: string } {
+  if (!isObject(value)) fail("wayvnc service response is not an object")
+  return { path: field(value, "path", isString, "a string") }
 }
 
 export function parseSshSummary(value: unknown): SshSummary {
   if (!isObject(value)) fail("ssh is not an object")
+  const tmuxInstall = value.tmux_install ?? null
+  if (!orNull(isInstallState)(tmuxInstall)) fail("tmux_install is not a known install state")
   return {
     state: field(value, "state", isSshState, "a known SSH state"),
     key_verified_at: field(value, "key_verified_at", orNull(isNumber), "a number or null"),
     capabilities: parseCapabilities(value.capabilities ?? null),
+    tmux_install: tmuxInstall,
   }
+}
+
+export function parseTmuxInstall(value: unknown): TmuxInstall {
+  if (!isObject(value)) fail("tmux install is not an object")
+  return {
+    state: field(value, "state", isInstallState, "a known install state"),
+    command: field(value, "command", isString, "a string"),
+    log: field(value, "log", isString, "a string"),
+    truncated: field(value, "truncated", isBoolean, "a boolean"),
+    error: field(value, "error", orNull(isString), "a string or null"),
+    started_at: field(value, "started_at", isNumber, "a number"),
+    finished_at: field(value, "finished_at", orNull(isNumber), "a number or null"),
+  }
+}
+
+export function parseOptionalTmuxInstall(value: unknown): TmuxInstall | null {
+  return value === null ? null : parseTmuxInstall(value)
 }
 
 export function parseEnrollment(value: unknown): Enrollment {
@@ -435,6 +558,7 @@ export function parseMachine(value: unknown): Machine {
     power_method: field(value, "power_method", isPowerMethod, "wol or none"),
     wol_target: field(value, "wol_target", orNull(isString), "a string or null"),
     wol_port: field(value, "wol_port", orNull(isNumber), "a number or null"),
+    color: value.color === undefined ? null : field(value, "color", orNull(isString), "a string or null"),
     created_at: field(value, "created_at", isNumber, "a number"),
     updated_at: field(value, "updated_at", isNumber, "a number"),
     status: parseStatus(value.status),
@@ -479,12 +603,46 @@ export function parseSession(value: unknown): TmuxSession {
     exit_status: field(value, "exit_status", orNull(isNumber), "a number or null"),
     profile: field(value, "profile", orNull(isNumber), "a number or null"),
     keep_awake: field(value, "keep_awake", orNull(isAwake), "full, idle, no or null"),
+    remote_control:
+      value.remote_control === undefined
+        ? null
+        : field(value, "remote_control", orNull(isBoolean), "a boolean or null"),
   }
 }
 
 export function parseSessions(value: unknown): TmuxSession[] {
   if (!Array.isArray(value)) fail("the session list is not an array")
   return value.map(parseSession)
+}
+
+export function parseUsage(value: unknown): AgentUsage {
+  if (!isObject(value)) fail("usage is not an object")
+  const rawGroups = value.groups
+  if (!Array.isArray(rawGroups)) fail("usage groups is not an array")
+  return {
+    agent: field(value, "agent", isString, "a string"),
+    description: field(value, "description", orNull(isString), "a string or null"),
+    groups: rawGroups.map((group) => {
+      if (!isObject(group)) fail("usage group is not an object")
+      const rawBuckets = group.buckets
+      if (!Array.isArray(rawBuckets)) fail("usage buckets is not an array")
+      return {
+        name: field(group, "name", isString, "a string"),
+        description: field(group, "description", orNull(isString), "a string or null"),
+        buckets: rawBuckets.map((bucket) => {
+          if (!isObject(bucket)) fail("usage bucket is not an object")
+          return {
+            id: field(bucket, "id", isString, "a string"),
+            name: field(bucket, "name", isString, "a string"),
+            window: field(bucket, "window", isString, "a string"),
+            remaining_percent: field(bucket, "remaining_percent", isNumber, "a number"),
+            reset_time: field(bucket, "reset_time", orNull(isString), "a string or null"),
+            description: field(bucket, "description", orNull(isString), "a string or null"),
+          }
+        }),
+      }
+    }),
+  }
 }
 
 export function parseProfile(value: unknown): Profile {
@@ -534,6 +692,12 @@ export function attachUrl(
     `/api/machines/${encodeURIComponent(String(machineId))}` +
     `/sessions/${encodeURIComponent(name)}/attach`
   return `${scheme}//${page.host}${path}?cols=${cols}&rows=${rows}`
+}
+
+/** The WebSocket address that bridges noVNC to a machine's local VNC server. */
+export function screenUrl(page: { protocol: string; host: string }, machineId: number): string {
+  const scheme = page.protocol === "https:" ? "wss:" : "ws:"
+  return `${scheme}//${page.host}/api/machines/${encodeURIComponent(String(machineId))}/screen`
 }
 
 /** Turns an error response into an `ApiError`. */
@@ -595,7 +759,7 @@ export interface Api {
   getMachine(id: number): Promise<Machine>
   createMachine(input: MachineInput): Promise<Machine>
   updateMachine(id: number, input: MachineInput): Promise<Machine>
-  /** With `removeLine`, lan-coders' line is removed from the machine first. */
+  /** With `removeLine`, lan-c0d3r' line is removed from the machine first. */
   deleteMachine(id: number, removeLine?: boolean): Promise<void>
   wakeMachine(id: number): Promise<WakeReport>
   checkMachine(id: number): Promise<Machine>
@@ -605,6 +769,18 @@ export interface Api {
   /** Pins the fetched host key; `fingerprint` is the one the user compared. */
   pinHostKey(id: number, fingerprint: string): Promise<Enrollment>
   detect(id: number): Promise<Enrollment>
+  /** Returns the reviewed x11vnc systemd setup script without writing to the host. */
+  getScreenSetupScript(id: number): Promise<ScreenSetupScript>
+  /** Copies the reviewed x11vnc setup script to the host (`0600`, no symlinks). */
+  stageScreenSetupScript(id: number): Promise<ScreenSetupScript>
+  /** Creates and enables `~/.config/systemd/user/wayvnc.service` (no `sudo`). */
+  enableWayvncService(id: number): Promise<{ path: string }>
+  getSettings(): Promise<AppSettings>
+  updateSettings(input: Partial<AppSettings>): Promise<AppSettings>
+  /** Starts installing tmux with the machine's Homebrew; returns the live status and log. */
+  installTmux(id: number): Promise<TmuxInstall>
+  /** The latest tmux installation status and log for a machine, or null if none ran. */
+  getTmuxInstall(id: number): Promise<TmuxInstall | null>
   rotateKey(id: number): Promise<Rotation>
   resetKey(id: number): Promise<Enrollment>
   listSessions(id: number): Promise<TmuxSession[]>
@@ -614,6 +790,8 @@ export interface Api {
   killSession(id: number, name: string): Promise<void>
   /** Runs an exited agent again, in the same session. */
   restartSession(id: number, name: string): Promise<void>
+  setSessionRemoteControl(id: number, name: string, enabled: boolean): Promise<TmuxSession>
+  machineUsage(id: number): Promise<AgentUsage>
   /** The links on the session's screen and in its recent scrollback, latest first. */
   sessionLinks(id: number, name: string): Promise<string[]>
   listProfiles(): Promise<Profile[]>
@@ -622,7 +800,7 @@ export interface Api {
   updateProfile(id: number, input: ProfileInput): Promise<Profile>
   /** Built-in profiles cannot be deleted (409 `builtin_profile`). */
   deleteProfile(id: number): Promise<void>
-  /** Puts a built-in profile back as lan-coders ships it. */
+  /** Puts a built-in profile back as lan-c0d3r ships it. */
   resetProfile(id: number): Promise<Profile>
   /** Whether this browser is signed in, and the gateway's clock. */
   authState(): Promise<AuthState>
@@ -662,7 +840,7 @@ export interface Api {
   /** Reconnects with the new key; 409 `key_refused` if the server does not take it. */
   tryTunnelKey(): Promise<TunnelView>
   discardTunnelKey(): Promise<TunnelView>
-  /** Called when a request finds this browser signed out (or lan-coders not set up). */
+  /** Called when a request finds this browser signed out (or lan-c0d3r not set up). */
   onSignedOut(listener: () => void): () => void
 }
 
@@ -698,13 +876,28 @@ export function createApi(rawFetch: Fetch = browserFetch): Api {
     pinHostKey: (id, fingerprint) =>
       call("POST", `${machine(id)}/ssh/pin`, parseEnrollment, { fingerprint }),
     detect: (id) => call("POST", `${machine(id)}/ssh/detect`, parseEnrollment),
+    getScreenSetupScript: (id) => call("GET", `${machine(id)}/screen/setup-script`, parseScreenSetupScript),
+    stageScreenSetupScript: (id) => call("POST", `${machine(id)}/screen/setup-script`, parseScreenSetupScript),
+    enableWayvncService: (id) => call("POST", `${machine(id)}/screen/wayvnc-service`, parseWayvncService),
+    getSettings: () => call("GET", "/api/settings", parseAppSettings),
+    updateSettings: (input) => call("PUT", "/api/settings", parseAppSettings, input),
+    installTmux: (id) => call("POST", `${machine(id)}/ssh/install-tmux`, parseTmuxInstall),
+    getTmuxInstall: (id) => call("GET", `${machine(id)}/ssh/install-tmux`, parseOptionalTmuxInstall),
     rotateKey: (id) => call("POST", `${machine(id)}/ssh/rotate`, parseRotation),
     resetKey: (id) => call("POST", `${machine(id)}/ssh/reset`, parseEnrollment),
     listSessions: (id) => call("GET", `${machine(id)}/sessions`, parseSessions),
-    createSession: (id, { name, profile = null, folder = null }) =>
-      call("POST", `${machine(id)}/sessions`, parseSession, { name, profile, folder }),
+    createSession: (id, { name, profile = null, folder = null, remote_control }) =>
+      call(
+        "POST",
+        `${machine(id)}/sessions`,
+        parseSession,
+        remote_control === undefined ? { name, profile, folder } : { name, profile, folder, remote_control },
+      ),
     killSession: (id, name) => call("DELETE", session(id, name), nothing),
     restartSession: (id, name) => call("POST", `${session(id, name)}/restart`, nothing),
+    setSessionRemoteControl: (id, name, enabled) =>
+      call("POST", `${session(id, name)}/remote-control`, parseSession, { enabled }),
+    machineUsage: (id) => call("GET", `${machine(id)}/usage`, parseUsage),
     sessionLinks: (id, name) => call("GET", `${session(id, name)}/links`, parseLinks),
     listProfiles: () => call("GET", "/api/profiles", parseProfiles),
     getProfile: (id) => call("GET", profile(id), parseProfile),

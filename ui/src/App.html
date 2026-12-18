@@ -1,111 +1,379 @@
 <script :setup="{ api, auth = null, skew = 0 }">
-  // The signed-in app (Gate.html decides when). Emits `signedout` when the
-  // devices page signs this browser out.
+  // Floating split-pane workspace shell:
+  // - Top bar: logo + wordmark, open terminal pill tabs, version, and native
+  //   hamburger popover menu (Machines, Profiles, Devices, Tunnel).
+  // - Left: collapsible Machines sidebar with quick add (+) and status/tool chips.
+  // - Right: active dark macOS-style terminal window, or the selected machine /
+  //   settings page inside a floating rounded card.
   const DevicesPage = await import("./DevicesPage.html")
-  const LinksMenu = await import("./LinksMenu.html")
+  const MachineForm = await import("./MachineForm.html")
   const MachinesPage = await import("./MachinesPage.html")
+  const MachinesSidebar = await import("./MachinesSidebar.html")
+  const OsIcon = await import("./OsIcon.html")
   const ProfilesPage = await import("./ProfilesPage.html")
+  const Screen = await import("./Screen.html")
+  const SettingsPage = await import("./SettingsPage.html")
   const Terminal = await import("./Terminal.html")
-  const TunnelPage = await import("./TunnelPage.html")
-  const { DEVICES_HREF, PROFILES_HREF, TUNNEL_HREF, parseRoute, sessionsHref, terminalHref } = await import("./routes")
-  const { DEVICES, MACHINES, PROFILES, TUNNEL, close, follow, isPage, loadTabs, pageStorage, saveTabs, tabTitle, toneOf } =
+  const ToolIcon = await import("./ToolIcon.html")
+  const { machineColor, platformLabel, statusView } = await import("./machines")
+  const { DEVICES_HREF, SETTINGS_HREF, TUNNEL_HREF, parseRoute, screenHref, sessionsHref, terminalHref } = await import("./routes")
+  const { sessionsBlocker } = await import("./sessions")
+  const { DEVICES, MACHINES, PROFILES, SETTINGS, TUNNEL, close, follow, isPage, loadTabs, pageStorage, saveTabs, tabTitle, toneOf } =
     await import("./tabs")
   const { isExposed } = await import("./tunnel")
 
-  // Open terminals, as tabs next to the machines page. A terminal connects the
-  // first time its tab comes to the front, and stays attached while another
-  // tab is in front: only closing its tab detaches it.
   const storage = pageStorage()
   let tabs = loadTabs(storage)
-  // MACHINES, PROFILES, DEVICES, TUNNEL, or the key of the tab in front.
   let active = MACHINES
-  // The machine whose sessions the machines page opens with.
   let sessionsFor = null
-  // Tab key -> true once its terminal exists.
   let started = {}
-  // Tab key -> the dot's tone.
   let tones = {}
-  // Machine id -> its name ("" until it is known).
-  let names = {}
+
+  let machines = []
+  let loaded = false
+  let loadError = ""
+  let now = Date.now() / 1000
+  let selectedId = null
+  let sidebarOpen = true
+  try {
+    if (window.localStorage.getItem("lan-c0d3r.sidebar") === "collapsed") sidebarOpen = false
+  } catch {
+    // Ignore.
+  }
+  const toggleSidebar = () => {
+    sidebarOpen = !sidebarOpen
+    try {
+      if (sidebarOpen) window.localStorage.removeItem("lan-c0d3r.sidebar")
+      else window.localStorage.setItem("lan-c0d3r.sidebar", "collapsed")
+    } catch {
+      // Ignore.
+    }
+  }
+  // null, "new", or the machine object being edited in the modal.
+  let editing = null
+  let editingTab = "general"
+  let openSessionsFor = null
+
+  // Cached sessions per machine id and shared agent profiles, kept across
+  // machine switches and page/terminal navigation so there is no reload flash.
+  const SESSIONS_TTL_S = 15
+  let sessionsByMachine = {}
+  let profiles = []
+  let profilesLoaded = false
+  const inFlightSessions = new Set()
+
+  const refreshProfiles = () =>
+    api
+      .listProfiles()
+      .then((list) => {
+        profiles = list
+        profilesLoaded = true
+      })
+      .catch(() => {})
+
+  const refreshSessions = async (id, { background = false } = {}) => {
+    if (!id || inFlightSessions.has(id)) return
+    inFlightSessions.add(id)
+    const prev = sessionsByMachine[id] ?? { sessions: [], loaded: false, loading: false, error: "", updatedAt: 0 }
+    if (!background || !prev.loaded) {
+      sessionsByMachine = { ...sessionsByMachine, [id]: { ...prev, loading: true } }
+    }
+    try {
+      const [list] = await Promise.all([api.listSessions(id), profilesLoaded ? null : refreshProfiles()])
+      if (!machines.some((m) => m.id === id) && loaded) return
+      sessionsByMachine = {
+        ...sessionsByMachine,
+        [id]: { sessions: list, loaded: true, loading: false, error: "", updatedAt: Date.now() / 1000 },
+      }
+    } catch (failure) {
+      const latest = sessionsByMachine[id] ?? prev
+      sessionsByMachine = {
+        ...sessionsByMachine,
+        [id]: {
+          ...latest,
+          loading: false,
+          error: background && latest.loaded ? latest.error : failure.message,
+        },
+      }
+    } finally {
+      inFlightSessions.delete(id)
+    }
+  }
+
+  const refreshReadySessions = (list, { force = false } = {}) => {
+    const ts = Date.now() / 1000
+    for (const machine of list) {
+      if (sessionsBlocker(machine) || machine.status.state !== "online") continue
+      const entry = sessionsByMachine[machine.id]
+      if (force || !entry?.loaded || ts - entry.updatedAt >= SESSIONS_TTL_S) {
+        refreshSessions(machine.id, { background: true })
+      }
+    }
+  }
 
   const tabFor = (key) => tabs.find((tab) => tab.key === key)
   const toneFor = (key) => tones[key] ?? "idle"
+  const machineById = (id) => machines.find((m) => m.id === id) ?? null
+  const machineName = (id) => machineById(id)?.name ?? ""
+  const machinePlatform = (id) => {
+    const cap = machineById(id)?.ssh.capabilities
+    return cap ? platformLabel(cap) : ""
+  }
+
+  const tabHref = (tab) => (tab.kind === "screen" ? screenHref(tab.machine) : terminalHref(tab.machine, tab.session))
 
   const retitle = () => {
     const tab = tabFor(active)
-    const name = tab ? names[tab.machine] : ""
-    if (tab) document.title = `${tab.session}${name ? ` on ${name}` : ""} · lan-coders`
-    else if (active === PROFILES) document.title = "Profiles · lan-coders"
-    else if (active === DEVICES) document.title = "Devices · lan-coders"
-    else if (active === TUNNEL) document.title = "Tunnel · lan-coders"
-    else document.title = "lan-coders"
+    const name = tab ? machineName(tab.machine) : ""
+    if (tab?.kind === "screen") document.title = `${name ? `${name} screen` : "Screen"} · lan-c0d3r`
+    else if (tab) document.title = `${tab.session}${name ? ` on ${name}` : ""} · lan-c0d3r`
+    else if (active === PROFILES) document.title = "Profiles · lan-c0d3r"
+    else if (active === DEVICES) document.title = "Devices · lan-c0d3r"
+    else if (active === SETTINGS) document.title = "Settings · lan-c0d3r"
+    else if (active === TUNNEL) document.title = "Tunnel · Settings · lan-c0d3r"
+    else document.title = "lan-c0d3r"
   }
 
-  const learnName = (id) => {
-    if (id in names) return
-    names = { ...names, [id]: "" }
+  const refreshMachines = () =>
     api
-      .getMachine(id)
-      .then((machine) => {
-        names = { ...names, [id]: machine.name }
+      .listMachines()
+      .then((list) => {
+        machines = list
+        loaded = true
+        loadError = ""
+        now = Date.now() / 1000
+        if (!selectedId || !list.some((m) => m.id === selectedId)) {
+          selectedId = (sessionsFor && list.some((m) => m.id === sessionsFor) ? sessionsFor : list[0]?.id) ?? null
+        }
+        if (active === MACHINES && selectedId !== null) {
+          const href = sessionsHref(selectedId)
+          if (window.location.hash !== href) window.history.replaceState(null, "", href)
+        }
+        if (editing && editing !== "new") {
+          editing = list.find((m) => m.id === editing.id) ?? editing
+        }
+        retitle()
+        refreshReadySessions(list)
       })
-      .catch(() => {
-        names = { ...names, [id]: `machine ${id}` }
+      .catch((error) => {
+        loadError = error.message
       })
-      .finally(retitle)
+
+  const replaceMachine = (updated) => {
+    machines = machines.map((m) => (m.id === updated.id ? updated : m))
+    retitle()
   }
+
+  const poller = (() => {
+    let timer = null
+    let running = false
+    const tick = async () => {
+      if (!document.hidden) await refreshMachines()
+      if (!running) return
+      const fast = machines.some((m) => m.status.waking || m.ssh.tmux_install === "running")
+      timer = setTimeout(tick, fast ? 2000 : 5000)
+    }
+    const onVisible = () => {
+      if (!document.hidden && running) {
+        clearTimeout(timer)
+        tick()
+      }
+    }
+    return {
+      start: () => {
+        running = true
+        document.addEventListener("visibilitychange", onVisible)
+        clearTimeout(timer)
+        tick()
+      },
+      stop: () => {
+        running = false
+        document.removeEventListener("visibilitychange", onVisible)
+        clearTimeout(timer)
+      },
+    }
+  })()
+  const MIN_PANE_PX = 680
+  const PANE_GAP_PX = 12
+  let maxCols = 1
+  let slotObserver = null
+  let wideTabs = {}
+
+  const isWide = (key) => !!wideTabs[key]
+  const toggleWide = (key) => {
+    wideTabs = { ...wideTabs, [key]: !wideTabs[key] }
+    if (wideTabs[key] && active !== key) {
+      const tab = tabFor(key)
+      if (tab) focusPane(tab)
+    }
+  }
+
+  const updateCols = (width) => {
+    maxCols = Math.max(1, Math.floor((width + PANE_GAP_PX) / (MIN_PANE_PX + PANE_GAP_PX)))
+  }
+
+  const visibleTabKeys = () => {
+    if (isPage(active)) return new Set()
+    const current = tabFor(active)
+    if (!current) return new Set()
+    if (wideTabs[current.key]) return new Set([current.key])
+    const same = tabs.filter((t) => t.machine === current.machine)
+    if (same.length <= maxCols) return new Set(same.map((t) => t.key))
+    const idx = same.findIndex((t) => t.key === current.key)
+    const start = Math.max(0, Math.min(idx, same.length - maxCols))
+    return new Set(same.slice(start, start + maxCols).map((t) => t.key))
+  }
+
+  const isTabVisible = (key) => visibleTabKeys().has(key)
+  const visibleCount = () => visibleTabKeys().size
+
+  const focusPane = (tab) => {
+    if (active === tab.key) return
+    active = tab.key
+    retitle()
+    const href = tabHref(tab)
+    if (window.location.hash !== href) window.history.replaceState(null, "", href)
+  }
+
+  $: {
+    const keys = visibleTabKeys()
+    let added = null
+    for (const key of keys) {
+      if (!started[key]) {
+        if (!added) added = { ...started }
+        added[key] = true
+      }
+    }
+    if (added) started = added
+  }
+
+  $attached(() => {
+    poller.start()
+    const slot = $self(".stage-slot")
+    if (slot) {
+      updateCols(slot.clientWidth)
+      slotObserver = $raw(
+        new ResizeObserver((entries) => {
+          for (const entry of entries) updateCols(entry.contentRect.width)
+        }),
+      )
+      slotObserver.observe(slot)
+    }
+  })
+  $detached(() => {
+    poller.stop()
+    slotObserver?.disconnect()
+    slotObserver = null
+  })
 
   const bringForward = (key) => {
     active = key
     if (!isPage(key) && !started[key]) started = { ...started, [key]: true }
     retitle()
-    // On a narrow screen the bar scrolls: keep the tab in front in view.
-    $tick().then(() => $self(".tab.current")?.scrollIntoView({ block: "nearest", inline: "nearest" }))
+    $tick().then(() => $self(".pill-tab.current")?.scrollIntoView({ block: "nearest", inline: "nearest" }))
   }
 
-  // The address decides what is in front; a terminal's address opens its tab.
   const go = () => {
     const route = parseRoute(window.location.hash)
-    if (route.page === "machines") sessionsFor = route.sessionsFor
+    if (route.page === "machines") {
+      sessionsFor = route.sessionsFor
+      if (route.sessionsFor !== null) {
+        selectedId = route.sessionsFor
+        openSessionsFor = route.sessionsFor
+      } else if (selectedId !== null) {
+        window.history.replaceState(null, "", sessionsHref(selectedId))
+      }
+    }
     const next = follow(tabs, route)
     tabs = next.tabs
     saveTabs(storage, tabs)
-    for (const tab of tabs) learnName(tab.machine)
     bringForward(next.active)
   }
   go()
   window.addEventListener("hashchange", go)
   $destroyed(() => window.removeEventListener("hashchange", go))
 
-  // From a terminal, the machines tab opens with that machine's sessions.
-  const machinesHref = () => {
-    const tab = tabFor(active)
-    if (tab) return sessionsHref(tab.machine)
-    return sessionsFor ? sessionsHref(sessionsFor) : "#/"
+  const closeNavMenu = () => {
+    const menu = $self("#main-nav-menu")
+    if (menu?.matches(":popover-open")) menu.hidePopover()
+  }
+
+  const closeMobileTabsMenu = () => {
+    const menu = $self("#mobile-tabs-menu")
+    if (menu?.matches(":popover-open")) menu.hidePopover()
+  }
+
+  const osKind = (machine) => {
+    const cap = machine.ssh.capabilities
+    if (!cap) return "unknown"
+    if (cap.os === "macos") return "macos"
+    const name = (cap.os_name ?? "").toLowerCase()
+    if (name.includes("ubuntu")) return "ubuntu"
+    if (name.includes("cachy")) return "cachyos"
+    if (cap.os === "linux") return "linux"
+    return "unknown"
+  }
+
+  const selectMachine = (machine) => {
+    selectedId = machine.id
+    openSessionsFor = null
+    const href = sessionsHref(machine.id)
+    if (window.location.hash !== href) window.location.hash = href
+    if (active !== MACHINES) bringForward(MACHINES)
+  }
+
+  const openEditor = async (target, tab = "general") => {
+    editing = null
+    editingTab = target === "new" ? "general" : tab
+    await $tick()
+    editing = target
+  }
+
+  const openMachineSsh = (id) => {
+    const target = machineById(id)
+    if (target) openEditor(target, "ssh")
+  }
+
+  const onMachineSaved = (machine) => {
+    const isNew = editing === "new"
+    editing = null
+    selectedId = machine.id
+    refreshMachines()
+    if (isNew) {
+      const href = sessionsHref(machine.id)
+      if (window.location.hash !== href) window.location.hash = href
+      if (active !== MACHINES) bringForward(MACHINES)
+      openEditor(machine, "ssh")
+    }
+  }
+
+  const onMachineDeleted = (machine) => {
+    if (selectedId === machine.id) selectedId = null
+    const { [machine.id]: _, ...rest } = sessionsByMachine
+    sessionsByMachine = rest
+    refreshMachines()
   }
 
   const closeTab = (tab) => {
     const next = close(tabs, tab.key, active)
     tabs = next.tabs
     saveTabs(storage, tabs)
+    if (tabs.length === 0) closeMobileTabsMenu()
     const { [tab.key]: _started, ...stillStarted } = started
     const { [tab.key]: _tone, ...otherTones } = tones
     started = stillStarted
     tones = otherTones
+    refreshSessions(tab.machine, { background: true })
     if (next.active === active) return
     const shown = tabFor(next.active)
     bringForward(next.active)
-    // Replaced, not pushed: going back should not reopen the closed tab.
-    window.location.replace(shown ? terminalHref(shown.machine, shown.session) : sessionsHref(tab.machine))
+    window.location.replace(shown ? tabHref(shown) : sessionsHref(tab.machine))
   }
 
   const setTone = (key, state) => {
     if (tabFor(key)) tones = { ...tones, [key]: toneOf(state) }
   }
 
-  // The tunnel, for the warning on every page while it lets strangers in.
-  // The tunnel page sends each view it loads; otherwise it is asked now
-  // and then.
   const TUNNEL_EVERY_MS = 60_000
   let tunnel = null
   const loadTunnel = () =>
@@ -126,7 +394,32 @@
 
   let version = ""
   let serverDown = false
+  let theme = "auto"
+  try {
+    const saved = window.localStorage.getItem("lan-c0d3r.theme")
+    if (saved === "light" || saved === "dark") theme = saved
+  } catch {
+    // Ignore.
+  }
 
+  const cycleTheme = () => {
+    theme = theme === "auto" ? "light" : theme === "light" ? "dark" : "auto"
+    if (theme === "auto") document.documentElement.removeAttribute("data-theme")
+    else document.documentElement.setAttribute("data-theme", theme)
+    try {
+      if (theme === "auto") window.localStorage.removeItem("lan-c0d3r.theme")
+      else window.localStorage.setItem("lan-c0d3r.theme", theme)
+    } catch {
+      // Ignore.
+    }
+  }
+
+  const themeTitle = () =>
+    theme === "auto"
+      ? "Theme: auto (click for light)"
+      : theme === "light"
+        ? "Theme: light (click for dark)"
+        : "Theme: dark (click for auto)"
   api
     .health()
     .then((health) => {
@@ -135,280 +428,928 @@
     .catch(() => {
       serverDown = true
     })
+
+  const sessionByTab = (tab) => {
+    if (tab.kind === "screen") return null
+    const entry = sessionsByMachine[tab.machine]
+    return entry?.sessions?.find((s) => s.name === tab.session) ?? null
+  }
+
+  const tabServiceIcon = (tab) => {
+    if (tab.kind === "screen") return "screen"
+    const s = sessionByTab(tab)
+    if (!s || s.profile === null) return "shell"
+    const profile = profiles.find((p) => p.id === s.profile)
+    return profile ? profile.builtin || profile.program : "shell"
+  }
+
+  const tabGroups = () => {
+    const groups = []
+    const byMachine = new Map()
+    for (const machine of machines) {
+      const group = {
+        machineId: machine.id,
+        machine,
+        name: machine.name,
+        os: osKind(machine),
+        color: machineColor(machine),
+        tabs: [],
+      }
+      byMachine.set(machine.id, group)
+      groups.push(group)
+    }
+    for (const tab of tabs) {
+      let group = byMachine.get(tab.machine)
+      if (!group) {
+        group = {
+          machineId: tab.machine,
+          machine: null,
+          name: `#${tab.machine}`,
+          os: "unknown",
+          color: machineColor({ id: tab.machine, color: null }),
+          tabs: [],
+        }
+        byMachine.set(tab.machine, group)
+        groups.push(group)
+      }
+      group.tabs.push(tab)
+    }
+    return groups
+  }
+
+  const tabShortLabel = (tab) => (tab.kind === "screen" ? "screen" : tab.session)
+
+  const tabLabel = (tab) => {
+    const name = machineName(tab.machine)
+    if (tab.kind === "screen") return name ? `${name} screen` : "Screen"
+    return name ? `${tab.session} ${name}` : tab.session
+  }
 </script>
 
-<div class="app" :class.dark="!isPage(active)">
-  <nav class="bar" aria-label="Pages and open terminals">
-    <span class="brand">lan-coders</span>
-    <div class="tabs">
-      <a
-        class="tab"
-        :class.current="active === MACHINES"
-        :aria-current="active === MACHINES ? 'page' : null"
-        :href="machinesHref()"
-      >
-        Machines
+<div class="shell" :class.sidebar-collapsed="!sidebarOpen">
+  <header class="topbar">
+    <div class="bar-left">
+      <a class="brand" href="#/" aria-label="lan-c0d3r" title="lan-c0d3r">
+        <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+          <rect width="32" height="32" rx="8" fill="#131924" />
+          <path d="M8.5 11l6 5-6 5M16.5 22h7" fill="none" stroke="#a3e635" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <span>lan-c0d3r</span>
       </a>
-      <a
-        class="tab"
-        :class.current="active === PROFILES"
-        :aria-current="active === PROFILES ? 'page' : null"
-        :href="PROFILES_HREF"
+    </div>
+
+    <nav class="mobile-machines" aria-label="Machines">
+      <button
+        :each="machine in machines"
+        :key="machine.id"
+        type="button"
+        class="m-tab"
+        :class.selected="active === MACHINES && machine.id === selectedId"
+        :aria-current="active === MACHINES && machine.id === selectedId ? 'page' : null"
+        :aria-label="`${machine.name} · ${statusView(machine.status).label}`"
+        :title="`${machine.name} · ${statusView(machine.status).label}`"
+        @click="selectMachine(machine)"
       >
-        Profiles
-      </a>
-      <a
-        class="tab"
-        :class.current="active === DEVICES"
-        :aria-current="active === DEVICES ? 'page' : null"
-        :href="DEVICES_HREF"
-        :title="auth && auth.device ? `Signed in as ${auth.device.name}` : null"
+        <span class="m-icon">
+          <OsIcon :kind="osKind(machine)" />
+          <span class="m-dot" :data-tone="statusView(machine.status).tone" aria-hidden="true"></span>
+        </span>
+      </button>
+    </nav>
+
+    <nav class="term-tabs" aria-label="Open terminals and screens">
+      <div
+        :each="group in tabGroups()"
+        :key="group.machineId"
+        class="tab-group"
+        :style="`--group-color: ${group.color}`"
       >
-        Devices
-      </a>
-      <a
-        class="tab"
-        :class.current="active === TUNNEL"
-        :aria-current="active === TUNNEL ? 'page' : null"
-        :href="TUNNEL_HREF"
-      >
-        Tunnel<span :if="isExposed(tunnel)" class="warn-dot" aria-label="(open to anyone)"></span>
-      </a>
-      <span :each="tab in tabs" :key="tab.key" class="tab terminal" :class.current="tab.key === active">
-        <a
-          :href="terminalHref(tab.machine, tab.session)"
-          :aria-current="tab.key === active ? 'page' : null"
-          :title="tabTitle(tab, names[tab.machine], toneFor(tab.key))"
-        >
-          <span class="dot" :data-tone="toneFor(tab.key)"></span>
-          <strong>{{ tab.session }}</strong>
-          <span :if="names[tab.machine]" class="on">{{ names[tab.machine] }}</span>
-        </a>
         <button
           type="button"
-          class="close"
-          :aria-label="`Close ${tab.session}`"
-          title="Close: detaches from the session, which keeps running"
-          @click="closeTab(tab)"
+          class="group-os"
+          :class.selected="active === MACHINES && group.machineId === selectedId"
+          :aria-current="active === MACHINES && group.machineId === selectedId ? 'page' : null"
+          :title="group.name"
+          :aria-label="`Select machine ${group.name}`"
+          @click="group.machine && selectMachine(group.machine)"
         >
-          ×
+          <OsIcon :kind="group.os" />
         </button>
-      </span>
+        <span
+          :each="tab in group.tabs"
+          :key="tab.key"
+          class="pill-tab"
+          :class.current="tab.key === active"
+          :class.visible="tab.key !== active && isTabVisible(tab.key)"
+        >
+          <a
+            :href="tabHref(tab)"
+            :aria-current="tab.key === active ? 'page' : null"
+            :title="tabTitle(tab, group.name, toneFor(tab.key))"
+          >
+            <span class="tab-icon" aria-hidden="true">
+              <svg :if="tabServiceIcon(tab) === 'screen'" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2.5" y="3.5" width="15" height="10.5" rx="2" />
+                <path d="M7 17h6M10 14v3" />
+              </svg>
+              <svg :elseif="tabServiceIcon(tab) === 'shell'" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M5 7l4 3-4 3M11 14h4" />
+              </svg>
+              <ToolIcon :else :name="tabServiceIcon(tab)" />
+              <span :if="tab.kind !== 'screen'" class="tab-sub-icon" title="tmux">
+                <ToolIcon name="tmux" />
+              </span>
+            </span>
+            <span class="label">{{ tabShortLabel(tab) }}</span>
+            <span class="dot" :data-tone="toneFor(tab.key)"></span>
+          </a>
+          <button
+            type="button"
+            class="close"
+            :aria-label="`Close ${tab.session}`"
+            title="Close: detaches from the session, which keeps running"
+            @click="closeTab(tab)"
+          >
+            ×
+          </button>
+        </span>
+      </div>
+    </nav>
+
+    <div class="bar-right">
+      <button
+        :if="tabs.length"
+        type="button"
+        class="sq-btn mobile-tabs-btn"
+        :class.current="!isPage(active)"
+        popovertarget="mobile-tabs-menu"
+        :aria-label="`Open terminals (${tabs.length})`"
+        title="Open terminals"
+      >
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4.5 7l4 3-4 3M10.5 14h5" />
+        </svg>
+        <span class="tabs-count" aria-hidden="true">{{ tabs.length }}</span>
+      </button>
+      <nav id="mobile-tabs-menu" class="lc-nav-popover mobile-tabs-menu" popover="auto" aria-label="Open terminals">
+        <div :each="tab in tabs" :key="tab.key" class="m-session-row" :class.current="tab.key === active">
+          <a
+            :href="tabHref(tab)"
+            :aria-current="tab.key === active ? 'page' : null"
+            @click="closeMobileTabsMenu"
+          >
+            <span class="dot" :data-tone="toneFor(tab.key)"></span>
+            <span class="label">{{ tabLabel(tab) }}</span>
+          </a>
+          <button
+            type="button"
+            class="close"
+            :aria-label="`Close ${tab.session}`"
+            @click="closeTab(tab)"
+          >
+            ×
+          </button>
+        </div>
+      </nav>
+      <span :if="version" class="version">v{{ version }}</span>
+      <span :elseif="serverDown" class="version down">offline</span>
+      <button
+        type="button"
+        class="sq-btn theme-btn"
+        :aria-label="themeTitle()"
+        :title="themeTitle()"
+        @click="cycleTheme"
+      >
+        <svg :if="theme === 'light'" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="10" cy="10" r="3.5" />
+          <path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4" />
+        </svg>
+        <svg :elseif="theme === 'dark'" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M15.5 11.8A6 6 0 018.2 4.5a6 6 0 107.3 7.3z" />
+        </svg>
+        <svg :else viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="10" cy="10" r="6.5" />
+          <path d="M10 3.5v13a6.5 6.5 0 000-13z" fill="currentColor" stroke="none" />
+        </svg>
+      </button>
+      <span class="v-sep" aria-hidden="true"></span>
+      <button
+        type="button"
+        class="sq-btn menu-btn"
+        popovertarget="main-nav-menu"
+        aria-label="Open menu"
+        title="Menu"
+      >
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+          <path d="M3.5 5.5h13M3.5 10h13M3.5 14.5h13" />
+        </svg>
+        <span :if="isExposed(tunnel)" class="menu-alert" aria-label="Tunnel open to anyone"></span>
+      </button>
+
+      <nav id="main-nav-menu" class="lc-nav-popover" popover="auto" aria-label="Pages">
+        <a class="nav-item" :class.current="active === MACHINES" href="#/" @click="closeNavMenu">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="14" height="10" rx="1.5" />
+            <path d="M7 17h6M10 14v3" />
+          </svg>
+          Machines
+        </a>
+        <a class="nav-item" :class.current="active === DEVICES" :href="DEVICES_HREF" @click="closeNavMenu">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="6" y="2.5" width="8" height="15" rx="1.5" />
+            <path d="M9.5 14.5h1" />
+          </svg>
+          Devices
+        </a>
+        <a class="nav-item" :class.current="active === SETTINGS || active === TUNNEL" :href="SETTINGS_HREF" @click="closeNavMenu">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="10" cy="10" r="2.75" />
+            <path d="M10 3.2v1.6M10 15.2v1.6M3.2 10h1.6M15.2 10h1.6M5.2 5.2l1.1 1.1M13.7 13.7l1.1 1.1M14.8 5.2l-1.1 1.1M6.3 13.7l-1.1 1.1" />
+          </svg>
+          Settings
+          <span :if="isExposed(tunnel)" class="warn-dot" aria-label="(open to anyone)"></span>
+        </a>
+        <div class="nav-sep mobile-only" role="separator"></div>
+        <button type="button" class="nav-item nav-btn mobile-only" @click="closeNavMenu(); openEditor('new')">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+            <path d="M10 4.5v11M4.5 10h11" />
+          </svg>
+          Add machine
+        </button>
+      </nav>
     </div>
-    <LinksMenu
-      :if="tabFor(active)"
-      :api
-      :machine="tabFor(active).machine"
-      :session="tabFor(active).session"
-    />
-    <span :if="version" class="status">v{{ version }}</span>
-    <span :elseif="serverDown" class="status down">server unreachable</span>
-  </nav>
+  </header>
 
   <div :if="isExposed(tunnel)" class="exposed" role="alert">
     <strong>Anyone can get in through the tunnel.</strong>
-    TOTP is off for it, and a request without a sign-in reached lan-coders at {{ tunnel.settings.url }}.
-    <a :href="TUNNEL_HREF">Turn TOTP back on</a>, or keep strangers out on the tunnel server.
+    TOTP is off and a request without a sign-in reached {{ tunnel.settings.url }}.
+    <a :href="TUNNEL_HREF">Turn TOTP back on</a>.
   </div>
 
-  <div :if="active === MACHINES" class="page">
-    <MachinesPage :api :sessionsFor />
-  </div>
-  <div :elseif="active === PROFILES" class="page">
-    <ProfilesPage :api />
-  </div>
-  <div :elseif="active === DEVICES" class="page">
-    <DevicesPage :api :skew @signedout="$emit('signedout')" />
-  </div>
-  <div :elseif="active === TUNNEL" class="page">
-    <TunnelPage :api :skew @changed="tunnelChanged($event.detail)" />
-  </div>
-  <div :each="tab in tabs" :key="tab.key" class="pane" :class.hidden="tab.key !== active">
-    <Terminal
-      :if="started[tab.key]"
-      :machine="tab.machine"
-      :session="tab.session"
-      :active="tab.key === active"
-      @state="setTone(tab.key, $event.detail)"
+  <div class="workspace">
+    <MachinesSidebar
+      :machines
+      :selectedId="active === MACHINES ? selectedId : (tabFor(active)?.machine ?? selectedId)"
+      :loaded
+      :collapsed="!sidebarOpen"
+      @select="selectMachine($event.detail)"
+      @add="openEditor('new')"
+      @toggle="toggleSidebar"
     />
+
+    <div class="stage-slot">
+      <main class="stage" :class.stage-terminal="!isPage(active)" :class.stage-multi="visibleCount() > 1">
+      <div :if="active === MACHINES" class="stage-scroll">
+        <MachinesPage
+          :api
+          :machines
+          :selectedId
+          :loaded
+          :loadError
+          :now
+          :openSessionsFor
+          :sessionsByMachine
+          :profiles
+          @refresh="refreshMachines()"
+          @refresh-sessions="refreshSessions($event.detail.id, { background: !!$event.detail.background })"
+          @replace="replaceMachine($event.detail)"
+          @add="openEditor('new')"
+          @edit="openEditor($event.detail)"
+          @ssh="openEditor($event.detail, 'ssh')"
+          @deleted="onMachineDeleted($event.detail)"
+        />
+      </div>
+      <div :elseif="active === PROFILES" class="stage-scroll pad">
+        <ProfilesPage :api @changed="refreshProfiles()" />
+      </div>
+      <div :elseif="active === DEVICES" class="stage-scroll pad">
+        <DevicesPage :api :skew @signedout="$emit('signedout')" />
+      </div>
+      <div :elseif="active === SETTINGS || active === TUNNEL" class="stage-scroll pad">
+        <SettingsPage
+          :api
+          :skew
+          :tunnel
+          :initialTab="active === TUNNEL ? 'tunnel' : 'general'"
+          @tunnel-changed="tunnelChanged($event.detail)"
+        />
+      </div>
+      <div
+        :each="tab in tabs"
+        :key="tab.key"
+        class="pane"
+        :class.hidden="!isTabVisible(tab.key)"
+        :class.focused="tab.key === active"
+        :class.wide="isWide(tab.key)"
+        @pointerdown="focusPane(tab)"
+      >
+        <Screen
+          :if="started[tab.key] && tab.kind === 'screen'"
+          :api
+          :machine="tab.machine"
+          :machineName="machineName(tab.machine)"
+          :platform="machinePlatform(tab.machine)"
+          :capabilities="machineById(tab.machine)?.ssh.capabilities ?? null"
+          :active="tab.key === active"
+          :wide="isWide(tab.key)"
+          @refresh="refreshMachines()"
+          @ssh="openMachineSsh(tab.machine)"
+          @state="setTone(tab.key, $event.detail)"
+          @toggle-wide="toggleWide(tab.key)"
+          @close="closeTab(tab)"
+        />
+        <Terminal
+          :elseif="started[tab.key]"
+          :api
+          :machine="tab.machine"
+          :session="tab.session"
+          :machineName="machineName(tab.machine)"
+          :platform="machinePlatform(tab.machine)"
+          :hasAgy="!!machineById(tab.machine)?.ssh.capabilities?.tools.agy"
+          :sessionData="sessionByTab(tab)"
+          :profiles
+          :active="tab.key === active"
+          :wide="isWide(tab.key)"
+          @refresh-sessions="refreshSessions(tab.machine, { background: false })"
+          @state="setTone(tab.key, $event.detail)"
+          @toggle-wide="toggleWide(tab.key)"
+          @close="closeTab(tab)"
+        />
+      </div>
+      </main>
+    </div>
   </div>
+
+  <MachineForm
+    :if="editing"
+    :api
+    :machine="editing === 'new' ? null : editing"
+    :initialTab="editingTab"
+    @saved="onMachineSaved($event.detail)"
+    @changed="refreshMachines()"
+    @deleted="editing = null; onMachineDeleted($event.detail)"
+    @cancel="editing = null"
+  />
 </div>
 
 <style scoped>
-  .app {
+  .shell {
     display: flex;
     flex-direction: column;
-    min-height: 100vh;
-    min-height: 100dvh;
-    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-    color: #1f2937;
-    line-height: 1.4;
-  }
-  .app.dark {
     height: 100vh;
     height: 100dvh;
-    background: #0b1120;
+    padding: 0.75rem;
+    gap: 0.75rem;
+    background: var(--bg);
+    overflow: hidden;
   }
-  .bar {
+  .topbar {
     display: flex;
     align-items: center;
     gap: 0.75rem;
-    padding: 0.375rem 0.75rem 0;
-    background: #0b1120;
-    color: #e5e7eb;
-    font-size: 0.875rem;
-    border-bottom: 1px solid #1f2937;
+    height: 3.5rem;
+    padding: 0 0.875rem 0 0;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-sm);
+    flex: none;
+    min-width: 0;
+  }
+  .bar-left {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    flex: none;
+    /* Aligns .term-tabs' left edge with <main class="stage"> (sidebar width + .workspace gap,
+       minus .topbar's 1px left border). */
+    width: calc(17.5rem - 1px);
+    padding-left: 1rem;
+    overflow: hidden;
+    transition: width 0.18s ease, padding-left 0.18s ease;
+  }
+  .shell.sidebar-collapsed .bar-left {
+    width: calc(3.75rem - 1px);
+    padding-left: 0;
+    justify-content: center;
+  }
+  .shell.sidebar-collapsed .brand {
+    gap: 0;
+  }
+  .shell.sidebar-collapsed .brand span {
+    display: none;
   }
   .brand {
-    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.625rem;
+    font-weight: 650;
+    font-size: 1.0625rem;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+    text-decoration: none;
     white-space: nowrap;
-    padding-bottom: 0.375rem;
   }
-  .tabs {
+  .logo {
+    width: 2rem;
+    height: 2rem;
+    flex: none;
+  }
+  .term-tabs {
     flex: 1;
     min-width: 0;
     display: flex;
-    gap: 0.25rem;
+    align-items: center;
+    gap: 0.875rem;
+    height: 100%;
     overflow-x: auto;
-    scrollbar-width: thin;
+    scrollbar-width: none;
   }
-  .tab {
-    display: flex;
+  .term-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .tab-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    height: 100%;
+    padding: 0 0.125rem;
+    border-bottom: 2.5px solid var(--group-color, var(--indigo));
+    flex: none;
+  }
+  .group-os {
+    display: grid;
+    place-items: center;
+    width: 1.875rem;
+    height: 1.875rem;
+    padding: 0;
+    border: 1.5px solid transparent;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--ink);
+    font-size: 1.0625rem;
+    cursor: pointer;
+    flex: none;
+    transition: background-color 0.12s ease, border-color 0.12s ease;
+  }
+  .group-os:hover:not(.selected) {
+    background: var(--surface-hover);
+  }
+  .group-os.selected {
+    background: color-mix(in srgb, var(--group-color, var(--indigo)) 18%, var(--surface-subtle));
+    border-color: var(--group-color, var(--indigo));
+  }
+  .tab-icon {
+    position: relative;
+    display: inline-grid;
+    place-items: center;
+    width: 1.125rem;
+    height: 1.125rem;
+    font-size: 0.9375rem;
+    flex: none;
+  }
+  .tab-icon > svg {
+    width: 0.9375rem;
+    height: 0.9375rem;
+  }
+  .tab-sub-icon {
+    position: absolute;
+    right: -0.25rem;
+    bottom: -0.1875rem;
+    width: 0.625rem;
+    height: 0.625rem;
+    font-size: 0.5625rem;
+    display: grid;
+    place-items: center;
+    border-radius: 2px;
+    background: var(--surface);
+    padding: 1px;
+  }
+  .pill-tab.current .tab-sub-icon {
+    background: var(--indigo);
+  }
+  .pill-tab {
+    display: inline-flex;
     align-items: center;
     flex: none;
     max-width: 16rem;
-    border-radius: 0.375rem 0.375rem 0 0;
-    color: #9ca3af;
+    height: 2.125rem;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--ink);
+    font-size: 0.8125rem;
+    font-weight: 500;
     white-space: nowrap;
+    transition: background-color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
   }
-  .tab:hover {
-    background: #111827;
-    color: #e5e7eb;
+  .pill-tab:hover:not(.current) {
+    background: var(--surface-subtle);
   }
-  .tab.current {
-    background: #1f2937;
-    color: #f9fafb;
+  .pill-tab.visible {
+    background: color-mix(in srgb, var(--indigo) 12%, var(--surface-subtle));
+    border-color: color-mix(in srgb, var(--indigo) 38%, var(--border));
   }
-  a.tab,
-  .tab a {
+  .pill-tab.current {
+    background: var(--tab-active-bg);
+    border-color: transparent;
+    color: #ffffff;
+    box-shadow: var(--tab-active-shadow);
+  }
+  .pill-tab a {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4375rem;
     color: inherit;
     text-decoration: none;
-    padding: 0.375rem 0.75rem;
-  }
-  .tab a {
-    display: flex;
-    align-items: baseline;
-    gap: 0.375rem;
+    padding: 0 0.25rem 0 0.75rem;
+    height: 100%;
     min-width: 0;
-    padding-right: 0.25rem;
   }
-  .tab strong {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-weight: 500;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .on {
-    color: #9ca3af;
-    font-size: 0.8125rem;
+  .pill-tab .label {
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .dot {
-    flex: none;
-    width: 0.5rem;
-    height: 0.5rem;
+    width: 0.4375rem;
+    height: 0.4375rem;
     border-radius: 50%;
-    background: #6b7280;
-    align-self: center;
-  }
-  .dot[data-tone="open"] {
-    background: #22c55e;
-  }
-  .dot[data-tone="busy"] {
-    background: #f59e0b;
-  }
-  .dot[data-tone="bad"] {
-    background: #ef4444;
-  }
-  .close {
+    background: #94a3b8;
     flex: none;
+  }
+  .dot[data-tone="open"] { background: #22c55e; }
+  .dot[data-tone="busy"] { background: #f59e0b; }
+  .dot[data-tone="bad"] { background: #ef4444; }
+  .pill-tab.current .dot[data-tone="open"] { background: #4ade80; }
+  .close {
+    display: grid;
+    place-items: center;
+    width: 1.5rem;
+    height: 1.5rem;
+    margin-right: 0.3125rem;
+    padding: 0;
+    border: 0;
+    border-radius: 0.3125rem;
+    background: transparent;
+    color: var(--ink-3);
     font: inherit;
     font-size: 1rem;
     line-height: 1;
-    width: 1.5rem;
-    height: 1.5rem;
-    margin-right: 0.25rem;
-    padding: 0;
-    border: 0;
-    border-radius: 0.25rem;
-    background: transparent;
-    color: #9ca3af;
     cursor: pointer;
+    flex: none;
   }
-  .close:hover,
-  .close:focus-visible {
-    background: #374151;
-    color: #f9fafb;
+  .close:hover {
+    background: rgba(15, 23, 42, 0.08);
+    color: var(--ink);
   }
-  .status {
-    color: #9ca3af;
+  .pill-tab.current .close {
+    color: rgba(255, 255, 255, 0.78);
+  }
+  .pill-tab.current .close:hover {
+    background: rgba(255, 255, 255, 0.16);
+    color: #ffffff;
+  }
+  .bar-right {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    flex: none;
+  }
+  .version {
+    font-family: var(--font-mono);
     font-size: 0.8125rem;
+    color: var(--ink-2);
     white-space: nowrap;
-    padding-bottom: 0.375rem;
   }
-  .status.down {
-    color: #fca5a5;
+  .version.down {
+    color: var(--bad);
+    font-family: var(--font-sans);
+    font-weight: 500;
   }
-  .warn-dot {
-    display: inline-block;
-    width: 0.5rem;
-    height: 0.5rem;
-    margin-left: 0.375rem;
+  .v-sep {
+    width: 1px;
+    height: 1.375rem;
+    background: var(--border);
+  }
+  .sq-btn {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 2.125rem;
+    height: 2.125rem;
+    padding: 0;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--ink-2);
+    cursor: pointer;
+    transition: background-color 0.12s ease, color 0.12s ease;
+  }
+  .sq-btn:hover {
+    background: var(--surface-hover);
+    color: var(--ink);
+  }
+  .sq-btn svg {
+    width: 1.0625rem;
+    height: 1.0625rem;
+  }
+  .menu-btn {
+    anchor-name: --nav-trigger;
+  }
+  .menu-alert {
+    position: absolute;
+    top: 0.3125rem;
+    right: 0.3125rem;
+    width: 0.4375rem;
+    height: 0.4375rem;
     border-radius: 50%;
     background: #ef4444;
-    vertical-align: middle;
+  }
+  .nav-item {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    padding: 0.5rem 0.6875rem;
+    border-radius: var(--radius-sm);
+    color: var(--ink-2);
+    text-decoration: none;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    transition: background-color 0.1s ease, color 0.1s ease;
+  }
+  .nav-item svg {
+    width: 1rem;
+    height: 1rem;
+    flex: none;
+  }
+  .nav-item:hover {
+    background: var(--surface-hover);
+    color: var(--ink);
+  }
+  .nav-item.current {
+    background: var(--indigo-soft);
+    color: var(--indigo);
+    font-weight: 600;
+  }
+  .nav-btn {
+    width: 100%;
+    border: 0;
+    background: transparent;
+    font: inherit;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    cursor: pointer;
+    text-align: left;
+  }
+  .nav-sep {
+    height: 1px;
+    background: var(--border);
+    margin: 0.3125rem 0.25rem;
+  }
+  .mobile-only,
+  .mobile-machines,
+  .mobile-tabs-btn {
+    display: none;
+  }
+  .mobile-tabs-btn {
+    anchor-name: --tabs-trigger;
+  }
+  @supports (position-anchor: --x) {
+    .mobile-tabs-menu {
+      position-anchor: --tabs-trigger;
+    }
+  }
+  .tabs-count {
+    position: absolute;
+    top: -0.25rem;
+    right: -0.25rem;
+    min-width: 1.0625rem;
+    height: 1.0625rem;
+    padding: 0 0.25rem;
+    border-radius: 999px;
+    background: var(--indigo);
+    color: #fff;
+    font-size: 0.625rem;
+    font-weight: 700;
+    line-height: 1.0625rem;
+    text-align: center;
+  }
+  .mobile-tabs-btn.current {
+    background: var(--indigo-soft);
+    border-color: var(--indigo-border);
+    color: var(--indigo);
+  }
+  .m-session-row {
+    display: flex;
+    align-items: center;
+    border-radius: var(--radius-sm);
+  }
+  .m-session-row.current {
+    background: var(--indigo-soft);
+    color: var(--indigo);
+    font-weight: 600;
+  }
+  .m-session-row a {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.5rem 0.25rem 0.5rem 0.625rem;
+    color: inherit;
+    text-decoration: none;
+    font-size: 0.8125rem;
+  }
+  .m-session-row .label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .warn-dot {
+    width: 0.4375rem;
+    height: 0.4375rem;
+    border-radius: 50%;
+    background: #ef4444;
+    margin-left: auto;
   }
   .exposed {
-    padding: 0.5rem 0.75rem;
+    padding: 0.5rem 1rem;
+    border-radius: var(--radius-md);
     background: #7f1d1d;
     color: #fee2e2;
-    font-size: 0.875rem;
+    font-size: 0.8125rem;
+    text-align: center;
+    flex: none;
   }
   .exposed a {
-    color: #fff;
+    color: #ffffff;
+    font-weight: 600;
   }
-  .page {
-    width: 100%;
-    max-width: 56rem;
-    box-sizing: border-box;
-    margin: 0 auto;
-    padding: 1.5rem 1rem 4rem;
-  }
-  .pane {
+  .workspace {
+    display: flex;
+    gap: 0.75rem;
     flex: 1;
+    min-height: 0;
+  }
+  .stage-slot {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    justify-content: center;
+  }
+  .stage {
+    flex: 1;
+    width: 100%;
+    max-width: 960px;
+    min-width: 0;
     min-height: 0;
     display: flex;
     flex-direction: column;
-    padding: 0.5rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-sm);
+    overflow: hidden;
+  }
+  .stage.stage-terminal {
+    background: transparent;
+    border-color: transparent;
+    box-shadow: none;
+    overflow: visible;
+    flex-direction: row;
+    justify-content: center;
+    gap: 0.75rem;
+    max-width: 100%;
+  }
+  .stage-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+  }
+  .stage-scroll.pad {
+    padding: 1.5rem;
+    max-width: 58rem;
+  }
+  .pane {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    max-width: 960px;
+    display: flex;
+    flex-direction: column;
+    background: var(--term-bg);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-md);
+    outline: 2px solid transparent;
+    overflow: hidden;
+    transition: outline-color 0.14s ease;
+  }
+  .pane.wide {
+    max-width: 100%;
+  }
+  .stage.stage-multi .pane.focused {
+    outline-color: var(--indigo);
   }
   .pane.hidden {
     display: none;
   }
-  /* Phones: the tabs get the bar, and only the tab in front names its machine. */
-  @media (max-width: 40rem) {
-    .bar {
-      padding: 0.25rem 0.25rem 0;
+  @media (prefers-reduced-motion: reduce) {
+    .bar-left {
+      transition: none;
     }
-    .brand,
-    .status:not(.down) {
+  }
+  @media (max-width: 52rem) {
+    .shell {
+      padding: 0.5rem;
+      gap: 0.5rem;
+    }
+    .topbar {
+      gap: 0.5rem;
+      padding: 0 0.625rem;
+    }
+    .bar-left,
+    .shell.sidebar-collapsed .bar-left {
+      width: auto;
+      min-width: 0;
+      padding-left: 0;
+    }
+    .brand span,
+    .version:not(.down),
+    .v-sep,
+    .term-tabs {
       display: none;
     }
-    .tab:not(.current) .on {
+    .mobile-only {
+      display: flex;
+    }
+    .nav-sep.mobile-only {
+      display: block;
+    }
+    .mobile-tabs-btn {
+      display: grid;
+    }
+    .mobile-machines {
+      display: flex;
+      align-items: stretch;
+      flex: 1;
+      min-width: 0;
+      height: 100%;
+      overflow-x: auto;
+      scrollbar-width: none;
+      margin-left: 0.25rem;
+      border-left: 1px solid var(--border);
+    }
+    .mobile-machines::-webkit-scrollbar {
       display: none;
     }
-    .pane {
-      padding: 0.25rem;
+    .m-tab {
+      position: relative;
+      display: grid;
+      place-items: center;
+      flex: none;
+      width: 3.125rem;
+      padding: 0;
+      border: 0;
+      border-right: 1px solid var(--border);
+      background: transparent;
+      color: var(--ink);
+      cursor: pointer;
+    }
+    .m-tab.selected {
+      background: color-mix(in srgb, var(--indigo) 14%, var(--surface-subtle));
+      box-shadow: inset 0 -3px 0 var(--indigo);
+    }
+    .m-icon {
+      position: relative;
+      display: grid;
+      place-items: center;
+      width: 1.5rem;
+      height: 1.5rem;
+      font-size: 1.25rem;
+    }
+    .m-dot {
+      position: absolute;
+      right: -0.1875rem;
+      bottom: -0.125rem;
+      width: 0.5rem;
+      height: 0.5rem;
+      border-radius: 50%;
+      background: #94a3b8;
+      border: 1.5px solid var(--surface);
+    }
+    .m-tab.selected .m-dot {
+      border-color: color-mix(in srgb, var(--indigo) 14%, var(--surface-subtle));
+    }
+    .m-dot[data-tone="ok"] { background: var(--ok-dot); }
+    .m-dot[data-tone="warn"] { background: var(--warn-dot); }
+    .m-dot[data-tone="bad"] { background: var(--bad-dot); }
+    .m-dot[data-tone="busy"] { background: var(--accent); }
+    .bar-right {
+      gap: 0.375rem;
+    }
+    .workspace {
+      flex-direction: column;
     }
   }
 </style>

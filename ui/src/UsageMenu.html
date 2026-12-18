@@ -1,0 +1,311 @@
+<script :setup="{ api, machine, session }">
+  // Native popover showing Antigravity CLI account quota usage on `machine`.
+  const REFRESH_MS = 10 * 60 * 1000
+  const popId = `usage-pop-${machine}-${session}`
+  let busy = false
+  let usage = null
+  let error = ""
+  let lastLoadedAt = 0
+  let gone = false
+  let timer = null
+
+  const load = async () => {
+    if (busy || gone) return
+    busy = true
+    error = ""
+    try {
+      const next = await api.machineUsage(machine)
+      if (gone) return
+      usage = next
+      lastLoadedAt = Date.now()
+    } catch (failure) {
+      if (gone) return
+      error = failure.message
+    } finally {
+      busy = false
+    }
+  }
+
+  const onToggle = (event) => {
+    if (event.newState === "open" && (!usage || Date.now() - lastLoadedAt > 60_000)) {
+      load()
+    }
+  }
+
+  $attached(() => {
+    gone = false
+    if (!usage) load()
+    timer = setInterval(() => {
+      if (!document.hidden) load()
+    }, REFRESH_MS)
+  })
+  $detached(() => {
+    clearInterval(timer)
+    timer = null
+  })
+  $destroyed(() => {
+    gone = true
+    clearInterval(timer)
+    timer = null
+  })
+
+  $: if (machine && session) {
+    const pop = $self(".lc-popover")
+    if (pop?.matches(":popover-open")) pop.hidePopover()
+  }
+
+  const windowLabel = (bucket) => {
+    if (bucket.window === "5h") return "5-hour window"
+    if (bucket.window === "weekly") return "Weekly limit"
+    return bucket.name
+  }
+
+  const tone = (pct) => (pct < 20 ? "bad" : pct < 50 ? "warn" : "ok")
+
+  const resetLabel = (iso) => {
+    if (!iso) return ""
+    const ms = Date.parse(iso) - Date.now()
+    if (!Number.isFinite(ms)) return ""
+    if (ms <= 0) return "resets soon"
+    const mins = Math.round(ms / 60_000)
+    if (mins < 60) return `resets in ${mins}m`
+    const hours = Math.floor(mins / 60)
+    const remMins = mins % 60
+    if (hours < 24) return remMins ? `resets in ${hours}h ${remMins}m` : `resets in ${hours}h`
+    const days = Math.floor(hours / 24)
+    const remHours = hours % 24
+    return remHours ? `resets in ${days}d ${remHours}h` : `resets in ${days}d`
+  }
+
+  const summary = () => {
+    let fiveHour = null
+    let weekly = null
+    if (!usage?.groups?.length) return { fiveHour, weekly }
+    for (const g of usage.groups) {
+      for (const b of g.buckets) {
+        if (b.window === "5h") {
+          fiveHour = fiveHour === null ? b.remaining_percent : Math.min(fiveHour, b.remaining_percent)
+        } else if (b.window === "weekly") {
+          weekly = weekly === null ? b.remaining_percent : Math.min(weekly, b.remaining_percent)
+        }
+      }
+    }
+    return { fiveHour, weekly }
+  }
+
+  const triggerTitle = () => {
+    const { fiveHour, weekly } = summary()
+    if (fiveHour === null && weekly === null) return "Antigravity CLI quota usage"
+    const a = fiveHour !== null ? `${fiveHour}%` : "—"
+    const b = weekly !== null ? `${weekly}%` : "—"
+    return `Antigravity quota — 5h: ${a} · Weekly: ${b}`
+  }
+</script>
+
+<div class="usage-menu">
+  <button
+    type="button"
+    class="toggle"
+    :style="`anchor-name: --usage-trigger-${machine}-${session}`"
+    :popovertarget="popId"
+    :title="triggerTitle()"
+    aria-label="Antigravity CLI quota usage"
+  >
+    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M4 14.5A7 7 0 1116 14.5" />
+      <path d="M10 11l3-3.5" />
+      <circle cx="10" cy="11.5" r="1.25" fill="currentColor" stroke="none" />
+    </svg>
+    <span :if="summary().fiveHour !== null || summary().weekly !== null" class="pct-pair">
+      <span class="pct-chip" :data-tone="summary().fiveHour !== null ? tone(summary().fiveHour) : 'muted'">{{ summary().fiveHour !== null ? `${summary().fiveHour}%` : "—" }}</span>
+      <span class="pct-sep" aria-hidden="true">/</span>
+      <span class="pct-chip" :data-tone="summary().weekly !== null ? tone(summary().weekly) : 'muted'">{{ summary().weekly !== null ? `${summary().weekly}%` : "—" }}</span>
+    </span>
+    <span :else class="pct-chip" data-tone="muted">{{ busy ? "…" : "—" }}</span>
+  </button>
+
+  <div
+    :id="popId"
+    class="lc-popover usage-pop"
+    :style="`position-anchor: --usage-trigger-${machine}-${session}`"
+    popover="auto"
+    aria-label="Quota usage"
+    @toggle="onToggle"
+  >
+    <div class="top">
+      <span>Antigravity quota</span>
+      <button type="button" class="refresh" :disabled="busy" @click="load()">{{ busy ? "Checking…" : "Refresh" }}</button>
+    </div>
+
+    <p :if="error" class="bad" role="alert">{{ error }}</p>
+    <p :elseif="busy && !usage" class="muted">Checking quota…</p>
+    <p :elseif="usage && !usage.groups.length" class="muted">No quota data returned.</p>
+
+    <div :if="usage && usage.groups.length" class="groups">
+      <div :each="group in usage.groups" :key="group.name" class="group">
+        <div class="group-name" :title="group.description || ''">{{ group.name }}</div>
+        <div :each="bucket in group.buckets" :key="bucket.id" class="bucket" :title="bucket.description || ''">
+          <div class="bucket-head">
+            <span class="win">{{ windowLabel(bucket) }}</span>
+            <span class="meta">
+              <span :if="resetLabel(bucket.reset_time)" class="reset">{{ resetLabel(bucket.reset_time) }}</span>
+              <strong :data-tone="tone(bucket.remaining_percent)">{{ bucket.remaining_percent }}%</strong>
+            </span>
+          </div>
+          <div class="bar" role="progressbar" :aria-valuenow="bucket.remaining_percent" aria-valuemin="0" aria-valuemax="100">
+            <div class="fill" :data-tone="tone(bucket.remaining_percent)" :style="`width: ${bucket.remaining_percent}%`"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<style scoped>
+  .usage-menu {
+    flex: none;
+  }
+  .toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    font: inherit;
+    font-size: 0.75rem;
+    font-weight: 500;
+    padding: 0.3125rem 0.625rem;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: var(--radius-sm);
+    background: rgba(255, 255, 255, 0.04);
+    color: #e2e8f0;
+    cursor: pointer;
+    transition: background-color 0.12s ease, border-color 0.12s ease;
+  }
+  .toggle:hover {
+    background: rgba(255, 255, 255, 0.1);
+    border-color: rgba(255, 255, 255, 0.24);
+  }
+  .toggle svg {
+    width: 0.875rem;
+    height: 0.875rem;
+    color: #94a3b8;
+  }
+  .pct-pair {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.25rem;
+  }
+  .pct-sep {
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    color: #64748b;
+  }
+  .pct-chip {
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    font-weight: 600;
+  }
+  .pct-chip[data-tone="muted"] { color: #64748b; }
+  .pct-chip[data-tone="ok"], strong[data-tone="ok"] { color: #4ade80; }
+  .pct-chip[data-tone="warn"], strong[data-tone="warn"] { color: #fbbf24; }
+  .pct-chip[data-tone="bad"], strong[data-tone="bad"] { color: #f87171; }
+  .usage-pop {
+    width: min(20rem, calc(100vw - 1.5rem));
+  }
+  .top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding-bottom: 0.5rem;
+    margin-bottom: 0.625rem;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: #f1f5f9;
+  }
+  .refresh {
+    font: inherit;
+    font-size: 0.75rem;
+    padding: 0.1875rem 0.5rem;
+    border-radius: 0.25rem;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: transparent;
+    color: #cbd5e1;
+    cursor: pointer;
+  }
+  .refresh:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.08);
+  }
+  .refresh:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  .muted {
+    margin: 0.25rem 0;
+    font-size: 0.75rem;
+    color: #94a3b8;
+  }
+  .bad {
+    margin: 0.25rem 0;
+    font-size: 0.75rem;
+    color: #fca5a5;
+  }
+  .groups {
+    display: grid;
+    gap: 0.875rem;
+  }
+  .group {
+    display: grid;
+    gap: 0.5rem;
+  }
+  .group-name {
+    font-size: 0.6875rem;
+    font-weight: 650;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: #94a3b8;
+  }
+  .bucket {
+    display: grid;
+    gap: 0.25rem;
+  }
+  .bucket-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5rem;
+    font-size: 0.75rem;
+  }
+  .win {
+    color: #e2e8f0;
+  }
+  .meta {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.375rem;
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+  }
+  .reset {
+    color: #94a3b8;
+  }
+  .bar {
+    height: 0.375rem;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.1);
+    overflow: hidden;
+  }
+  .fill {
+    height: 100%;
+    border-radius: 999px;
+    transition: width 0.25s ease;
+  }
+  .fill[data-tone="ok"] { background: #22c55e; }
+  .fill[data-tone="warn"] { background: #f59e0b; }
+  .fill[data-tone="bad"] { background: #ef4444; }
+  @media (max-width: 36rem) {
+    .label {
+      display: none;
+    }
+  }
+</style>

@@ -26,7 +26,7 @@ const settings = {
   updated_at: 100,
 }
 const key = {
-  public: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPehVo709AfI1ET1lojCNUdVpICeQjLDrjrndhRNRGQu lan-coders",
+  public: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPehVo709AfI1ET1lojCNUdVpICeQjLDrjrndhRNRGQu lan-c0d3r",
   fingerprint: "SHA256:0F2gCyQmcs4okB3w8t9o7HlHvRSsLiPjarRsKK0TqAA",
   created_at: 90,
   verified_at: null,

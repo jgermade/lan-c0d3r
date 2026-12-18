@@ -7,8 +7,10 @@ import type { Route } from "./routes"
 import type { TerminalState } from "./terminal"
 
 export interface Tab {
-  /** `<machine>/<session>`: one tab per session. */
+  /** `<machine>/<session>` for terminals, or `screen:<machine>` for remote screens. */
   key: string
+  /** Omitted for terminals (backwards-compatible with stored tabs). */
+  kind?: "screen"
   machine: number
   session: string
 }
@@ -19,16 +21,21 @@ export type Active = string
 export const MACHINES: Active = "machines"
 export const PROFILES: Active = "profiles"
 export const DEVICES: Active = "devices"
+export const SETTINGS: Active = "settings"
 export const TUNNEL: Active = "tunnel"
 
-/** A page (machines, profiles, devices or tunnel), not a terminal, is in front. */
+/** A page (machines, profiles, devices, settings or tunnel), not a terminal, is in front. */
 export function isPage(active: Active): boolean {
-  return active === MACHINES || active === PROFILES || active === DEVICES || active === TUNNEL
+  return active === MACHINES || active === PROFILES || active === DEVICES || active === SETTINGS || active === TUNNEL
 }
-const STORAGE_KEY = "lan-coders.tabs"
+const STORAGE_KEY = "lan-c0d3r.tabs"
 
 export function tabKey(machine: number, session: string): string {
   return `${machine}/${session}`
+}
+
+export function screenTabKey(machine: number): string {
+  return `screen:${machine}`
 }
 
 /** The tabs, and the one in front, after going to `route`. */
@@ -36,7 +43,13 @@ export function follow(tabs: Tab[], route: Route): { tabs: Tab[]; active: Active
   if (route.page === "machines") return { tabs, active: MACHINES }
   if (route.page === "profiles") return { tabs, active: PROFILES }
   if (route.page === "devices") return { tabs, active: DEVICES }
+  if (route.page === "settings") return { tabs, active: SETTINGS }
   if (route.page === "tunnel") return { tabs, active: TUNNEL }
+  if (route.page === "screen") {
+    const key = screenTabKey(route.machine)
+    if (tabs.some((tab) => tab.key === key)) return { tabs, active: key }
+    return { tabs: [...tabs, { key, kind: "screen", machine: route.machine, session: "screen" }], active: key }
+  }
   const key = tabKey(route.machine, route.session)
   if (tabs.some((tab) => tab.key === key)) return { tabs, active: key }
   return { tabs: [...tabs, { key, machine: route.machine, session: route.session }], active: key }
@@ -113,8 +126,13 @@ export function loadTabs(storage: StorageLike | null): Tab[] {
   const tabs: Tab[] = []
   for (const item of value) {
     if (typeof item !== "object" || item === null) continue
-    const { machine, session } = item as Record<string, unknown>
+    const { machine, session, kind } = item as Record<string, unknown>
     if (typeof machine !== "number" || !Number.isSafeInteger(machine) || machine < 1) continue
+    if (kind === "screen") {
+      const key = screenTabKey(machine)
+      if (!tabs.some((tab) => tab.key === key)) tabs.push({ key, kind: "screen", machine, session: "screen" })
+      continue
+    }
     if (typeof session !== "string" || !SESSION_NAME.test(session)) continue
     const key = tabKey(machine, session)
     if (!tabs.some((tab) => tab.key === key)) tabs.push({ key, machine, session })
@@ -124,7 +142,14 @@ export function loadTabs(storage: StorageLike | null): Tab[] {
 
 export function saveTabs(storage: StorageLike | null, tabs: Tab[]): void {
   try {
-    storage?.setItem(STORAGE_KEY, JSON.stringify(tabs.map(({ machine, session }) => ({ machine, session }))))
+    storage?.setItem(
+      STORAGE_KEY,
+      JSON.stringify(
+        tabs.map(({ kind, machine, session }) =>
+          kind === "screen" ? { kind: "screen", machine } : { machine, session },
+        ),
+      ),
+    )
   } catch {
     // Storage full or refused: the tabs just won't come back after a reload.
   }

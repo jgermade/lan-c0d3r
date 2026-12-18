@@ -1,21 +1,17 @@
 <script :setup="{ api }">
-  // Agent profiles: list, add, edit, reset (built-ins) and delete (the others).
   const ProfileForm = await import("./ProfileForm.html")
+  const { confirmDialog } = await import("./dialog")
+  const { showToast } = await import("./toast")
   const { commandLine } = await import("./profiles")
 
   let profiles = []
   let loaded = false
   let loadError = ""
-  // null, "new", or the profile being edited.
   let editing = null
-  let notice = ""
-  let noticeIsError = false
-  // Profile id -> the action in flight.
   let busy = {}
 
   const say = (message, isError = false) => {
-    notice = message
-    noticeIsError = isError
+    showToast(message, { tone: isError ? "error" : "ok" })
   }
 
   const refresh = () =>
@@ -43,13 +39,10 @@
     }
   }
 
-  // Closing the form first makes a fresh one, filled from this profile.
   const open = async (target) => {
     editing = null
-    notice = ""
     await $tick()
     editing = target
-    window.scrollTo({ top: 0, behavior: "smooth" })
   }
 
   const saved = (profile) => {
@@ -57,25 +50,40 @@
     editing = null
     say(isNew ? `${profile.name} added.` : `${profile.name} saved.`)
     refresh()
+    $emit("changed")
   }
 
-  const reset = (profile) => {
-    if (!window.confirm(`Put ${profile.name} back as lan-coders ships it? Your changes to it are lost.`)) return
+  const reset = async (profile) => {
+    const ok = await confirmDialog({
+      title: `Reset ${profile.name}?`,
+      message: "Put it back as lan-c0d3r ships it? Your changes to it are lost.",
+      confirmLabel: "Reset profile",
+      danger: true,
+    })
+    if (!ok) return
     return track(profile, "reset", async () => {
       const fresh = await api.resetProfile(profile.id)
       if (editing && editing !== "new" && editing.id === profile.id) editing = null
-      say(`${fresh.name} is back as lan-coders ships it.`)
+      say(`${fresh.name} is back as lan-c0d3r ships it.`)
       await refresh()
+      $emit("changed")
     })
   }
 
-  const remove = (profile) => {
-    if (!window.confirm(`Delete the profile ${profile.name}? Sessions started with it keep running.`)) return
+  const remove = async (profile) => {
+    const ok = await confirmDialog({
+      title: `Delete ${profile.name}?`,
+      message: "Sessions already started with it keep running.",
+      confirmLabel: "Delete profile",
+      danger: true,
+    })
+    if (!ok) return
     return track(profile, "delete", async () => {
       await api.deleteProfile(profile.id)
       if (editing && editing !== "new" && editing.id === profile.id) editing = null
       say(`${profile.name} deleted.`)
       await refresh()
+      $emit("changed")
     })
   }
 
@@ -86,14 +94,18 @@
 </script>
 
 <section>
-  <div class="toolbar">
-    <h2>Profiles</h2>
-    <button :if="!editing" type="button" class="primary" @click="open('new')">Add profile</button>
+  <div class="page-head">
+    <div>
+      <h1 class="page-title">Profiles</h1>
+      <p class="page-sub">Programs and coding agents you can launch inside tmux sessions.</p>
+    </div>
+    <button type="button" class="btn btn-primary" @click="open('new')">
+      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+        <path d="M10 4v12M4 10h12" />
+      </svg>
+      Add profile
+    </button>
   </div>
-  <p class="intro">
-    A profile is what a session runs instead of the login shell: an agent, or any other program. Its
-    sign-in stays on the machine; lan-coders never stores it.
-  </p>
 
   <ProfileForm
     :if="editing"
@@ -103,146 +115,108 @@
     @cancel="editing = null"
   />
 
-  <p :if="notice" class="notice" :class.error="noticeIsError" role="status">{{ notice }}</p>
   <p :if="loadError" class="notice error" role="alert">Could not load the profiles: {{ loadError }}</p>
 
   <ul class="profiles">
     <li :each="profile in profiles" :key="profile.id" class="profile">
       <div class="head">
-        <strong>{{ profile.name }}</strong>
+        <strong class="name">{{ profile.name }}</strong>
         <span :if="profile.builtin" class="pill">built-in</span>
       </div>
       <code class="command">{{ commandLine(profile) }}</code>
       <div class="meta">
-        in <code>{{ profile.folder }}</code> ·
-        {{ profile.keep_awake ? "keeps the machine awake" : "lets the machine sleep" }}<span
-          :if="Object.keys(profile.env).length"
-        >
-          · {{ envCount(profile) }}</span>
+        <span>in <code class="inline-code">{{ profile.folder }}</code></span>
+        <span>·</span>
+        <span>{{ profile.keep_awake ? "keeps awake" : "allows sleep" }}</span>
+        <span :if="Object.keys(profile.env).length">· {{ envCount(profile) }}</span>
       </div>
       <div class="actions">
-        <button type="button" :disabled="!!busy[profile.id]" @click="open(profile)">Edit</button>
+        <button type="button" class="btn btn-sm" :disabled="!!busy[profile.id]" @click="open(profile)">Edit</button>
         <button
           :if="profile.builtin"
           type="button"
+          class="btn btn-ghost btn-sm"
           :disabled="!!busy[profile.id]"
-          title="Put it back as lan-coders ships it"
+          title="Put it back as lan-c0d3r ships it"
           @click="reset(profile)"
         >
           {{ busy[profile.id] === "reset" ? "Resetting…" : "Reset" }}
         </button>
-        <button :else type="button" class="danger" :disabled="!!busy[profile.id]" @click="remove(profile)">
+        <button :else type="button" class="btn btn-ghost btn-danger btn-sm" :disabled="!!busy[profile.id]" @click="remove(profile)">
           {{ busy[profile.id] === "delete" ? "Deleting…" : "Delete" }}
         </button>
       </div>
     </li>
   </ul>
+
   <p :if="loaded" class="muted">
-    Start a session with a profile from a machine's Sessions. A program named <code>claude</code> or
-    <code>agy</code> runs where detection found it.
+    Start a session with a profile from a machine's Sessions panel. Sign-ins stay on the machine.
   </p>
 </section>
 
 <style scoped>
-  .toolbar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 1rem;
-    margin-bottom: 0.5rem;
-  }
-  h2 {
-    font-size: 1.125rem;
-    margin: 0;
-  }
-  .intro {
-    color: #4b5563;
-    font-size: 0.875rem;
-    margin: 0 0 1rem;
-  }
   .profiles {
     list-style: none;
     margin: 0;
     padding: 0;
     display: grid;
-    gap: 0.75rem;
+    grid-template-columns: repeat(auto-fill, minmax(22rem, 1fr));
+    gap: 1rem;
   }
   .profile {
-    border: 1px solid #e5e7eb;
-    border-radius: 0.5rem;
-    padding: 0.875rem 1rem;
-    background: #fff;
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 1.125rem 1.25rem;
+    background: var(--surface);
+    box-shadow: var(--shadow-sm);
+    transition: border-color 0.16s ease;
+  }
+  .profile:hover {
+    border-color: var(--border-strong);
   }
   .head {
     display: flex;
     align-items: center;
+    justify-content: space-between;
     gap: 0.5rem;
   }
-  .pill {
-    font-size: 0.75rem;
-    font-weight: 600;
-    padding: 0.125rem 0.5rem;
-    border-radius: 999px;
-    background: #f3f4f6;
-    color: #4b5563;
+  .name {
+    font-size: 1rem;
+    font-weight: 650;
+    letter-spacing: -0.015em;
   }
   .command {
     display: block;
-    margin-top: 0.375rem;
-    font-size: 0.8125rem;
+    margin-top: 0.5rem;
+    padding: 0.4375rem 0.625rem;
+    border-radius: var(--radius-sm);
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    font-size: 0.75rem;
+    color: var(--ink-2);
     overflow-wrap: anywhere;
   }
   .meta {
-    color: #6b7280;
-    font-size: 0.8125rem;
-    margin-top: 0.25rem;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.3125rem;
+    color: var(--ink-3);
+    font-size: 0.75rem;
+    margin-top: 0.625rem;
   }
   .actions {
     display: flex;
     flex-wrap: wrap;
-    gap: 0.5rem;
-    margin-top: 0.75rem;
-  }
-  button {
-    font: inherit;
-    font-size: 0.875rem;
-    padding: 0.375rem 0.75rem;
-    border: 1px solid #d1d5db;
-    border-radius: 0.375rem;
-    background: #fff;
-    color: #1f2937;
-    cursor: pointer;
-  }
-  button:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-  button.primary {
-    background: #1d4ed8;
-    border-color: #1d4ed8;
-    color: #fff;
-  }
-  button.danger {
-    color: #b91c1c;
-  }
-  .notice {
-    font-size: 0.875rem;
-    padding: 0.5rem 0.75rem;
-    border-radius: 0.375rem;
-    background: #f0fdf4;
-    color: #166534;
-    overflow-wrap: anywhere;
-  }
-  .notice.error {
-    background: #fef2f2;
-    color: #991b1b;
+    gap: 0.375rem;
+    margin-top: auto;
+    padding-top: 0.875rem;
   }
   .muted {
-    color: #6b7280;
+    color: var(--ink-3);
     font-size: 0.8125rem;
-    margin-top: 1rem;
-  }
-  code {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    margin-top: 1.25rem;
   }
 </style>

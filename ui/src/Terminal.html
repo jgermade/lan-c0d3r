@@ -1,18 +1,67 @@
-<script :setup="{ machine, session, active = true }">
+<script :setup="{ api = null, machine, session, machineName = '', platform = '', active = true, hasAgy = false, sessionData = null, profiles = [], wide = false }">
   // A terminal attached to tmux session `session` on machine `machine` (its
-  // id). `active`: its tab is in front. It emits `state` (a TerminalState)
-  // whenever the connection changes.
+  // id), with a compact dark header showing connection state, Remote Control
+  // toggle, quota usage (when Antigravity CLI is installed), and screen links.
+  const LinksMenu = await import("./LinksMenu.html")
+  const ToolIcon = await import("./ToolIcon.html")
+  const UsageMenu = await import("./UsageMenu.html")
+  const { confirmDialog } = await import("./dialog")
+  const { remoteControlState } = await import("./sessions")
   const { stateText } = await import("./terminal")
   const { attachUrl } = await import("./api")
   const { openScreen } = await import("./screen")
+  const { showToast } = await import("./toast")
 
   let state = { kind: "connecting", attempt: 1 }
   let loadError = ""
-  // Set once the terminal exists: what the template's buttons call.
   let ready = false
   let screen = null
+  let remoteBusy = false
+
+  const remote = () => (sessionData ? remoteControlState(sessionData, profiles) : null)
+
+  const toggleRemote = async () => {
+    const current = remote()
+    if (!api || !current || remoteBusy) return
+    const next = !current.enabled
+    const ok = await confirmDialog({
+      title: `${next ? "Enable" : "Disable"} Remote Control for ${session}?`,
+      message: `This restarts ${session}${machineName ? ` on ${machineName}` : ""} and stops whatever is currently running inside it.`,
+      confirmLabel: next ? "Enable & restart" : "Disable & restart",
+    })
+    if (!ok) return
+    remoteBusy = true
+    try {
+      await api.setSessionRemoteControl(machine, session, next)
+      $emit("refresh-sessions")
+      showToast(`Remote Control ${next ? "enabled" : "disabled"} for ${session}.`)
+    } catch (error) {
+      showToast(error.message, { tone: "error" })
+    } finally {
+      remoteBusy = false
+    }
+  }
 
   const canRetry = (current) => current.kind === "detached" || current.kind === "failed"
+
+  const badge = (current) => {
+    switch (current.kind) {
+      case "open":
+        return { label: "Connected", tone: "ok" }
+      case "connecting":
+        return { label: "Connecting…", tone: "busy" }
+      case "detached":
+        return { label: "Detached", tone: "off" }
+      case "ended":
+        return { label: "Ended", tone: "off" }
+      case "failed":
+        return { label: "Disconnected", tone: "bad" }
+      default:
+        return { label: "Idle", tone: "off" }
+    }
+  }
+
+  const titleLabel = () => (machineName ? `${machineName}@${session}` : session)
 
   await $mounted()
 
@@ -27,7 +76,6 @@
     $emit("state", next)
   })
     .then((opened) => {
-      // Kept out of the reactive state: it is not data to watch.
       screen = $raw(opened)
       if (gone) opened.dispose()
       else ready = true
@@ -36,37 +84,302 @@
       loadError = `Could not load the terminal: ${error.message}`
     })
 
-  // Back in front: the keyboard goes to this terminal (once it is on screen).
+  const serviceIcon = () => {
+    if (!sessionData || sessionData.profile === null) return "shell"
+    const profile = profiles.find((p) => p.id === sessionData.profile)
+    return profile ? profile.builtin || profile.program : "shell"
+  }
+
   $: if (active && ready) requestAnimationFrame(() => screen?.focus())
 </script>
 
 <div class="terminal">
-  <div class="screen" @click="screen?.focus()"></div>
-  <div :if="loadError" class="overlay bad" role="alert">{{ loadError }}</div>
-  <div :elseif="state.kind !== 'open'" class="overlay" :class.bad="state.kind === 'failed'" role="status">
-    <span>{{ stateText(state) }}</span>
-    <button :if="ready && canRetry(state)" type="button" @click="screen.retry()">Attach again</button>
+  <div class="chrome">
+    <div class="chrome-left">
+      <span class="term-icon" aria-hidden="true">
+        <svg :if="serviceIcon() === 'shell'" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M5 7l4 3-4 3M11 14h4" />
+        </svg>
+        <ToolIcon :else :name="serviceIcon()" />
+        <span class="term-sub-icon" title="tmux">
+          <ToolIcon name="tmux" />
+        </span>
+      </span>
+      <span class="title">{{ titleLabel() }}</span>
+      <span :if="platform" class="platform">— {{ platform }}</span>
+      <span class="sep" aria-hidden="true">·</span>
+      <span class="conn-pill" :data-tone="badge(state).tone">
+        <span class="conn-dot" aria-hidden="true"></span>
+        {{ badge(state).label }}
+      </span>
+      <button
+        :if="api && remote()"
+        type="button"
+        class="remote-pill"
+        :class.on="remote().enabled"
+        :disabled="remoteBusy"
+        :aria-label="remote().enabled ? 'Remote Control on — toggle off' : 'Remote Control off — toggle on'"
+        :title="remote().enabled ? 'Remote Control is on — click to turn off (restarts session)' : 'Remote Control is off — click to turn on (restarts session)'"
+        @click="toggleRemote"
+      >
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="10" cy="10" r="1.5" fill="currentColor" stroke="none" />
+          <path d="M6.8 6.8a4.5 4.5 0 000 6.4M13.2 6.8a4.5 4.5 0 010 6.4" />
+          <path :if="remote().enabled" d="M4.2 4.2a8.2 8.2 0 000 11.6M15.8 4.2a8.2 8.2 0 010 11.6" />
+        </svg>
+        <span class="remote-label">{{ remoteBusy ? "Updating…" : remote().enabled ? "Remote on" : "Remote off" }}</span>
+      </button>
+    </div>
+    <div class="chrome-right">
+      <UsageMenu :if="api && hasAgy" :api :machine :session />
+      <LinksMenu :if="api" :api :machine :session />
+      <button
+        type="button"
+        class="close-btn wide-btn"
+        :class.active="wide"
+        :aria-label="wide ? 'Restore width' : 'Expand horizontally'"
+        :title="wide ? 'Restore width' : 'Expand horizontally'"
+        @pointerdown="$event.stopPropagation()"
+        @click.stop="$emit('toggle-wide')"
+      >
+        <svg :if="wide" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 10h4.5M7.5 10L5 7.5M7.5 10L5 12.5M17 10h-4.5M12.5 10L15 7.5M12.5 10L15 12.5" />
+        </svg>
+        <svg :else viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3.5 10h13M3.5 10L7 6.5M3.5 10L7 13.5M16.5 10L13 6.5M16.5 10L13 13.5" />
+        </svg>
+      </button>
+      <button
+        type="button"
+        class="close-btn"
+        aria-label="Close terminal"
+        title="Close: detaches from the session, which keeps running"
+        @pointerdown="$event.stopPropagation()"
+        @click.stop="$emit('close')"
+      >
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+          <path d="M5.5 5.5l9 9M14.5 5.5l-9 9" />
+        </svg>
+      </button>
+    </div>
+  </div>
+
+  <div class="body">
+    <div class="screen" @click="screen?.focus()"></div>
+    <div :if="loadError" class="overlay bad" role="alert">{{ loadError }}</div>
+    <div :elseif="state.kind !== 'open'" class="overlay" :class.bad="state.kind === 'failed'" role="status">
+      <span>{{ stateText(state) }}</span>
+      <button :if="ready && canRetry(state)" type="button" @click="screen.retry()">Attach again</button>
+    </div>
   </div>
 </div>
 
 <style scoped>
   .terminal {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--term-bg);
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+    color-scheme: dark;
+  }
+  .chrome {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0 0.875rem;
+    height: 2.625rem;
+    background: var(--term-chrome);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    flex: none;
+    min-width: 0;
+  }
+  .chrome-left {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+    overflow: hidden;
+    font-size: 0.8125rem;
+  }
+  .chrome-right {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    flex: none;
+  }
+  .term-icon {
+    position: relative;
+    display: inline-grid;
+    place-items: center;
+    width: 1.25rem;
+    height: 1.25rem;
+    font-size: 1rem;
+    color: #cbd5e1;
+    flex: none;
+  }
+  .term-icon > svg {
+    width: 1rem;
+    height: 1rem;
+  }
+  .term-sub-icon {
+    position: absolute;
+    right: -0.25rem;
+    bottom: -0.1875rem;
+    width: 0.6875rem;
+    height: 0.6875rem;
+    font-size: 0.5625rem;
+    display: grid;
+    place-items: center;
+    border-radius: 2px;
+    background: var(--term-chrome);
+    padding: 1px;
+  }
+  .title {
+    color: #f1f5f9;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .platform {
+    color: #94a3b8;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .sep {
+    color: #475569;
+    flex: none;
+  }
+  .conn-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3125rem;
+    font-size: 0.75rem;
+    font-weight: 500;
+    padding: 0.1875rem 0.5rem;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.14);
+    color: #cbd5e1;
+    white-space: nowrap;
+    flex: none;
+  }
+  .conn-dot {
+    width: 0.375rem;
+    height: 0.375rem;
+    border-radius: 50%;
+    background: currentColor;
+  }
+  .remote-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3125rem;
+    font: inherit;
+    font-size: 0.75rem;
+    font-weight: 500;
+    padding: 0.1875rem 0.5rem;
+    border-radius: 999px;
+    border: 1px solid rgba(148, 163, 184, 0.24);
+    background: rgba(148, 163, 184, 0.12);
+    color: #94a3b8;
+    cursor: pointer;
+    white-space: nowrap;
+    flex: none;
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  }
+  .remote-pill.on {
+    background: rgba(99, 102, 241, 0.22);
+    border-color: rgba(129, 140, 248, 0.45);
+    color: #c7d2fe;
+  }
+  .remote-pill:hover:not(:disabled) {
+    border-color: rgba(129, 140, 248, 0.75);
+  }
+  .remote-pill:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+  .remote-pill svg {
+    width: 0.75rem;
+    height: 0.75rem;
+    flex: none;
+  }
+  @media (max-width: 40rem) {
+    .platform,
+    .sep,
+    .remote-label {
+      display: none;
+    }
+    .remote-pill {
+      padding: 0.25rem;
+    }
+  }
+  .conn-pill[data-tone="ok"] {
+    background: rgba(34, 197, 94, 0.16);
+    color: #4ade80;
+  }
+  .conn-pill[data-tone="busy"] {
+    background: rgba(245, 158, 11, 0.16);
+    color: #fbbf24;
+  }
+  .conn-pill[data-tone="bad"] {
+    background: rgba(239, 68, 68, 0.16);
+    color: #f87171;
+  }
+  .chrome-right {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex: none;
+  }
+  .close-btn {
+    display: grid;
+    place-items: center;
+    width: 1.75rem;
+    height: 1.75rem;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: #94a3b8;
+    cursor: pointer;
+    flex: none;
+    transition: background-color 0.12s ease, color 0.12s ease;
+  }
+  .close-btn:hover {
+    background: rgba(255, 255, 255, 0.1);
+    color: #f1f5f9;
+  }
+  .close-btn svg {
+    width: 0.9375rem;
+    height: 0.9375rem;
+  }
+  .wide-btn.active {
+    background: rgba(99, 102, 241, 0.22);
+    border-color: rgba(129, 140, 248, 0.45);
+    color: #c7d2fe;
+  }
+  @media (max-width: 64rem) {
+    .wide-btn {
+      display: none;
+    }
+  }
+  .body {
     position: relative;
     flex: 1;
     min-height: 0;
     display: flex;
-    background: #111827;
-    border-radius: 0.375rem;
-    overflow: hidden;
   }
   .screen {
     flex: 1;
     min-width: 0;
-    padding: 0.25rem 0 0 0.375rem;
+    padding: 0.5rem 0 0.25rem 0.625rem;
   }
   .overlay {
     position: absolute;
-    top: 0.5rem;
+    top: 0.75rem;
     left: 50%;
     transform: translateX(-50%);
     display: flex;
@@ -74,28 +387,39 @@
     gap: 0.75rem;
     width: max-content;
     max-width: calc(100% - 2rem);
-    box-sizing: border-box;
-    padding: 0.375rem 0.75rem;
-    border-radius: 0.375rem;
-    background: #1f2937;
-    border: 1px solid #374151;
+    padding: 0.4375rem 0.875rem;
+    border-radius: var(--radius-md);
+    background: #1a2233;
+    border: 1px solid rgba(255, 255, 255, 0.12);
     color: #e5e7eb;
     font-size: 0.8125rem;
-    box-shadow: 0 2px 8px rgb(0 0 0 / 40%);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
   }
   .overlay.bad {
     background: #450a0a;
     border-color: #7f1d1d;
     color: #fecaca;
   }
-  button {
+  .overlay button {
     font: inherit;
+    font-size: 0.75rem;
+    font-weight: 500;
     padding: 0.25rem 0.625rem;
-    border: 1px solid #4b5563;
-    border-radius: 0.375rem;
-    background: #374151;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: var(--radius-sm);
+    background: rgba(255, 255, 255, 0.1);
     color: #f9fafb;
     cursor: pointer;
     white-space: nowrap;
+  }
+  .overlay button:hover {
+    background: rgba(255, 255, 255, 0.18);
+  }
+  @media (max-width: 40rem) {
+    .lights,
+    .platform,
+    .sep {
+      display: none;
+    }
   }
 </style>

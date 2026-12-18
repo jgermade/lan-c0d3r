@@ -1,0 +1,185 @@
+<script :setup="{ api, machine, initial = null }">
+  const { copyText } = await import("./clipboard")
+  const { installStateView } = await import("./machines")
+
+  const POLL_MS = 1000
+
+  let install = initial
+  let loadError = ""
+  let copied = ""
+  let sawRunning = initial?.state === "running" || machine.ssh.tmux_install === "running"
+  let emittedDone = false
+
+  const copyLabel = () =>
+    copied === "ok" ? "Copied" : copied === "failed" ? "Copy failed" : "Copy log"
+
+  const copy = async () => {
+    if (!install?.log) return
+    copied = (await copyText(install.log)) ? "ok" : "failed"
+    setTimeout(() => {
+      copied = ""
+    }, 2500)
+  }
+
+  const outputText = () => {
+    if (!install) return ""
+    if (install.log) return install.log
+    return install.state === "running" ? "Connecting and starting Homebrew…" : "(no output)"
+  }
+
+  const stickToBottom = async (previousLog) => {
+    const el = $self(".output")
+    const pinned = !el || !previousLog || el.scrollHeight - el.scrollTop - el.clientHeight < 24
+    await $tick()
+    const after = $self(".output")
+    if (after && pinned) after.scrollTop = after.scrollHeight
+  }
+
+  const poller = (() => {
+    let timer = null
+    let running = false
+    let inFlight = false
+
+    const schedule = () => {
+      clearTimeout(timer)
+      if (running && (!install || install.state === "running")) {
+        timer = setTimeout(tick, POLL_MS)
+      }
+    }
+
+    const tick = async () => {
+      if (!running || inFlight) return
+      if (document.hidden && install) {
+        schedule()
+        return
+      }
+      inFlight = true
+      try {
+        const previousLog = install?.log ?? ""
+        const next = await api.getTmuxInstall(machine.id)
+        loadError = ""
+        if (next) {
+          if (next.state === "running") sawRunning = true
+          install = next
+          await stickToBottom(previousLog)
+          if (sawRunning && next.state !== "running" && !emittedDone) {
+            emittedDone = true
+            $emit("done", next)
+          }
+        }
+      } catch (error) {
+        loadError = error.message
+      } finally {
+        inFlight = false
+        schedule()
+      }
+    }
+
+    const onVisible = () => {
+      if (!document.hidden && running && (!install || install.state === "running")) {
+        clearTimeout(timer)
+        tick()
+      }
+    }
+
+    return {
+      start: () => {
+        running = true
+        document.addEventListener("visibilitychange", onVisible)
+        stickToBottom("")
+        if (!install || install.state === "running") tick()
+      },
+      stop: () => {
+        running = false
+        document.removeEventListener("visibilitychange", onVisible)
+        clearTimeout(timer)
+      },
+    }
+  })()
+
+  $attached(() => poller.start())
+  $detached(() => poller.stop())
+</script>
+
+<section class="install-log" aria-label="tmux installation log">
+  <div class="top">
+    <div class="heading">
+      <h4>tmux installation</h4>
+      <span :if="install" class="pill" :class="installStateView(install.state).tone" role="status">
+        <span class="dot" aria-hidden="true"></span>
+        {{ installStateView(install.state).label }}
+      </span>
+    </div>
+    <div class="controls">
+      <button :if="install?.log" type="button" class="btn btn-ghost btn-sm" @click="copy">{{ copyLabel() }}</button>
+      <button type="button" class="btn btn-ghost btn-sm" @click="$emit('close')">
+        {{ install?.state === "running" ? "Hide" : "Close" }}
+      </button>
+    </div>
+  </div>
+
+  <p :if="!install && !loadError" class="muted">Loading log…</p>
+  <p :if="install" class="command-line"><code>$ {{ install.command }}</code></p>
+  <p :if="install?.truncated" class="muted">Earlier output was trimmed.</p>
+
+  <pre :if="install" class="code-well output" :class.waiting="!install.log" aria-live="off">{{ outputText() }}</pre>
+
+  <p :if="install?.error" class="notice error err" role="alert">{{ install.error }}</p>
+  <p :if="loadError" class="notice error err" role="alert">Could not load the installation log: {{ loadError }}</p>
+</section>
+
+<style scoped>
+  .install-log {
+    margin-top: 1rem;
+    padding: 1rem;
+    border-radius: var(--radius-md);
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+  }
+  .top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+  }
+  .heading {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+  }
+  .controls {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    flex-shrink: 0;
+  }
+  h4 {
+    margin: 0;
+    font-size: 0.875rem;
+    font-weight: 600;
+  }
+  .command-line {
+    margin: 0.375rem 0 0;
+    color: var(--ink-2);
+    font-size: 0.75rem;
+    overflow-wrap: anywhere;
+  }
+  .muted {
+    margin: 0.375rem 0 0;
+    color: var(--ink-3);
+    font-size: 0.75rem;
+  }
+  .output {
+    margin-top: 0.5rem;
+    max-height: 18rem;
+    overflow: auto;
+  }
+  .output.waiting {
+    color: var(--code-muted);
+  }
+  .err {
+    margin: 0.5rem 0 0;
+    font-size: 0.8125rem;
+  }
+</style>

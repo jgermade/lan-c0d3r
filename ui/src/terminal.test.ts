@@ -146,6 +146,7 @@ describe("attach URLs and sessions", () => {
       exit_status: 3,
       profile: 1,
       keep_awake: "full",
+      remote_control: null,
     }
     expect(parseSessions([session])).toEqual([session])
     expect(() => parseSession({ ...session, name: "a b" })).toThrow()

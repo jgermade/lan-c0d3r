@@ -27,8 +27,8 @@ const state = {
 }
 const enrollment = {
   secret: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
-  uri: "otpauth://totp/lan-coders:pi?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=lan-coders",
-  issuer: "lan-coders",
+  uri: "otpauth://totp/lan-c0d3r:pi?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=lan-c0d3r",
+  issuer: "lan-c0d3r",
   digits: 6,
   period: 30,
   expires_at: 4600,

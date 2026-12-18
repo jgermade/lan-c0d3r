@@ -89,11 +89,11 @@ describe("tabs", () => {
   it("drop anything odd that was stored", () => {
     const storage = new MemoryStorage()
     for (const stored of ["not json", "{}", '"text"', "null"]) {
-      storage.items.set("lan-coders.tabs", stored)
+      storage.items.set("lan-c0d3r.tabs", stored)
       expect(loadTabs(storage), stored).toEqual([])
     }
     storage.items.set(
-      "lan-coders.tabs",
+      "lan-c0d3r.tabs",
       JSON.stringify([
         { machine: 1, session: "ok" },
         { machine: 1, session: "ok" },

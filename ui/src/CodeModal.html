@@ -1,0 +1,129 @@
+<script :setup="{ title, message = '', button = 'Confirm', label = 'Code from your authenticator app', skew = 0, submit }">
+  // Native modal TOTP challenge dialog wrapping CodeForm.
+  // Keeps the dialog open when submit rejects (wrong code / lockout / error)
+  // and plays the exit transition before emitting `close`.
+  const CodeForm = await import("./CodeForm.html")
+  const { afterDialogClose, wireLightDismiss } = await import("./dialog")
+
+  let dialog = null
+  let busy = false
+  let closing = false
+
+  const finishClose = () => {
+    if (closing) return
+    closing = true
+    if (dialog?.open) {
+      dialog.close()
+      afterDialogClose(dialog, () => $emit("close"))
+    } else {
+      $emit("close")
+    }
+  }
+
+  const dismiss = () => {
+    if (busy) return
+    finishClose()
+  }
+
+  const onCancel = (event) => {
+    if (busy) event.preventDefault()
+  }
+
+  const onClose = () => {
+    if (closing) return
+    closing = true
+    afterDialogClose(dialog, () => $emit("close"))
+  }
+
+  const handleSubmit = async (code) => {
+    busy = true
+    try {
+      await submit(code)
+      busy = false
+      finishClose()
+    } catch (error) {
+      busy = false
+      throw error
+    }
+  }
+
+  await $mounted()
+  dialog = $self("dialog")
+  if (dialog && !dialog.open) dialog.showModal()
+  dialog?.querySelector("input.code")?.focus()
+  const cleanup = dialog ? wireLightDismiss(dialog, () => !busy) : null
+  $destroyed(() => cleanup?.())
+</script>
+
+<dialog class="lc-modal narrow" closedby="any" aria-labelledby="code-modal-title" @cancel="onCancel" @close="onClose">
+  <div class="body">
+    <div class="header">
+      <div class="title-wrap">
+        <span class="icon-box" aria-hidden="true">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4" y="9" width="12" height="8" rx="2" />
+            <path d="M7 9V6.5a3 3 0 016 0V9" />
+          </svg>
+        </span>
+        <h1 id="code-modal-title">{{ title }}</h1>
+      </div>
+      <button type="button" class="btn btn-ghost btn-icon" aria-label="Close" :disabled="busy" @click="dismiss">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true">
+          <path d="M5 5l10 10M15 5L5 15" />
+        </svg>
+      </button>
+    </div>
+
+    <p :if="message" class="message">{{ message }}</p>
+
+    <CodeForm :submit="handleSubmit" :button :label :skew :cancel="dismiss" />
+  </div>
+</dialog>
+
+<style scoped>
+  .body {
+    padding: 1.5rem;
+  }
+  .header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-bottom: 0.75rem;
+  }
+  .title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    min-width: 0;
+  }
+  .icon-box {
+    display: grid;
+    place-items: center;
+    width: 2rem;
+    height: 2rem;
+    border-radius: var(--radius-sm);
+    background: var(--indigo-soft);
+    border: 1px solid var(--indigo-border);
+    color: var(--indigo);
+    flex: none;
+  }
+  .icon-box svg {
+    width: 1rem;
+    height: 1rem;
+  }
+  h1 {
+    font-size: 1.0625rem;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+    margin: 0;
+    color: var(--ink);
+  }
+  .message {
+    margin: 0 0 1rem;
+    font-size: 0.875rem;
+    line-height: 1.5;
+    color: var(--ink-2);
+    overflow-wrap: anywhere;
+  }
+</style>

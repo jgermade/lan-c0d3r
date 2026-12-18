@@ -1,4 +1,4 @@
-# lan-coders
+# lan-c0d3r
 
 Manage the coding-agent machines of your LAN from one small gateway.
 
@@ -18,12 +18,16 @@ terminal that survives closing the page), M2 (SSH access with a key per machine 
 pinned host keys, capability detection, sleep) and M1 (machine registry, Wake-on-LAN,
 status checks). Each is tested in a sandbox; tests on the real hardware are pending.
 
+lan-c0d3r runs no daemon on the machines it manages and installs nothing on them but
+tmux, with the machine's own Homebrew, when you ask; everything else it needs there is
+listed, with the commands to run, in [`docs/machine-setup.md`](docs/machine-setup.md).
+
 ## Install
 
 On the gateway (64-bit Linux with systemd, such as Raspberry Pi OS Lite):
 
 ```bash
-curl -fsSL https://jgermade.github.io/lan-coders/setup.sh | sh
+curl -fsSL https://jgermade.github.io/lan-c0d3r/setup.sh | sh
 ```
 
 It installs the latest release as a systemd service and prints the link to the
@@ -42,9 +46,9 @@ make install
 make up
 ```
 
-`make up` runs the server and the UI with live reload, and prints a setup link on the
-first run. `make test` runs every check, `make build` the release binaries (`make tools`
-once first, for cross-compiling). Releases are made by the Release workflow in GitHub
+`make up` runs the server and the UI with live reload, and until lan-c0d3r is set up,
+opens the setup link in the browser. `make test` runs every check, `make build` the
+release binaries (`make tools` once first, for cross-compiling). Releases are made by the Release workflow in GitHub
 Actions. Details in [`STACK.md`](STACK.md), Commands.
 
 ## Documents
