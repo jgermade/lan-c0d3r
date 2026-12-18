@@ -102,9 +102,9 @@ jobs:
       matrix:
         include:
           - target: aarch64-unknown-linux-musl
-            archive: lan-coders-linux-arm64
+            archive: lan-c0d3r-linux-arm64
           - target: x86_64-unknown-linux-musl
-            archive: lan-coders-linux-amd64
+            archive: lan-c0d3r-linux-amd64
     steps:
       - uses: actions/checkout@v7
         with:

@@ -98,13 +98,13 @@ jobs:
         working-directory: target/dist
         run: |
           cp ../../setup.sh .
-          sha256sum lan-coders-*.tar.gz setup.sh > SHA256SUMS
+          sha256sum lan-c0d3r-*.tar.gz setup.sh > SHA256SUMS
           cat SHA256SUMS
 
       - uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
-            target/dist/lan-coders-*.tar.gz
+            target/dist/lan-c0d3r-*.tar.gz
             target/dist/setup.sh
 
       - name: GitHub release
@@ -112,12 +112,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PRERELEASE: ${{ inputs.prerelease }}
         run: |
-          set -- target/dist/lan-coders-*.tar.gz target/dist/setup.sh target/dist/SHA256SUMS
+          set -- target/dist/lan-c0d3r-*.tar.gz target/dist/setup.sh target/dist/SHA256SUMS
           if [ "$PRERELEASE" = "true" ]; then set -- "$@" --prerelease; fi
           gh release create "v$VERSION" "$@" \
             --repo "$GITHUB_REPOSITORY" --title "v$VERSION" --generate-notes --verify-tag
 
-  # The one-line install, `curl -fsSL https://jgermade.github.io/lan-coders/setup.sh | sh`,
+  # The one-line install, `curl -fsSL https://jgermade.github.io/lan-c0d3r/setup.sh | sh`,
   # gets this release's setup.sh: never main's, which may be ahead of every release.
   pages:
     name: setup.sh on GitHub Pages
@@ -150,10 +150,10 @@ jobs:
           <html lang="en">
           <meta charset="utf-8">
           <meta name="viewport" content="width=device-width, initial-scale=1">
-          <title>lan-coders</title>
-          <h1>lan-coders</h1>
+          <title>lan-c0d3r</title>
+          <h1>lan-c0d3r</h1>
           <p>On the gateway (Linux with systemd, such as Raspberry Pi OS Lite, 64-bit):</p>
-          <pre>curl -fsSL https://jgermade.github.io/lan-coders/setup.sh | sh</pre>
+          <pre>curl -fsSL https://jgermade.github.io/lan-c0d3r/setup.sh | sh</pre>
           <p><a href="setup.sh">setup.sh</a>, from release v$VERSION ·
           <a href="https://github.com/${GITHUB_REPOSITORY}">${GITHUB_REPOSITORY}</a></p>
           HTML

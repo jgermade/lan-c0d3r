@@ -1,4 +1,4 @@
-// Client for the lan-coders HTTP API. Responses are checked, not trusted:
+// Client for the lan-c0d3r HTTP API. Responses are checked, not trusted:
 // a shape the UI does not expect fails loudly here instead of rendering
 // half a page.
 
@@ -76,6 +76,15 @@ export type KeepAwake =
   | { method: "caffeinate"; caffeinate: string }
   | { method: "systemd_inhibit"; inhibit: string; what: InhibitWhat }
 
+/** Remote desktop (VNC / RDP) listeners observed during detection. */
+export interface ScreenInfo {
+  vnc_5900: boolean
+  vnc_5900_ipv6: boolean
+  vnc_other_ports: number[]
+  rdp_3389: boolean
+  session_type: string | null
+}
+
 /** What detection found on a machine. */
 export interface Capabilities {
   detected_at: number
@@ -97,6 +106,8 @@ export interface Capabilities {
   /** The UTF-8 locale sessions get as `LANG`. */
   locale: string | null
   keep_awake: KeepAwake | null
+  /** Remote desktop listeners found during detection; null if not checked yet. */
+  screen: ScreenInfo | null
 }
 
 export interface SshSummary {
@@ -132,6 +143,12 @@ export interface Rotation {
   warning: string | null
 }
 
+export interface ScreenSetupScript {
+  path: string
+  run_command: string
+  script: string
+}
+
 export interface Machine {
   id: number
   name: string
@@ -142,6 +159,7 @@ export interface Machine {
   power_method: PowerMethod
   wol_target: string | null
   wol_port: number | null
+  color: string | null
   created_at: number
   updated_at: number
   status: MachineStatus
@@ -158,6 +176,7 @@ export interface MachineInput {
   power_method?: PowerMethod
   wol_target?: string | null
   wol_port?: number | null
+  color?: string | null
 }
 
 export interface WakeReport {
@@ -244,11 +263,13 @@ export interface ProfileInput {
 export interface NewSession {
   name: string
   profile?: number | null
-  /** Where it starts; by default the profile's folder, or `~`. */
+  /** Where it starts; by default the profile's folder, or `~/c0d3r`. */
   folder?: string | null
+  /** Override `--remote-control` for supported agent profiles. */
+  remote_control?: boolean
 }
 
-/** The session names lan-coders makes and accepts (the server checks too). */
+/** The session names lan-c0d3r makes and accepts (the server checks too). */
 export const SESSION_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/
 export const SESSION_NAME_RULE =
   "a letter or digit, then up to 39 letters, digits, _ or -"
@@ -281,7 +302,7 @@ export class ApiError extends Error {
   }
 }
 
-/** The codes that mean this browser must sign in (or set lan-coders up) again. */
+/** The codes that mean this browser must sign in (or set lan-c0d3r up) again. */
 export const SIGNED_OUT_CODES: readonly string[] = ["signed_out", "setup_required"]
 
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>
@@ -386,13 +407,29 @@ function parseKeepAwake(value: unknown): KeepAwake | null {
   fail("keep_awake has an unknown method")
 }
 
+function parseScreenInfo(value: unknown): ScreenInfo | null {
+  if (value === null || value === undefined) return null
+  if (!isObject(value)) fail("screen is not an object")
+  const ports = value.vnc_other_ports
+  if (!Array.isArray(ports) || !ports.every((p): p is number => typeof p === "number" && Number.isInteger(p))) {
+    fail("vnc_other_ports is not a list of integers")
+  }
+  return {
+    vnc_5900: field(value, "vnc_5900", isBoolean, "a boolean"),
+    vnc_5900_ipv6: field(value, "vnc_5900_ipv6", isBoolean, "a boolean"),
+    vnc_other_ports: ports,
+    rdp_3389: field(value, "rdp_3389", isBoolean, "a boolean"),
+    session_type: field(value, "session_type", orNull(isString), "a string or null"),
+  }
+}
+
 export function parseCapabilities(value: unknown): Capabilities | null {
   if (value === null) return null
   if (!isObject(value)) fail("capabilities is not an object")
   const tools = value.tools
   if (!isObject(tools)) fail("tools is not an object")
   const text = (name: string) => field(value, name, orNull(isString), "a string or null")
-  // Absent from what was detected before lan-coders looked for it.
+  // Absent from what was detected before lan-c0d3r looked for it.
   const locale = value.locale ?? null
   if (!orNull(isString)(locale)) fail("locale is not a string or null")
   return {
@@ -417,7 +454,22 @@ export function parseCapabilities(value: unknown): Capabilities | null {
     sleep: parseSleep(value.sleep ?? null),
     locale,
     keep_awake: parseKeepAwake(value.keep_awake ?? null),
+    screen: parseScreenInfo(value.screen ?? null),
   }
+}
+
+function parseScreenSetupScript(value: unknown): ScreenSetupScript {
+  if (!isObject(value)) fail("screen setup script is not an object")
+  return {
+    path: field(value, "path", isString, "a string"),
+    run_command: field(value, "run_command", isString, "a string"),
+    script: field(value, "script", isString, "a string"),
+  }
+}
+
+function parseWayvncService(value: unknown): { path: string } {
+  if (!isObject(value)) fail("wayvnc service response is not an object")
+  return { path: field(value, "path", isString, "a string") }
 }
 
 export function parseSshSummary(value: unknown): SshSummary {
@@ -493,6 +545,7 @@ export function parseMachine(value: unknown): Machine {
     power_method: field(value, "power_method", isPowerMethod, "wol or none"),
     wol_target: field(value, "wol_target", orNull(isString), "a string or null"),
     wol_port: field(value, "wol_port", orNull(isNumber), "a number or null"),
+    color: value.color === undefined ? null : field(value, "color", orNull(isString), "a string or null"),
     created_at: field(value, "created_at", isNumber, "a number"),
     updated_at: field(value, "updated_at", isNumber, "a number"),
     status: parseStatus(value.status),
@@ -693,7 +746,7 @@ export interface Api {
   getMachine(id: number): Promise<Machine>
   createMachine(input: MachineInput): Promise<Machine>
   updateMachine(id: number, input: MachineInput): Promise<Machine>
-  /** With `removeLine`, lan-coders' line is removed from the machine first. */
+  /** With `removeLine`, lan-c0d3r' line is removed from the machine first. */
   deleteMachine(id: number, removeLine?: boolean): Promise<void>
   wakeMachine(id: number): Promise<WakeReport>
   checkMachine(id: number): Promise<Machine>
@@ -703,6 +756,12 @@ export interface Api {
   /** Pins the fetched host key; `fingerprint` is the one the user compared. */
   pinHostKey(id: number, fingerprint: string): Promise<Enrollment>
   detect(id: number): Promise<Enrollment>
+  /** Returns the reviewed x11vnc systemd setup script without writing to the host. */
+  getScreenSetupScript(id: number): Promise<ScreenSetupScript>
+  /** Copies the reviewed x11vnc setup script to the host (`0600`, no symlinks). */
+  stageScreenSetupScript(id: number): Promise<ScreenSetupScript>
+  /** Creates and enables `~/.config/systemd/user/wayvnc.service` (no `sudo`). */
+  enableWayvncService(id: number): Promise<{ path: string }>
   /** Starts installing tmux with the machine's Homebrew; returns the live status and log. */
   installTmux(id: number): Promise<TmuxInstall>
   /** The latest tmux installation status and log for a machine, or null if none ran. */
@@ -726,7 +785,7 @@ export interface Api {
   updateProfile(id: number, input: ProfileInput): Promise<Profile>
   /** Built-in profiles cannot be deleted (409 `builtin_profile`). */
   deleteProfile(id: number): Promise<void>
-  /** Puts a built-in profile back as lan-coders ships it. */
+  /** Puts a built-in profile back as lan-c0d3r ships it. */
   resetProfile(id: number): Promise<Profile>
   /** Whether this browser is signed in, and the gateway's clock. */
   authState(): Promise<AuthState>
@@ -766,7 +825,7 @@ export interface Api {
   /** Reconnects with the new key; 409 `key_refused` if the server does not take it. */
   tryTunnelKey(): Promise<TunnelView>
   discardTunnelKey(): Promise<TunnelView>
-  /** Called when a request finds this browser signed out (or lan-coders not set up). */
+  /** Called when a request finds this browser signed out (or lan-c0d3r not set up). */
   onSignedOut(listener: () => void): () => void
 }
 
@@ -802,13 +861,21 @@ export function createApi(rawFetch: Fetch = browserFetch): Api {
     pinHostKey: (id, fingerprint) =>
       call("POST", `${machine(id)}/ssh/pin`, parseEnrollment, { fingerprint }),
     detect: (id) => call("POST", `${machine(id)}/ssh/detect`, parseEnrollment),
+    getScreenSetupScript: (id) => call("GET", `${machine(id)}/screen/setup-script`, parseScreenSetupScript),
+    stageScreenSetupScript: (id) => call("POST", `${machine(id)}/screen/setup-script`, parseScreenSetupScript),
+    enableWayvncService: (id) => call("POST", `${machine(id)}/screen/wayvnc-service`, parseWayvncService),
     installTmux: (id) => call("POST", `${machine(id)}/ssh/install-tmux`, parseTmuxInstall),
     getTmuxInstall: (id) => call("GET", `${machine(id)}/ssh/install-tmux`, parseOptionalTmuxInstall),
     rotateKey: (id) => call("POST", `${machine(id)}/ssh/rotate`, parseRotation),
     resetKey: (id) => call("POST", `${machine(id)}/ssh/reset`, parseEnrollment),
     listSessions: (id) => call("GET", `${machine(id)}/sessions`, parseSessions),
-    createSession: (id, { name, profile = null, folder = null }) =>
-      call("POST", `${machine(id)}/sessions`, parseSession, { name, profile, folder }),
+    createSession: (id, { name, profile = null, folder = null, remote_control }) =>
+      call(
+        "POST",
+        `${machine(id)}/sessions`,
+        parseSession,
+        remote_control === undefined ? { name, profile, folder } : { name, profile, folder, remote_control },
+      ),
     killSession: (id, name) => call("DELETE", session(id, name), nothing),
     restartSession: (id, name) => call("POST", `${session(id, name)}/restart`, nothing),
     setSessionRemoteControl: (id, name, enabled) =>

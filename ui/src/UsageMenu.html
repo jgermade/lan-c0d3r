@@ -1,16 +1,25 @@
 <script :setup="{ api, machine, session }">
   // Native popover showing Antigravity CLI account quota usage on `machine`.
+  const REFRESH_MS = 10 * 60 * 1000
   const popId = `usage-pop-${machine}-${session}`
   let busy = false
   let usage = null
   let error = ""
+  let lastLoadedAt = 0
+  let gone = false
+  let timer = null
 
   const load = async () => {
+    if (busy || gone) return
     busy = true
     error = ""
     try {
-      usage = await api.machineUsage(machine)
+      const next = await api.machineUsage(machine)
+      if (gone) return
+      usage = next
+      lastLoadedAt = Date.now()
     } catch (failure) {
+      if (gone) return
       error = failure.message
     } finally {
       busy = false
@@ -18,8 +27,27 @@
   }
 
   const onToggle = (event) => {
-    if (event.newState === "open") load()
+    if (event.newState === "open" && (!usage || Date.now() - lastLoadedAt > 60_000)) {
+      load()
+    }
   }
+
+  $attached(() => {
+    gone = false
+    if (!usage) load()
+    timer = setInterval(() => {
+      if (!document.hidden) load()
+    }, REFRESH_MS)
+  })
+  $detached(() => {
+    clearInterval(timer)
+    timer = null
+  })
+  $destroyed(() => {
+    gone = true
+    clearInterval(timer)
+    timer = null
+  })
 
   $: if (machine && session) {
     const pop = $self(".lc-popover")
@@ -49,15 +77,28 @@
     return remHours ? `resets in ${days}d ${remHours}h` : `resets in ${days}d`
   }
 
-  const lowestPercent = () => {
-    if (!usage?.groups?.length) return null
-    let min = 100
+  const summary = () => {
+    let fiveHour = null
+    let weekly = null
+    if (!usage?.groups?.length) return { fiveHour, weekly }
     for (const g of usage.groups) {
       for (const b of g.buckets) {
-        if (b.remaining_percent < min) min = b.remaining_percent
+        if (b.window === "5h") {
+          fiveHour = fiveHour === null ? b.remaining_percent : Math.min(fiveHour, b.remaining_percent)
+        } else if (b.window === "weekly") {
+          weekly = weekly === null ? b.remaining_percent : Math.min(weekly, b.remaining_percent)
+        }
       }
     }
-    return min
+    return { fiveHour, weekly }
+  }
+
+  const triggerTitle = () => {
+    const { fiveHour, weekly } = summary()
+    if (fiveHour === null && weekly === null) return "Antigravity CLI quota usage"
+    const a = fiveHour !== null ? `${fiveHour}%` : "—"
+    const b = weekly !== null ? `${weekly}%` : "—"
+    return `Antigravity quota — 5h: ${a} · Weekly: ${b}`
   }
 </script>
 
@@ -67,15 +108,20 @@
     class="toggle"
     :style="`anchor-name: --usage-trigger-${machine}-${session}`"
     :popovertarget="popId"
-    title="Antigravity CLI quota usage"
+    :title="triggerTitle()"
+    aria-label="Antigravity CLI quota usage"
   >
     <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <path d="M4 14.5A7 7 0 1116 14.5" />
       <path d="M10 11l3-3.5" />
       <circle cx="10" cy="11.5" r="1.25" fill="currentColor" stroke="none" />
     </svg>
-    <span class="label">Usage</span>
-    <span :if="lowestPercent() !== null" class="pct-chip" :data-tone="tone(lowestPercent())">{{ lowestPercent() }}%</span>
+    <span :if="summary().fiveHour !== null || summary().weekly !== null" class="pct-pair">
+      <span class="pct-chip" :data-tone="summary().fiveHour !== null ? tone(summary().fiveHour) : 'muted'">{{ summary().fiveHour !== null ? `${summary().fiveHour}%` : "—" }}</span>
+      <span class="pct-sep" aria-hidden="true">/</span>
+      <span class="pct-chip" :data-tone="summary().weekly !== null ? tone(summary().weekly) : 'muted'">{{ summary().weekly !== null ? `${summary().weekly}%` : "—" }}</span>
+    </span>
+    <span :else class="pct-chip" data-tone="muted">{{ busy ? "…" : "—" }}</span>
   </button>
 
   <div
@@ -143,11 +189,22 @@
     height: 0.875rem;
     color: #94a3b8;
   }
+  .pct-pair {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.25rem;
+  }
+  .pct-sep {
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    color: #64748b;
+  }
   .pct-chip {
     font-family: var(--font-mono);
     font-size: 0.6875rem;
     font-weight: 600;
   }
+  .pct-chip[data-tone="muted"] { color: #64748b; }
   .pct-chip[data-tone="ok"], strong[data-tone="ok"] { color: #4ade80; }
   .pct-chip[data-tone="warn"], strong[data-tone="warn"] { color: #fbbf24; }
   .pct-chip[data-tone="bad"], strong[data-tone="bad"] { color: #f87171; }

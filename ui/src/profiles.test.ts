@@ -191,7 +191,7 @@ describe("the profile form", () => {
       error: { field: "env", message: expect.any(String) },
     })
     const blank = inputFromProfileForm({ ...emptyProfileForm(), name: " x ", program: " y ", folder: " " })
-    expect(blank).toMatchObject({ input: { name: "x", program: "y", folder: "~", args: [], env: {} } })
+    expect(blank).toMatchObject({ input: { name: "x", program: "y", folder: "~/c0d3r", args: [], env: {} } })
   })
 })
 
@@ -217,13 +217,19 @@ describe("profiles on a machine", () => {
   })
 
   it("suggest session names", () => {
-    expect(nameBase(null)).toBe("main")
-    expect(nameBase(claude())).toBe("claude")
-    const named = (name: string) => parseProfile(profileJson({ builtin: null, name }))
-    expect(nameBase(named("Code Review (fast)"))).toBe("code-review-fast")
-    expect(nameBase(named("__ñandú__"))).toBe("and")
-    expect(nameBase(named("¡¡¡"))).toBe("agent")
-    expect(nameBase(named("x".repeat(40))).length).toBe(30)
+    const agy = parseProfile(profileJson({ builtin: "agy", name: "Antigravity CLI", program: "agy", folder: "~/c0d3r" }))
+    expect(nameBase(null)).toBe("sh")
+    expect(nameBase(null, "~/c0d3r")).toBe("sh-c0d3r")
+    expect(nameBase(null, "~")).toBe("sh-home")
+    expect(nameBase(null, "/")).toBe("sh-root")
+    expect(nameBase(agy)).toBe("ag-c0d3r")
+    expect(nameBase(claude())).toBe("cc-home")
+    expect(nameBase(claude(), "~/c0d3r/lan-c0d3r/")).toBe("cc-lan-c0d3r")
+    const named = (name: string) => parseProfile(profileJson({ builtin: null, name, folder: "~/c0d3r" }))
+    expect(nameBase(named("Code Review (fast)"))).toBe("code-review-fast-c0d3r")
+    expect(nameBase(named("__ñandú__"))).toBe("and-c0d3r")
+    expect(nameBase(named("¡¡¡"))).toBe("agent-c0d3r")
+    expect(nameBase(named("x".repeat(40)), "~/".concat("y".repeat(40))).length).toBeLessThanOrEqual(34)
   })
 })
 

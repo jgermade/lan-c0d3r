@@ -20,7 +20,7 @@ DEV_DATA ?= .tmp/dev-data
 DEV_LISTEN ?= 127.0.0.1:8443
 DEV_UI_PORT ?= 5173
 DEV_FLAGS = --data-dir $(DEV_DATA) --listen $(DEV_LISTEN)
-BINARY = ./target/debug/lan-coders
+BINARY = ./target/debug/lan-c0d3r
 # `make test-setup`: the two test releases it installs, one after the other, and sudo
 # unless this is root already.
 SETUP_TEST = target/setup-test/releases
@@ -39,7 +39,7 @@ ui:
 	npm --prefix ui run build
 
 # Without a UI build, build.rs embeds a placeholder page: refuse that here.
-test build: export LAN_CODERS_REQUIRE_UI = 1
+test build: export LAN_C0D3R_REQUIRE_UI = 1
 
 test: ui
 	npm --prefix ui test
@@ -86,7 +86,7 @@ build: ui
 		cargo zigbuild --release --locked --target $$target || exit 1; \
 	done
 
-# lan-coders-linux-arm64.tar.gz and lan-coders-linux-amd64.tar.gz: the names the
+# lan-c0d3r-linux-arm64.tar.gz and lan-c0d3r-linux-amd64.tar.gz: the names the
 # release workflow publishes.
 dist: build
 	@mkdir -p target/dist
@@ -96,6 +96,6 @@ dist: build
 			x86_64-*-linux-*) name=linux-amd64 ;; \
 			*) echo "no archive name for $$target" >&2; exit 1 ;; \
 		esac; \
-		tar -C target/$$target/release -czf target/dist/lan-coders-$$name.tar.gz lan-coders || exit 1; \
-		echo "target/dist/lan-coders-$$name.tar.gz"; \
+		tar -C target/$$target/release -czf target/dist/lan-c0d3r-$$name.tar.gz lan-c0d3r || exit 1; \
+		echo "target/dist/lan-c0d3r-$$name.tar.gz"; \
 	done

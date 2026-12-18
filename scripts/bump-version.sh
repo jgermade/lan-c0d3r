@@ -1,5 +1,5 @@
 #!/bin/sh
-# Sets lan-coders' version, in crates/lan-coders/Cargo.toml and Cargo.lock (the
+# Sets lan-c0d3r' version, in crates/lan-c0d3r/Cargo.toml and Cargo.lock (the
 # only places it is written; the binary reads it at build time), and prints it.
 #
 # Usage: scripts/bump-version.sh major|minor|patch|<x.y.z>
@@ -8,7 +8,7 @@
 set -eu
 
 cd "$(dirname "$0")/.."
-manifest=crates/lan-coders/Cargo.toml
+manifest=crates/lan-c0d3r/Cargo.toml
 lock=Cargo.lock
 
 # The package's own version: the first `version = "x.y.z"` line of its manifest.
@@ -49,10 +49,10 @@ replace "$manifest" -v old="$current" -v new="$new" '
 	!done && $0 == "version = \"" old "\"" { print "version = \"" new "\""; done = 1; next }
 	{ print }'
 
-# The lock file's entry for the package: its `version` line follows `name = "lan-coders"`.
+# The lock file's entry for the package: its `version` line follows `name = "lan-c0d3r"`.
 # shellcheck disable=SC2016 # an awk program
 replace "$lock" -v new="$new" '
-	$0 == "name = \"lan-coders\"" { print; found = 1; next }
+	$0 == "name = \"lan-c0d3r\"" { print; found = 1; next }
 	found && /^version = / { print "version = \"" new "\""; found = 0; next }
 	{ found = 0; print }'
 

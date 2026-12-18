@@ -12,6 +12,24 @@ import type {
   ToolName,
 } from "./api"
 
+export const MACHINE_COLORS = [
+  "#6366f1",
+  "#0ea5e9",
+  "#10b981",
+  "#f59e0b",
+  "#f97316",
+  "#ef4444",
+  "#ec4899",
+  "#8b5cf6",
+] as const
+
+/** The machine's chosen accent color, or a stable palette color based on its id. */
+export function machineColor(machine: Pick<Machine, "id" | "color"> | null | undefined): string {
+  if (!machine) return MACHINE_COLORS[0]
+  if (machine.color) return machine.color
+  return MACHINE_COLORS[Math.abs(machine.id - 1) % MACHINE_COLORS.length]
+}
+
 /** The form's fields, as the inputs hold them: all text. */
 export interface MachineForm {
   name: string
@@ -22,6 +40,7 @@ export interface MachineForm {
   power_method: PowerMethod
   wol_target: string
   wol_port: string
+  color: string
 }
 
 export interface FieldError {
@@ -39,6 +58,7 @@ export function emptyForm(): MachineForm {
     power_method: "wol",
     wol_target: "",
     wol_port: "",
+    color: "",
   }
 }
 
@@ -52,6 +72,7 @@ export function formFromMachine(machine: Machine): MachineForm {
     power_method: machine.power_method,
     wol_target: machine.wol_target ?? "",
     wol_port: machine.wol_port === null ? "" : String(machine.wol_port),
+    color: machine.color ?? "",
   }
 }
 
@@ -88,6 +109,7 @@ export function inputFromForm(form: MachineForm): { input: MachineInput } | { er
     power_method: form.power_method,
     wol_target: optional(form.wol_target),
     wol_port: wolPort,
+    color: optional(form.color),
   }
   if (sshPort !== null) input.ssh_port = sshPort
   return { input }
@@ -104,6 +126,7 @@ export function inputWith(machine: Machine, changes: Partial<MachineInput>): Mac
     power_method: machine.power_method,
     wol_target: machine.wol_target,
     wol_port: machine.wol_port,
+    color: machine.color,
     ...changes,
   }
 }
@@ -265,7 +288,7 @@ export function toolSummary(capabilities: Capabilities): { found: string[]; miss
 /**
  * The command that installs tmux by hand: Homebrew's where the machine has
  * it (or is a Mac), else the package manager of the Linux distributions
- * lan-coders recognizes; null for others.
+ * lan-c0d3r recognizes; null for others.
  */
 export function tmuxCommand(capabilities: Capabilities): string | null {
   if (capabilities.tools.brew || capabilities.os === "macos") return "brew install tmux"
@@ -273,12 +296,12 @@ export function tmuxCommand(capabilities: Capabilities): string | null {
   const name = (capabilities.os_name ?? "").toLowerCase()
   if (/debian|ubuntu|raspbian|mint|pop!_os|elementary/.test(name)) return "sudo apt install tmux"
   if (/fedora|red hat|centos|rocky|alma/.test(name)) return "sudo dnf install tmux"
-  if (/arch|manjaro|endeavour/.test(name)) return "sudo pacman -S tmux"
+  if (/arch|manjaro|endeavour|cachy/.test(name)) return "sudo pacman -S tmux"
   return null
 }
 
 /**
- * Whether lan-coders can install tmux on the machine itself: SSH works,
+ * Whether lan-c0d3r can install tmux on the machine itself: SSH works,
  * tmux is missing, and detection found Homebrew (it never uses sudo).
  */
 export function canInstallTmux(machine: Machine): boolean {
@@ -302,20 +325,20 @@ export function capabilityNotes(capabilities: Capabilities): string[] {
     )
   }
   if (!capabilities.sleep && capabilities.os === "linux") {
-    notes.push("To let lan-coders suspend it, allow `systemctl suspend` in sudoers (see docs/machine-setup.md).")
+    notes.push("To let lan-c0d3r suspend it, allow `systemctl suspend` in sudoers (see docs/machine-setup.md).")
   }
   return notes
 }
 
-/** Why lan-coders cannot put the machine to sleep, or null if it can. */
+/** Why lan-c0d3r cannot put the machine to sleep, or null if it can. */
 export function sleepBlocker(machine: Machine): string | null {
   if (machine.ssh.state !== "ready") return "set up SSH first"
   const capabilities = machine.ssh.capabilities
-  if (!capabilities) return "test the connection first, so lan-coders knows how"
+  if (!capabilities) return "test the connection first, so lan-c0d3r knows how"
   if (!capabilities.sleep) {
     return capabilities.os === "linux"
       ? "allow `systemctl suspend` in sudoers, then test again"
-      : "lan-coders knows no way to put it to sleep"
+      : "lan-c0d3r knows no way to put it to sleep"
   }
   return null
 }

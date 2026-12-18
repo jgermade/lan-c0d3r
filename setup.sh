@@ -1,18 +1,18 @@
 #!/bin/sh
-# Install, update or uninstall lan-coders on a Linux gateway with systemd,
+# Install, update or uninstall lan-c0d3r on a Linux gateway with systemd,
 # such as a Raspberry Pi Zero 2 W with Raspberry Pi OS Lite (64-bit).
 #
-#   curl -fsSL https://jgermade.github.io/lan-coders/setup.sh | sh
-#   curl -fsSL https://jgermade.github.io/lan-coders/setup.sh | sh -s -- update
-#   curl -fsSL https://jgermade.github.io/lan-coders/setup.sh | sh -s -- uninstall
-#   wget -qO- https://jgermade.github.io/lan-coders/setup.sh | sh     # without curl
+#   curl -fsSL https://jgermade.github.io/lan-c0d3r/setup.sh | sh
+#   curl -fsSL https://jgermade.github.io/lan-c0d3r/setup.sh | sh -s -- update
+#   curl -fsSL https://jgermade.github.io/lan-c0d3r/setup.sh | sh -s -- uninstall
+#   wget -qO- https://jgermade.github.io/lan-c0d3r/setup.sh | sh     # without curl
 #
 # It installs one binary from a GitHub release, checked against the release's
 # SHA256SUMS and run once before it replaces anything, as the systemd service
-# lan-coders, run by a user of its own. Then it prints the single-use link to
+# lan-c0d3r, run by a user of its own. Then it prints the single-use link to
 # the first-run setup, which happens in the browser: the authenticator, and
 # later the tunnel. With no command and a terminal to ask on, it asks what to
-# do when it finds lan-coders installed; with nobody to ask it installs, or
+# do when it finds lan-c0d3r installed; with nobody to ask it installs, or
 # updates.
 #
 # Everything is a function and the last line calls `main`, so a download that
@@ -20,28 +20,28 @@
 
 set -eu
 
-REPO="jgermade/lan-coders"
-SETUP_URL="https://jgermade.github.io/lan-coders/setup.sh"
-BIN="/usr/local/bin/lan-coders"
-UNIT="/etc/systemd/system/lan-coders.service"
-OPTIONS_FILE="/etc/default/lan-coders"
-DATA_DIR="/var/lib/lan-coders"
+REPO="jgermade/lan-c0d3r"
+SETUP_URL="https://jgermade.github.io/lan-c0d3r/setup.sh"
+BIN="/usr/local/bin/lan-c0d3r"
+UNIT="/etc/systemd/system/lan-c0d3r.service"
+OPTIONS_FILE="/etc/default/lan-c0d3r"
+DATA_DIR="/var/lib/lan-c0d3r"
 # The data and the binary from before the last update, in case it goes wrong.
 BACKUP="$DATA_DIR/before-update"
-SERVICE_USER="lan-coders"
+SERVICE_USER="lan-c0d3r"
 DEFAULT_PORT=8443
 TMP=""
 
 usage() {
 	cat <<EOF
-lan-coders setup: install, update or uninstall lan-coders.
+lan-c0d3r setup: install, update or uninstall lan-c0d3r.
 
 Usage:
   curl -fsSL $SETUP_URL | sh -s -- [command] [options]
   sh setup.sh [command] [options]
 
 Commands:
-  install      Install the latest release as the service lan-coders, and print
+  install      Install the latest release as the service lan-c0d3r, and print
                the link to its first-run setup. When it is installed already,
                update it.
   update       Update to the latest release. If the new version does not
@@ -51,7 +51,7 @@ Commands:
                $DATA_DIR unless --purge.
   help         Show this text.
 
-With no command, the script asks what to do when it finds lan-coders
+With no command, the script asks what to do when it finds lan-c0d3r
 installed. With nobody to ask, it installs or updates.
 
 Options:
@@ -62,16 +62,16 @@ Options:
                      its hostname and <hostname>.local. Repeat for more.
                      --port and --name replace the options in
                      $OPTIONS_FILE.
-  --purge            With uninstall: first remove lan-coders' line from each
+  --purge            With uninstall: first remove lan-c0d3r' line from each
                      machine's authorized_keys (it asks), then delete the data
                      (the machines' keys, the authenticator's secret, the
-                     tunnel's key), the options and the user lan-coders.
+                     tunnel's key), the options and the user lan-c0d3r.
   -y, --yes          Do not ask. With uninstall --purge, delete the data even
                      where a machine's line could not be removed.
   -h, --help         Show this text.
 
 Environment:
-  LAN_CODERS_DOWNLOAD_URL  A directory holding lan-coders-linux-<arch>.tar.gz
+  LAN_C0D3R_DOWNLOAD_URL  A directory holding lan-c0d3r-linux-<arch>.tar.gz
                            and SHA256SUMS, used instead of GitHub's release:
                            an https:// mirror, or file:// for a build of your
                            own (make dist).
@@ -79,9 +79,9 @@ EOF
 }
 
 say() { printf '%s\n' "$*"; }
-warn() { printf 'lan-coders setup: warning: %s\n' "$*" >&2; }
+warn() { printf 'lan-c0d3r setup: warning: %s\n' "$*" >&2; }
 die() {
-	printf 'lan-coders setup: error: %s\n' "$*" >&2
+	printf 'lan-c0d3r setup: error: %s\n' "$*" >&2
 	exit 1
 }
 need() { command -v "$1" >/dev/null 2>&1; }
@@ -167,14 +167,14 @@ confirm() {
 
 # The release asset's suffix for this machine.
 detect_target() {
-	[ "$(uname -s)" = Linux ] || die "lan-coders runs on a Linux gateway, and this is $(uname -s)"
+	[ "$(uname -s)" = Linux ] || die "lan-c0d3r runs on a Linux gateway, and this is $(uname -s)"
 	case "$(uname -m)" in
 	aarch64 | arm64) TARGET=linux-arm64 ;;
 	x86_64 | amd64) TARGET=linux-amd64 ;;
 	armv6l | armv7l | armhf)
-		die "this system runs a 32-bit kernel: lan-coders needs a 64-bit one, such as Raspberry Pi OS (64-bit)"
+		die "this system runs a 32-bit kernel: lan-c0d3r needs a 64-bit one, such as Raspberry Pi OS (64-bit)"
 		;;
-	*) die "there is no lan-coders build for $(uname -m)" ;;
+	*) die "there is no lan-c0d3r build for $(uname -m)" ;;
 	esac
 }
 
@@ -188,7 +188,7 @@ check_version() {
 }
 
 # Sets TAG and BASE: which release, and where its files are. With
-# LAN_CODERS_DOWNLOAD_URL there is no tag to ask GitHub about, unless
+# LAN_C0D3R_DOWNLOAD_URL there is no tag to ask GitHub about, unless
 # --version names one, and the version is whatever the binary says.
 resolve_release() {
 	TAG=""
@@ -197,11 +197,11 @@ resolve_release() {
 		check_version "$VERSION"
 		TAG="v$VERSION"
 	fi
-	if [ -n "${LAN_CODERS_DOWNLOAD_URL:-}" ]; then
-		BASE=${LAN_CODERS_DOWNLOAD_URL%/}
+	if [ -n "${LAN_C0D3R_DOWNLOAD_URL:-}" ]; then
+		BASE=${LAN_C0D3R_DOWNLOAD_URL%/}
 		case "$BASE" in
 		https://* | file:///*) ;;
-		*) die "LAN_CODERS_DOWNLOAD_URL must be an https:// or file:/// address" ;;
+		*) die "LAN_C0D3R_DOWNLOAD_URL must be an https:// or file:/// address" ;;
 		esac
 		return
 	fi
@@ -214,16 +214,16 @@ resolve_release() {
 		case "$TAG" in
 		v[0-9]*) check_version "${TAG#v}" ;;
 		*)
-			die "there is no release of lan-coders yet. For a pre-release, pass --version (see https://github.com/$REPO/releases)"
+			die "there is no release of lan-c0d3r yet. For a pre-release, pass --version (see https://github.com/$REPO/releases)"
 			;;
 		esac
 	fi
 	BASE="https://github.com/$REPO/releases/download/$TAG"
 }
 
-# "0.2.0" for a lan-coders binary, or nothing.
+# "0.2.0" for a lan-c0d3r binary, or nothing.
 version_of() {
-	"$1" --version </dev/null 2>/dev/null | awk '$1 == "lan-coders" { print $2; exit }'
+	"$1" --version </dev/null 2>/dev/null | awk '$1 == "lan-c0d3r" { print $2; exit }'
 }
 
 # newer A B: true when version A comes after version B.
@@ -260,8 +260,8 @@ expected_sum() {
 # Downloads the archive, checks it against SHA256SUMS, unpacks it and runs
 # the binary once. Sets NEW, the binary, and NEW_VERSION.
 fetch_release() {
-	asset="lan-coders-$TARGET.tar.gz"
-	say "Downloading lan-coders ${TAG:+$TAG }for $TARGET..."
+	asset="lan-c0d3r-$TARGET.tar.gz"
+	say "Downloading lan-c0d3r ${TAG:+$TAG }for $TARGET..."
 	fetch "$BASE/$asset" "$TMP/$asset" || die "could not download $BASE/$asset${TAG:+
 Release $TAG may have no build for $TARGET: see https://github.com/$REPO/releases/tag/$TAG}"
 
@@ -271,30 +271,30 @@ Release $TAG may have no build for $TARGET: see https://github.com/$REPO/release
 	[ "$got" = "$want" ] || die "$asset does not match its checksum (expected $want, got $got)"
 
 	mkdir "$TMP/new"
-	tar -xzf "$TMP/$asset" -C "$TMP/new" lan-coders 2>/dev/null ||
-		die "$asset has no lan-coders binary in it"
-	NEW="$TMP/new/lan-coders"
+	tar -xzf "$TMP/$asset" -C "$TMP/new" lan-c0d3r 2>/dev/null ||
+		die "$asset has no lan-c0d3r binary in it"
+	NEW="$TMP/new/lan-c0d3r"
 	chmod 755 "$NEW"
 	# Run before it replaces anything: a binary this system cannot run must
 	# not take the place of one that works.
 	if ! "$NEW" --version </dev/null >"$TMP/version" 2>"$TMP/error"; then
-		die "the downloaded lan-coders does not run on this system:
+		die "the downloaded lan-c0d3r does not run on this system:
 $(cat "$TMP/error")"
 	fi
-	NEW_VERSION=$(awk '$1 == "lan-coders" { print $2; exit }' "$TMP/version")
-	[ -n "$NEW_VERSION" ] || die "the downloaded binary is not lan-coders: $(cat "$TMP/version")"
+	NEW_VERSION=$(awk '$1 == "lan-c0d3r" { print $2; exit }' "$TMP/version")
+	[ -n "$NEW_VERSION" ] || die "the downloaded binary is not lan-c0d3r: $(cat "$TMP/version")"
 	if [ -n "$TAG" ] && [ "v$NEW_VERSION" != "$TAG" ]; then
-		die "the archive of $TAG holds lan-coders $NEW_VERSION"
+		die "the archive of $TAG holds lan-c0d3r $NEW_VERSION"
 	fi
 }
 
 installed() { [ -f "$UNIT" ]; }
 
 check_tools() {
-	has_systemd || die "lan-coders installs as a systemd service, and this system does not run systemd"
-	need curl || need wget || [ -n "${LAN_CODERS_DOWNLOAD_URL:-}" ] ||
-		die "curl or wget is needed to download lan-coders"
-	need tar || die "tar is needed to unpack lan-coders"
+	has_systemd || die "lan-c0d3r installs as a systemd service, and this system does not run systemd"
+	need curl || need wget || [ -n "${LAN_C0D3R_DOWNLOAD_URL:-}" ] ||
+		die "curl or wget is needed to download lan-c0d3r"
+	need tar || die "tar is needed to unpack lan-c0d3r"
 	need runuser || need setpriv || need su || die "runuser, setpriv or su is needed"
 }
 
@@ -305,7 +305,7 @@ ensure_user() {
 	[ -x "$shell" ] || shell=/sbin/nologin
 	[ -x "$shell" ] || shell=/bin/false
 	as_root useradd --system --user-group --home-dir "$DATA_DIR" --no-create-home \
-		--shell "$shell" --comment "lan-coders service" "$SERVICE_USER" ||
+		--shell "$shell" --comment "lan-c0d3r service" "$SERVICE_USER" ||
 		die "could not create the user $SERVICE_USER"
 	say "Created the user $SERVICE_USER."
 }
@@ -331,11 +331,11 @@ write_options() {
 	options="--listen 0.0.0.0:${PORT:-$DEFAULT_PORT}"
 	for name in $NAMES; do options="$options --name $name"; done
 	cat >"$TMP/options" <<EOF
-# Options for \`lan-coders serve\`, which the service lan-coders runs. After a
-# change: sudo systemctl restart lan-coders
+# Options for \`lan-c0d3r serve\`, which the service lan-c0d3r runs. After a
+# change: sudo systemctl restart lan-c0d3r
 #
 #   --listen ADDRESS  Where the HTTPS listener listens. A port below 1024 also
-#                     needs, from \`sudo systemctl edit lan-coders\`:
+#                     needs, from \`sudo systemctl edit lan-c0d3r\`:
 #                       [Service]
 #                       AmbientCapabilities=CAP_NET_BIND_SERVICE
 #                       CapabilityBoundingSet=CAP_NET_BIND_SERVICE
@@ -343,21 +343,21 @@ write_options() {
 #                     its hostname and <hostname>.local; repeat for more. A new
 #                     name makes a new certificate, with a new fingerprint.
 #
-# LAN_CODERS_LOG=debug logs every request.
-LAN_CODERS_OPTIONS="$options"
+# LAN_C0D3R_LOG=debug logs every request.
+LAN_C0D3R_OPTIONS="$options"
 EOF
 	as_root install -m 0644 "$TMP/options" "$OPTIONS_FILE"
 }
 
 # The unit, written on every install and update, so that its hardening
 # reaches gateways installed before. Type=notify: `systemctl start` returns
-# once lan-coders listens, and fails if it exits first.
+# once lan-c0d3r listens, and fails if it exits first.
 write_unit() {
 	cat >"$TMP/unit" <<EOF
-# Written by lan-coders' setup.sh: an update replaces it. For changes of
-# your own: sudo systemctl edit lan-coders
+# Written by lan-c0d3r' setup.sh: an update replaces it. For changes of
+# your own: sudo systemctl edit lan-c0d3r
 [Unit]
-Description=lan-coders: the LAN's coding-agent machines, from one gateway
+Description=lan-c0d3r: the LAN's coding-agent machines, from one gateway
 Documentation=https://github.com/$REPO
 Wants=network-online.target
 After=network-online.target
@@ -368,11 +368,11 @@ NotifyAccess=main
 User=$SERVICE_USER
 Group=$SERVICE_USER
 EnvironmentFile=-$OPTIONS_FILE
-ExecStart=$BIN serve --data-dir $DATA_DIR \$LAN_CODERS_OPTIONS
+ExecStart=$BIN serve --data-dir $DATA_DIR \$LAN_C0D3R_OPTIONS
 Restart=on-failure
 RestartSec=5
 TimeoutStartSec=60
-StateDirectory=lan-coders
+StateDirectory=lan-c0d3r
 StateDirectoryMode=0700
 UMask=0077
 
@@ -414,10 +414,10 @@ EOF
 # Starts the service (or restarts it), and waits until it listens. False,
 # with its last log lines, when it does not get there.
 start_service() {
-	as_root systemctl enable --quiet lan-coders
-	if as_root systemctl restart lan-coders; then return 0; fi
+	as_root systemctl enable --quiet lan-c0d3r
+	if as_root systemctl restart lan-c0d3r; then return 0; fi
 	if need journalctl; then
-		as_root journalctl -u lan-coders -n 15 --no-pager -o cat >&2 || true
+		as_root journalctl -u lan-c0d3r -n 15 --no-pager -o cat >&2 || true
 	fi
 	return 1
 }
@@ -428,27 +428,27 @@ print_setup_link() {
 	if ! as_service "$BIN" setup-url --data-dir "$DATA_DIR" </dev/null; then
 		say ""
 		say "This gateway kept the data of an earlier install. Sign in with a code from its"
-		say "authenticator, or start over: sudo -u $SERVICE_USER lan-coders totp reset"
+		say "authenticator, or start over: sudo -u $SERVICE_USER lan-c0d3r totp reset"
 	fi
 }
 
 next_steps() {
 	say ""
 	say "Commands on the gateway run as the service's user:"
-	say "  sudo -u $SERVICE_USER lan-coders setup-url     a new setup link"
-	say "  sudo -u $SERVICE_USER lan-coders totp reset    the authenticator is lost"
-	say "Options: $OPTIONS_FILE. Log: journalctl -u lan-coders"
+	say "  sudo -u $SERVICE_USER lan-c0d3r setup-url     a new setup link"
+	say "  sudo -u $SERVICE_USER lan-c0d3r totp reset    the authenticator is lost"
+	say "Options: $OPTIONS_FILE. Log: journalctl -u lan-c0d3r"
 }
 
 # Saves what an update replaces: the binary, the unit and the database,
 # with the service stopped so the database is whole.
 back_up() {
-	as_root systemctl stop lan-coders
+	as_root systemctl stop lan-c0d3r
 	as_root rm -rf "$BACKUP"
 	as_root mkdir -m 0700 "$BACKUP"
-	as_root cp -p "$BIN" "$BACKUP/lan-coders"
-	as_root cp -p "$UNIT" "$BACKUP/lan-coders.service"
-	for file in "$DATA_DIR"/lan-coders.db "$DATA_DIR"/lan-coders.db-wal "$DATA_DIR"/lan-coders.db-shm; do
+	as_root cp -p "$BIN" "$BACKUP/lan-c0d3r"
+	as_root cp -p "$UNIT" "$BACKUP/lan-c0d3r.service"
+	for file in "$DATA_DIR"/lan-c0d3r.db "$DATA_DIR"/lan-c0d3r.db-wal "$DATA_DIR"/lan-c0d3r.db-shm; do
 		if as_root test -f "$file"; then as_root cp -p "$file" "$BACKUP/"; fi
 	done
 	as_root chown -R "$SERVICE_USER:$SERVICE_USER" "$BACKUP"
@@ -456,24 +456,24 @@ back_up() {
 
 # Puts back what back_up saved, and starts it.
 roll_back() {
-	put_binary "$BACKUP/lan-coders"
-	as_root install -m 0644 "$BACKUP/lan-coders.service" "$UNIT"
+	put_binary "$BACKUP/lan-c0d3r"
+	as_root install -m 0644 "$BACKUP/lan-c0d3r.service" "$UNIT"
 	as_root systemctl daemon-reload
-	as_root rm -f "$DATA_DIR"/lan-coders.db "$DATA_DIR"/lan-coders.db-wal "$DATA_DIR"/lan-coders.db-shm
-	for file in "$BACKUP"/lan-coders.db*; do
+	as_root rm -f "$DATA_DIR"/lan-c0d3r.db "$DATA_DIR"/lan-c0d3r.db-wal "$DATA_DIR"/lan-c0d3r.db-shm
+	for file in "$BACKUP"/lan-c0d3r.db*; do
 		if as_root test -f "$file"; then as_root cp -p "$file" "$DATA_DIR/"; fi
 	done
 	start_service
 }
 
-# install_lan_coders MODE: install (or update if there is something newer),
+# install_lan_c0d3r MODE: install (or update if there is something newer),
 # update (only if installed) or reinstall.
-install_lan_coders() {
+install_lan_c0d3r() {
 	mode=$1
 	check_tools
 	detect_target
 	if [ "$mode" = update ] && ! installed; then
-		die "lan-coders is not installed here. To install it: curl -fsSL $SETUP_URL | sh"
+		die "lan-c0d3r is not installed here. To install it: curl -fsSL $SETUP_URL | sh"
 	fi
 	current=""
 	if installed && [ -x "$BIN" ]; then current=$(version_of "$BIN"); fi
@@ -481,20 +481,20 @@ install_lan_coders() {
 
 	if [ "$mode" != reinstall ] && [ -n "$current" ] && [ -n "$TAG" ] && [ -z "$PORT$NAMES" ]; then
 		if [ "v$current" = "$TAG" ]; then
-			say "lan-coders $current is installed, and it is the latest release."
+			say "lan-c0d3r $current is installed, and it is the latest release."
 			return
 		fi
 		if [ -z "$VERSION" ] && newer "$current" "${TAG#v}"; then
-			say "lan-coders $current is installed, newer than the latest release (${TAG#v})."
+			say "lan-c0d3r $current is installed, newer than the latest release (${TAG#v})."
 			say "To install ${TAG#v} instead: sh -s -- reinstall --version ${TAG#v}"
 			return
 		fi
 	fi
 
-	TMP=$(mktemp -d "${TMPDIR:-/tmp}/lan-coders-setup.XXXXXX")
+	TMP=$(mktemp -d "${TMPDIR:-/tmp}/lan-c0d3r-setup.XXXXXX")
 	fetch_release
 	if [ "$mode" != reinstall ] && [ "$current" = "$NEW_VERSION" ] && [ -z "$PORT$NAMES" ]; then
-		say "lan-coders $current is installed, and it is that version."
+		say "lan-c0d3r $current is installed, and it is that version."
 		return
 	fi
 	ensure_user
@@ -506,54 +506,54 @@ install_lan_coders() {
 		write_unit
 		if start_service; then
 			if [ "$current" = "$NEW_VERSION" ]; then
-				say "Reinstalled lan-coders $NEW_VERSION, and it is running."
+				say "Reinstalled lan-c0d3r $NEW_VERSION, and it is running."
 			else
-				say "Updated lan-coders from $current to $NEW_VERSION, and it is running."
+				say "Updated lan-c0d3r from $current to $NEW_VERSION, and it is running."
 			fi
 			say "What it replaced is in $BACKUP."
 			return
 		fi
-		warn "lan-coders $NEW_VERSION did not start: putting $current back, with its data"
-		roll_back || die "lan-coders $current did not start either: see journalctl -u lan-coders"
-		die "the update to $NEW_VERSION failed, and lan-coders $current runs again. Its log is above."
+		warn "lan-c0d3r $NEW_VERSION did not start: putting $current back, with its data"
+		roll_back || die "lan-c0d3r $current did not start either: see journalctl -u lan-c0d3r"
+		die "the update to $NEW_VERSION failed, and lan-c0d3r $current runs again. Its log is above."
 	fi
 
 	put_binary "$NEW"
 	write_options
 	write_unit
-	start_service || die "lan-coders $NEW_VERSION is installed, but it did not start. Its log is above."
-	say "Installed lan-coders $NEW_VERSION as the service lan-coders, and it is running."
+	start_service || die "lan-c0d3r $NEW_VERSION is installed, but it did not start. Its log is above."
+	say "Installed lan-c0d3r $NEW_VERSION as the service lan-c0d3r, and it is running."
 	print_setup_link
 	next_steps
 }
 
-uninstall_lan_coders() {
+uninstall_lan_c0d3r() {
 	if ! installed && ! [ -e "$BIN" ] && { [ "$PURGE" = 0 ] || ! [ -e "$DATA_DIR" ]; }; then
-		say "lan-coders is not installed here."
+		say "lan-c0d3r is not installed here."
 		return
 	fi
 	if [ "$PURGE" = 1 ]; then
-		confirm "Uninstall lan-coders, and delete its data in $DATA_DIR (the machines' keys, the authenticator's secret, the tunnel's key), its options and its user?" ||
+		confirm "Uninstall lan-c0d3r, and delete its data in $DATA_DIR (the machines' keys, the authenticator's secret, the tunnel's key), its options and its user?" ||
 			die "nothing was changed"
-	elif ! ask "Uninstall lan-coders? Its data stays in $DATA_DIR." y; then
+	elif ! ask "Uninstall lan-c0d3r? Its data stays in $DATA_DIR." y; then
 		die "nothing was changed"
 	fi
-	if installed; then as_root systemctl stop lan-coders || true; fi
+	if installed; then as_root systemctl stop lan-c0d3r || true; fi
 
-	if [ "$PURGE" = 1 ] && [ -x "$BIN" ] && as_root test -f "$DATA_DIR/lan-coders.db" &&
-		ask "First remove lan-coders' line from each machine's authorized_keys, over SSH? The machines must be awake." y; then
+	if [ "$PURGE" = 1 ] && [ -x "$BIN" ] && as_root test -f "$DATA_DIR/lan-c0d3r.db" &&
+		ask "First remove lan-c0d3r' line from each machine's authorized_keys, over SSH? The machines must be awake." y; then
 		if ! as_service "$BIN" remove-machines --yes --data-dir "$DATA_DIR" </dev/null; then
 			if [ "$YES" = 1 ]; then
-				warn "the machines above keep lan-coders' line: remove it by hand"
-			elif ! ask "Delete the data anyway? The machines above keep lan-coders' line until it is removed by hand." n; then
-				if installed; then as_root systemctl start lan-coders || true; fi
-				die "nothing was deleted, and lan-coders runs again. Wake the machines, then run uninstall --purge again."
+				warn "the machines above keep lan-c0d3r' line: remove it by hand"
+			elif ! ask "Delete the data anyway? The machines above keep lan-c0d3r' line until it is removed by hand." n; then
+				if installed; then as_root systemctl start lan-c0d3r || true; fi
+				die "nothing was deleted, and lan-c0d3r runs again. Wake the machines, then run uninstall --purge again."
 			fi
 		fi
 	fi
 
 	if installed; then
-		as_root systemctl disable --quiet lan-coders || true
+		as_root systemctl disable --quiet lan-c0d3r || true
 		as_root rm -f "$UNIT"
 		as_root systemctl daemon-reload
 	fi
@@ -562,15 +562,15 @@ uninstall_lan_coders() {
 		as_root rm -rf "$DATA_DIR"
 		as_root rm -f "$OPTIONS_FILE"
 		if id -u "$SERVICE_USER" >/dev/null 2>&1; then as_root userdel "$SERVICE_USER" || true; fi
-		say "Uninstalled lan-coders, and deleted its data, its options and its user."
+		say "Uninstalled lan-c0d3r, and deleted its data, its options and its user."
 	else
-		say "Uninstalled lan-coders. Its data stays in $DATA_DIR, and its options in"
+		say "Uninstalled lan-c0d3r. Its data stays in $DATA_DIR, and its options in"
 		say "$OPTIONS_FILE: installing it again picks them up. To delete them too:"
 		say "  curl -fsSL $SETUP_URL | sh -s -- uninstall --purge"
 	fi
 }
 
-# With no command: ask, when lan-coders is installed and there is a person.
+# With no command: ask, when lan-c0d3r is installed and there is a person.
 choose_command() {
 	if ! installed || [ "$YES" = 1 ] || ! has_tty; then
 		COMMAND=install
@@ -578,7 +578,7 @@ choose_command() {
 	fi
 	current=$(version_of "$BIN" || true)
 	{
-		say "lan-coders ${current:-(unknown version)} is installed. What now?"
+		say "lan-c0d3r ${current:-(unknown version)} is installed. What now?"
 		say "  1) Update it to the latest release"
 		say "  2) Reinstall it"
 		say "  3) Uninstall it, keeping its data"
@@ -672,8 +672,8 @@ main() {
 	trap 'exit 143' TERM
 
 	case "$COMMAND" in
-	install | update | reinstall) install_lan_coders "$COMMAND" ;;
-	uninstall) uninstall_lan_coders ;;
+	install | update | reinstall) install_lan_c0d3r "$COMMAND" ;;
+	uninstall) uninstall_lan_c0d3r ;;
 	esac
 }
 

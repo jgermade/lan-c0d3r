@@ -1,4 +1,4 @@
-/* Global design tokens and modern native UI primitives for lan-coders.
+/* Global design tokens and modern native UI primitives for lan-c0d3r.
  *
  * Kept unscoped so `:root`, `@starting-style`, `::picker(select)`, `dialog`,
  * `[popover]`, and `details::details-content` cascade cleanly without
@@ -186,6 +186,73 @@
     --ink-2-d: #f8fafc;
     --ink-3-l: #1e293b;
     --ink-3-d: #e2e8f0;
+  }
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --shadow-sm: var(--shadow-sm-l);
+  --shadow-md: var(--shadow-md-l);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --shadow-sm: var(--shadow-sm-d);
+  --shadow-md: var(--shadow-md-d);
+}
+
+@supports not (color: light-dark(white, black)) {
+  :root[data-theme="light"] {
+    --bg: var(--bg-l);
+    --surface: var(--surface-l);
+    --surface-subtle: var(--surface-subtle-l);
+    --surface-hover: var(--surface-hover-l);
+    --border: var(--border-l);
+    --border-strong: var(--border-strong-l);
+    --ink: var(--ink-l);
+    --ink-2: var(--ink-2-l);
+    --ink-3: var(--ink-3-l);
+    --primary: var(--primary-l);
+    --primary-hover: var(--primary-hover-l);
+    --primary-ink: var(--primary-ink-l);
+    --accent: var(--accent-l);
+    --accent-soft: var(--accent-soft-l);
+    --accent-ink: var(--accent-ink-l);
+    --ok: var(--ok-l);
+    --ok-dot: var(--ok-dot-l);
+    --ok-soft: var(--ok-soft-l);
+    --warn: var(--warn-l);
+    --warn-dot: var(--warn-dot-l);
+    --warn-soft: var(--warn-soft-l);
+    --bad: var(--bad-l);
+    --bad-dot: var(--bad-dot-l);
+    --bad-soft: var(--bad-soft-l);
+  }
+  :root[data-theme="dark"] {
+    --bg: var(--bg-d);
+    --surface: var(--surface-d);
+    --surface-subtle: var(--surface-subtle-d);
+    --surface-hover: var(--surface-hover-d);
+    --border: var(--border-d);
+    --border-strong: var(--border-strong-d);
+    --ink: var(--ink-d);
+    --ink-2: var(--ink-2-d);
+    --ink-3: var(--ink-3-d);
+    --primary: var(--primary-d);
+    --primary-hover: var(--primary-hover-d);
+    --primary-ink: var(--primary-ink-d);
+    --accent: var(--accent-d);
+    --accent-soft: var(--accent-soft-d);
+    --accent-ink: var(--accent-ink-d);
+    --ok: var(--ok-d);
+    --ok-dot: var(--ok-dot-d);
+    --ok-soft: var(--ok-soft-d);
+    --warn: var(--warn-d);
+    --warn-dot: var(--warn-dot-d);
+    --warn-soft: var(--warn-soft-d);
+    --bad: var(--bad-d);
+    --bad-dot: var(--bad-dot-d);
+    --bad-soft: var(--bad-soft-d);
   }
 }
 

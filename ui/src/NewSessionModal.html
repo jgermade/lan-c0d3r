@@ -8,11 +8,12 @@
   const { suggestName } = await import("./sessions")
 
   let run = ""
-  let name = suggestName(sessions, nameBase(null))
+  let name = suggestName(sessions, nameBase(null, "~/c0d3r"))
   let nameTouched = false
   let nameError = ""
   let folder = ""
   let folderError = ""
+  let remoteControl = false
   let error = ""
   let busy = false
   let closing = false
@@ -25,13 +26,24 @@
     const profile = chosen()
     return profile ? profileBlocker(profile, capabilities()) : null
   }
+  const effectiveFolder = () => folder.trim() || chosen()?.folder || "~/c0d3r"
   const suggest = () => {
-    if (!nameTouched) name = suggestName(sessions, nameBase(chosen()))
+    if (!nameTouched) name = suggestName(sessions, nameBase(chosen(), effectiveFolder()))
   }
+
+  const supportsRemote = (profile = chosen()) =>
+    !!profile &&
+    (profile.builtin === "claude" ||
+      profile.builtin === "agy" ||
+      profile.program === "claude" ||
+      profile.program === "agy")
+  const hasRemoteArg = (profile) =>
+    !!profile?.args?.some((arg) => arg === "--remote-control" || arg.startsWith("--remote-control="))
 
   const pick = (event) => {
     run = event.target.value
     folderError = ""
+    remoteControl = hasRemoteArg(chosen())
     suggest()
   }
   const setName = (event) => {
@@ -42,6 +54,7 @@
   const setFolder = (event) => {
     folder = event.target.value
     folderError = ""
+    suggest()
   }
 
   const dismiss = () => {
@@ -68,11 +81,13 @@
     busy = true
     error = ""
     try {
-      const created = await api.createSession(machine.id, {
+      const payload = {
         name: wanted,
         profile: profile ? profile.id : null,
         folder: folder.trim() || null,
-      })
+      }
+      if (supportsRemote(profile)) payload.remote_control = remoteControl
+      const created = await api.createSession(machine.id, payload)
       createdSession = true
       const finish = () => {
         $emit("created", created)
@@ -188,7 +203,7 @@
             name="folder"
             class="field-input mono"
             :value="folder"
-            :placeholder="chosen() ? chosen().folder : '~'"
+            :placeholder="chosen() ? chosen().folder : '~/c0d3r'"
             autocomplete="off"
             autocapitalize="off"
             spellcheck="false"
@@ -215,7 +230,7 @@
       <div :if="chosen().login_hint" class="callout">
         <span>{{ hint(chosen().login_hint) }}</span>
       </div>
-      <div :if="chosen().remote_hint" class="callout">
+      <div :if="chosen().remote_hint && (!supportsRemote() || remoteControl)" class="callout">
         <span>{{ hint(chosen().remote_hint) }}</span>
       </div>
     </div>
@@ -223,10 +238,21 @@
     <p :if="error" class="notice error form-error" role="alert">{{ error }}</p>
 
     <div class="footer">
-      <button type="button" class="btn btn-ghost" :disabled="busy" @click="dismiss">Cancel</button>
-      <button type="submit" class="btn btn-primary" :disabled="busy || !!blocker()">
-        {{ busy ? "Starting…" : "Start & open" }}
-      </button>
+      <label :if="supportsRemote()" class="remote-check">
+        <input
+          type="checkbox"
+          :checked="remoteControl"
+          :disabled="busy"
+          @change="remoteControl = $event.target.checked"
+        />
+        <span>Remote control</span>
+      </label>
+      <div class="footer-actions">
+        <button type="button" class="btn btn-ghost" :disabled="busy" @click="dismiss">Cancel</button>
+        <button type="submit" class="btn btn-primary" :disabled="busy || !!blocker()">
+          {{ busy ? "Starting…" : "Start & open" }}
+        </button>
+      </div>
     </div>
   </form>
 </dialog>
@@ -434,10 +460,34 @@
   }
   .footer {
     display: flex;
+    align-items: center;
     justify-content: flex-end;
-    gap: 0.5rem;
+    flex-wrap: wrap;
+    gap: 0.75rem;
     margin-top: 1.5rem;
     padding-top: 1rem;
     border-top: 1px solid var(--border);
+  }
+  .remote-check {
+    margin-right: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    color: var(--ink-2);
+    cursor: pointer;
+    user-select: none;
+  }
+  .remote-check input {
+    width: 1rem;
+    height: 1rem;
+    accent-color: var(--indigo);
+    cursor: pointer;
+  }
+  .footer-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
   }
 </style>

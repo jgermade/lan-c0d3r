@@ -1,5 +1,5 @@
 <script :setup="{ api, skew = 0 }">
-  // The tunnel: its state, lan-coders' key for it (and a new one, to rotate),
+  // The tunnel: its state, lan-c0d3r' key for it (and a new one, to rotate),
   // setting it up (intergate or another sish server), removing it, and TOTP
   // over it with the self-check. Emits `changed` with each new view, for the
   // warning App shows on every page.
@@ -97,7 +97,7 @@
   const tryKey = () =>
     run("try-key", async () => {
       show(await api.tryTunnelKey())
-      say("The server took the new key, and lan-coders uses it now. You can remove the old one from the server.")
+      say("The server took the new key, and lan-c0d3r uses it now. You can remove the old one from the server.")
     })
 
   const discardKey = () =>
@@ -114,7 +114,7 @@
   const turnOff = async (code) => {
     show(await api.setTunnelTotp(false, code))
     turningOff = false
-    say("TOTP is off for the tunnel. lan-coders checks that strangers cannot get in, and warns if they can.")
+    say("TOTP is off for the tunnel. lan-c0d3r checks that strangers cannot get in, and warns if they can.")
   }
 
   const remove = async (code) => {
@@ -243,7 +243,7 @@
       throw error
     }
     editing = false
-    say(`Saved. lan-coders connects to ${view.settings.server} now.`)
+    say(`Saved. lan-c0d3r connects to ${view.settings.server} now.`)
   }
 
   const copy = async (what, text) => {
@@ -261,7 +261,7 @@
 <section>
   <h2>Tunnel</h2>
   <p class="intro">
-    Reach lan-coders from anywhere, through an intergate or another sish server. The gateway connects out over SSH
+    Reach lan-c0d3r from anywhere, through an intergate or another sish server. The gateway connects out over SSH
     with a key pair of its own, so nothing on the LAN is opened to the Internet.
   </p>
 
@@ -286,11 +286,11 @@
         Set it up again…
       </button>
     </div>
-    <p :if="view.via === 'tunnel'" class="small">This page reached lan-coders through the tunnel.</p>
+    <p :if="view.via === 'tunnel'" class="small">This page reached lan-c0d3r through the tunnel.</p>
   </div>
 
   <div :if="view" class="panel">
-    <h3>lan-coders' key</h3>
+    <h3>lan-c0d3r' key</h3>
     <p :if="view.key.verified_at !== null && view.status.state === 'connected'">The server accepts this key.</p>
     <p :else>{{ addKeyHint(view.settings) }}</p>
     <div class="copyable">
@@ -305,7 +305,7 @@
     <div :if="view.next_key" class="next">
       <h4>New key</h4>
       <p>
-        Add it to the subdomain next to the current one, then try it. If the server takes it, lan-coders uses it
+        Add it to the subdomain next to the current one, then try it. If the server takes it, lan-c0d3r uses it
         from then on, and you can remove the old one from the server. If not, the old key goes on working.
       </p>
       <div class="copyable">
@@ -361,7 +361,7 @@
           </button>
         </div>
         <small :if="errors.dashboard" class="error">{{ errors.dashboard }}</small>
-        <small :else>Its address, as you open it in a browser. lan-coders asks it, over HTTPS, for its SSH server and host key.</small>
+        <small :else>Its address, as you open it in a browser. lan-c0d3r asks it, over HTTPS, for its SSH server and host key.</small>
       </label>
       <dl :if="found" class="found">
         <dt>SSH server</dt>
@@ -398,7 +398,7 @@
         <p>
           The server shows <code class="fingerprint">{{ scanned.host_key }}</code>
           <span class="small">({{ scanned.algorithm }})</span>. Compare it with the fingerprint its operator gave
-          you: lan-coders will refuse any other key.
+          you: lan-c0d3r will refuse any other key.
         </p>
         <label class="check">
           <input type="checkbox" :checked="matches" @change="setMatches" />
@@ -429,15 +429,15 @@
         name="subdomain"
         autocomplete="off"
         spellcheck="false"
-        placeholder="lan-coders"
+        placeholder="lan-c0d3r"
         :value="form.subdomain"
         :class.invalid="errors.subdomain"
         :aria-invalid="!!errors.subdomain"
         @input="set('subdomain')"
       />
       <small :if="errors.subdomain" class="error">{{ errors.subdomain }}</small>
-      <small :elseif="url">lan-coders will be at <strong>{{ url }}</strong>.</small>
-      <small :elseif="form.kind === 'intergate'">One you registered in the dashboard. Add lan-coders' key to it there.</small>
+      <small :elseif="url">lan-c0d3r will be at <strong>{{ url }}</strong>.</small>
+      <small :elseif="form.kind === 'intergate'">One you registered in the dashboard. Add lan-c0d3r' key to it there.</small>
       <small :else>One the server lets this key use.</small>
     </label>
 
@@ -479,9 +479,9 @@
       <p>On: visitors through the tunnel sign in with a code, as on the LAN.</p>
       <div :if="turningOff" class="confirm">
         <p class="warn">
-          With it off, lan-coders lets in whoever the tunnel server lets through. Turn it off only if the server
+          With it off, lan-c0d3r lets in whoever the tunnel server lets through. Turn it off only if the server
           keeps strangers out, such as an intergate subdomain that is private or only for signed-in users.
-          lan-coders then checks, now and every 15 minutes, that a stranger cannot get in, and warns if one can.
+          lan-c0d3r then checks, now and every 15 minutes, that a stranger cannot get in, and warns if one can.
           The LAN always asks for a code.
         </p>
         <CodeForm :submit="turnOff" button="Turn it off" label="A code, to confirm" :skew :cancel="stopTurningOff" />
@@ -491,7 +491,7 @@
       </div>
     </div>
     <div :else>
-      <p>Off: lan-coders lets in whoever the tunnel server lets through. The LAN still asks for a code.</p>
+      <p>Off: lan-c0d3r lets in whoever the tunnel server lets through. The LAN still asks for a code.</p>
       <div class="check-result" :class.bad="check.tone === 'bad'">
         <span class="dot" :data-tone="check.tone"></span>
         <span>
@@ -512,7 +512,7 @@
   <CodeModal
     :if="confirmingSave"
     title="Confirm tunnel setup"
-    :message="url ? `lan-coders will save these settings and connect at ${url}.` : 'Enter a 6-digit code to save these tunnel settings and connect.'"
+    :message="url ? `lan-c0d3r will save these settings and connect at ${url}.` : 'Enter a 6-digit code to save these tunnel settings and connect.'"
     button="Save and connect"
     :skew
     :submit="save"

@@ -149,7 +149,7 @@
           autocomplete="off"
           autocapitalize="off"
           spellcheck="false"
-          placeholder="~"
+          placeholder="~/c0d3r"
           :value="form.folder"
           :class.invalid="errors.folder"
           :aria-invalid="!!errors.folder"
@@ -183,7 +183,7 @@
           @input="set('env')"
         ></textarea>
         <small :if="errors.env" class="error">{{ errors.env }}</small>
-        <small :else><code class="inline-code">NAME=value</code>, one per line. Do not store secrets or tokens here.</small>
+        <small :else><code class="inline-code">NAME=value</code>, one per line. For a separate Claude Code account per profile, set <code class="inline-code">CLAUDE_CONFIG_DIR=~/.claude-work</code> (<code class="inline-code">~/</code> expands on the machine). Do not store secrets or tokens here.</small>
       </label>
 
       <label class="field wide">

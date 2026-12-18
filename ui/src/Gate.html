@@ -37,7 +37,7 @@
     </svg>
     <p :if="loadError" class="notice error" role="alert">Could not reach the gateway: {{ loadError }}</p>
     <button :if="loadError" type="button" class="btn btn-primary" @click="refresh">Try again</button>
-    <p :else class="muted">Connecting to lan-coders…</p>
+    <p :else class="muted">Connecting to lan-c0d3r…</p>
   </div>
 </div>
 <SetupPage :elseif="auth.state === 'setup'" :api :auth :token @done="refresh" />

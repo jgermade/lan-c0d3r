@@ -1,11 +1,11 @@
 # STACK.md
 
-Project-specific rules for **lan-coders**. Read [`AGENTS.md`](./AGENTS.md) first; where
+Project-specific rules for **lan-c0d3r**. Read [`AGENTS.md`](./AGENTS.md) first; where
 the two conflict, this file wins for anything project-specific.
 
 ## What this project is
 
-lan-coders is a single Rust binary that runs on a small LAN gateway (a Raspberry Pi
+lan-c0d3r is a single Rust binary that runs on a small LAN gateway (a Raspberry Pi
 Zero 2 W) and serves a web UI to:
 
 - register LAN machines (macOS on Apple silicon, Linux on Intel N100) for SSH access;
@@ -15,7 +15,7 @@ Zero 2 W) and serves a web UI to:
 - reach all of the above from the LAN, or from anywhere through a sish-compatible SSH
   tunnel such as [intergate](https://github.com/jgermade/intergate).
 
-Target machines run no lan-coders daemon: everything happens over SSH (agentless).
+Target machines run no lan-c0d3r daemon: everything happens over SSH (agentless).
 
 The current plan is in the latest [`ROADMAP/`](./ROADMAP/) directory; the design
 decisions behind it are in `RECORD/2026-12-16.project-design`.
@@ -75,7 +75,7 @@ Makefile                    # install, test, up, build, tools, dist (the command
 scripts/bump-version.sh     # sets the version in Cargo.toml and Cargo.lock (releases)
 scripts/test-releases.sh    # two debug builds of different versions, as releases (make test-setup)
 scripts/test-setup.sh       # setup.sh for real, as root under systemd (make test-setup)
-crates/lan-coders/          # library + the `lan-coders` binary
+crates/lan-c0d3r/          # library + the `lan-c0d3r` binary
   build.rs                  # embeds ui/dist: ETags and precompressed variants
   src/access.rs             # SSH access: enrollment, pinning, detection, rotation, sleep
   src/agents.rs             # agent profiles: validation, storage, built-ins, launch commands
@@ -142,28 +142,28 @@ npm --prefix ui run build
 npm --prefix ui test
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
-LAN_CODERS_REQUIRE_UI=1 cargo test --workspace --locked
+LAN_C0D3R_REQUIRE_UI=1 cargo test --workspace --locked
 shellcheck setup.sh scripts/*.sh
 ```
 
 and `make build` runs `cargo zigbuild --release --locked --target <target>` for
 `aarch64-unknown-linux-musl` (the gateway) and `x86_64-unknown-linux-musl`; `make build
 TARGETS=aarch64-unknown-linux-musl` builds one. `make dist` packs each into
-`target/dist/lan-coders-linux-<arm64|amd64>.tar.gz`, the release's file names.
+`target/dist/lan-c0d3r-linux-<arm64|amd64>.tar.gz`, the release's file names.
 
 - Without a UI build, `build.rs` embeds a placeholder page and warns, so Rust-only
-  work still builds. With `LAN_CODERS_REQUIRE_UI=1` (set in CI and for releases) it
-  fails instead. `LAN_CODERS_UI_DIST` points it at another build directory.
+  work still builds. With `LAN_C0D3R_REQUIRE_UI=1` (set in CI and for releases) it
+  fails instead. `LAN_C0D3R_UI_DIST` points it at another build directory.
 - The session and terminal tests run the real tmux, and on Linux util-linux `script`
   for PTYs; without tmux they skip themselves (CI installs it).
 - Tests never start a real agent: agent sessions in tests run `/bin/sh` profiles, and a
   built-in profile is only started where detection did not find its program.
 - `make test-setup` installs, updates, rolls back and uninstalls the real service, with
-  two debug builds of different versions as releases (`LAN_CODERS_DOWNLOAD_URL=file://…`).
-  It needs root (it uses sudo) and systemd, and refuses to run where lan-coders is
+  two debug builds of different versions as releases (`LAN_C0D3R_DOWNLOAD_URL=file://…`).
+  It needs root (it uses sudo) and systemd, and refuses to run where lan-c0d3r is
   installed. CI runs it on GitHub's runner. Elsewhere, run it only on a machine you can
-  throw away: it creates and deletes the user `lan-coders`, the unit and
-  `/var/lib/lan-coders`.
+  throw away: it creates and deletes the user `lan-c0d3r`, the unit and
+  `/var/lib/lan-c0d3r`.
 - Cross-compiling tools, once per machine (`make tools`): `rustup target add` for each
   target, `cargo install cargo-zigbuild --locked`, and zig (`pip install ziglang`) if
   there is none.
@@ -175,8 +175,8 @@ TARGETS=aarch64-unknown-linux-musl` builds one. `make dist` packs each into
   `BROWSER=none make up` only prints it. Ctrl-C stops both.
 - By hand: `cargo run -- setup-url --data-dir .tmp/data --listen 127.0.0.1:8443`, then
   `cargo run -- serve` with the same flags. Without `--data-dir` the database goes to
-  `~/.local/share/lan-coders`, or, where the service is installed, to its
-  `/var/lib/lan-coders` (which only its user may open). `LAN_CODERS_LOG=debug` logs
+  `~/.local/share/lan-c0d3r`, or, where the service is installed, to its
+  `/var/lib/lan-c0d3r` (which only its user may open). `LAN_C0D3R_LOG=debug` logs
   every request.
 - The device cookie is `Secure`: Chromium keeps it on `http://localhost` (checked); a
   browser that drops it there cannot stay signed in, so open the server itself with it.
@@ -189,16 +189,23 @@ binary.
 
 ## Boundaries
 
-- **Agentless.** Never install a lan-coders daemon on target machines. lan-coders runs
+- **Agentless.** Never install a lan-c0d3r daemon on target machines. lan-c0d3r runs
   commands there only over SSH, as a result of a user action or of the documented status
   probe.
 - **Do not change target-machine system settings** (sudoers, firewall, power and
   Wake-on-LAN settings, container runtime installation). Detect them, and document what
-  the user has to do. The one file lan-coders edits on a target is `~/.ssh/authorized_keys`,
-  and only its own lines (to rotate or remove its key), found by their exact comment.
-  The user adds the first line by hand.
+  the user has to do. On target machines, lan-c0d3r writes only:
+  - `~/.ssh/authorized_keys`, and only its own lines (to rotate or remove its key),
+    found by their exact comment (the user adds the first line by hand);
+  - reviewed setup scripts under `~/.local/share/lan-c0d3r/` (mode `0600`, refusing
+    symlinks) when the user explicitly clicks to copy one to the host, leaving execution
+    with `sudo` to the user;
+  - the user systemd unit `~/.config/systemd/user/wayvnc.service` (mode `0600`, refusing
+    symlinks, no `sudo`) when the user explicitly clicks to enable `wayvnc` on Wayland;
+  - the default session folder `~/c0d3r` on demand when starting a session in it if it
+    does not exist yet.
 - **Installing tools: only tmux, only with the machine's Homebrew.** When the user asks
-  for it ("Install tmux with Homebrew" on the machine's card), lan-coders runs
+  for it ("Install tmux with Homebrew" on the machine's card), lan-c0d3r runs
   `brew install tmux` as the machine's SSH user, with the `brew` detection found
   (`/opt/homebrew`, or `/home/linuxbrew/.linuxbrew` on Linux). Never with sudo, and it
   never installs Homebrew itself: without Homebrew, the UI shows the command to run by
@@ -218,7 +225,7 @@ binary.
 
 ## Security invariants
 
-lan-coders has no user accounts: whoever gets past its access control controls every
+lan-c0d3r has no user accounts: whoever gets past its access control controls every
 registered machine. These invariants keep that safe. Every change must keep them, and
 each one needs tests.
 
@@ -233,7 +240,7 @@ each one needs tests.
      it (such as intergate with private access).
 2. **First-run setup.** Until TOTP is enrolled, the server serves nothing but the setup
    page, and only to the browser that opens the single-use setup link printed by the
-   installer. `lan-coders setup-url` prints a new link and invalidates the previous
+   installer. `lan-c0d3r setup-url` prints a new link and invalidates the previous
    one. The page shows the secret as a QR code and an `otpauth://` URI, and enrollment
    completes only after a valid code is entered.
 3. **TOTP.**
@@ -245,7 +252,7 @@ each one needs tests.
      failures, the lockout doubles with each further failure, up to 1 hour. Failures
      and lockouts are logged.
    - The secret is generated on the gateway and stored with mode `0600`.
-   - Recovery: `lan-coders totp reset` on the gateway removes the secret and every
+   - Recovery: `lan-c0d3r totp reset` on the gateway removes the secret and every
      device, and goes back to first-run setup.
    - The gateway has no real-time clock: the login page shows the server's time, so a
      clock that NTP has not set yet is easy to spot.
@@ -259,7 +266,7 @@ each one needs tests.
    static assets and the login endpoint do not.
 6. **Tunnel self-check.** When TOTP is off for the tunnel, the gateway requests its own
    public URL without cookies at startup and periodically. If the request reaches
-   lan-coders, the tunnel is unprotected: the UI shows a persistent warning and the log
+   lan-c0d3r, the tunnel is unprotected: the UI shows a persistent warning and the log
    records it. It warns; it does not block.
 7. **Origin check.** Every request other than `GET` or `HEAD`, and every WebSocket
    upgrade, is rejected unless `Origin` exactly matches a configured origin. Other
@@ -278,7 +285,7 @@ each one needs tests.
       stored with mode `0600`. Private keys never leave the gateway; the UI shows only
       public keys.
     - The `authorized_keys` line offered for a machine is
-      `from="<gateway address>",restrict,pty,port-forwarding,permitopen="127.0.0.1:5900" <public key> lan-coders:<gateway id>:<machine id>`:
+      `from="<gateway address>",restrict,pty,port-forwarding,permitopen="127.0.0.1:5900" <public key> lan-c0d3r:<gateway id>:<machine id>`:
       usable only from the gateway, with no agent or X11 forwarding, and port forwarding
       restricted strictly to `127.0.0.1:5900` (the machine's local VNC server; updated in
       M11 with user approval, record `2026-12-18.m11-vnc`).
@@ -286,13 +293,13 @@ each one needs tests.
       works, and only then removes the old line, over the new key's connection. Until
       the new key works, the old one stays. Removing a machine offers to remove its line.
     - Each machine's host key is pinned during its SSH set-up, after the user confirms
-      its fingerprint; until then lan-coders does not connect to it.
+      its fingerprint; until then lan-c0d3r does not connect to it.
     - The tunnel server's host key comes from intergate's `/client.json`, fetched over
       HTTPS with a verified certificate; for other sish servers the user confirms its
       fingerprint.
     - A host key that does not match refuses the connection until the user pins it
       again.
-    - lan-coders never asks for, sends or stores the passwords of target machines.
+    - lan-c0d3r never asks for, sends or stores the passwords of target machines.
 11. **Remote commands.** Values that come from users (names, paths, images) are checked
    against strict patterns and quoted for the remote shell. They are never pasted into a
    command string unchecked.
@@ -317,6 +324,6 @@ each one needs tests.
   or `major` (and whether it is a pre-release). It runs `build.yml` at that commit as
   the new version, and only if that passes commits `chore: release vX.Y.Z`, tags
   `vX.Y.Z`, pushes both to `main` and publishes the release. Then it publishes that
-  release's `setup.sh` on GitHub Pages (`https://jgermade.github.io/lan-coders/setup.sh`),
+  release's `setup.sh` on GitHub Pages (`https://jgermade.github.io/lan-c0d3r/setup.sh`),
   which needs Pages on, with "GitHub Actions" as its source (Settings → Pages, once).
-  The version lives only in `crates/lan-coders/Cargo.toml` (and `Cargo.lock`).
+  The version lives only in `crates/lan-c0d3r/Cargo.toml` (and `Cargo.lock`).

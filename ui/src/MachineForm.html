@@ -1,7 +1,7 @@
 <script :setup="{ api, machine = null, initialTab = 'general' }">
   const SshPanel = await import("./SshPanel.html")
   const { afterDialogClose, confirmDialog, wireLightDismiss } = await import("./dialog")
-  const { canRemoveLine, emptyForm, formFromMachine, inputFromForm } = await import("./machines")
+  const { MACHINE_COLORS, canRemoveLine, emptyForm, formFromMachine, inputFromForm } = await import("./machines")
 
   let tab = machine && initialTab === "ssh" ? "ssh" : "general"
   let form = machine ? formFromMachine(machine) : emptyForm()
@@ -16,6 +16,14 @@
   let dialog = null
 
   const busy = () => saving || deleting || sshBusy || dismissedBySave
+
+  const setColor = (hex) => {
+    form = { ...form, color: hex }
+    if (errors.color) {
+      const { color: _, ...rest } = errors
+      errors = rest
+    }
+  }
 
   const set = (name) => (event) => {
     form[name] = event.target.value
@@ -78,8 +86,8 @@
     const ok = await confirmDialog({
       title: `Delete ${machine.name}?`,
       message: withLine
-        ? "lan-coders also removes its line from ~/.ssh/authorized_keys on the machine."
-        : "If you added lan-coders' line on the machine, it stays there: remove it by hand.",
+        ? "lan-c0d3r also removes its line from ~/.ssh/authorized_keys on the machine."
+        : "If you added lan-c0d3r' line on the machine, it stays there: remove it by hand.",
       confirmLabel: "Delete machine",
       danger: true,
     })
@@ -95,8 +103,8 @@
           title: "Could not remove SSH key line",
           message:
             `${error.message}\n\n` +
-            `Delete ${machine.name} from lan-coders anyway? The line stays on the machine and ends in ` +
-            `"lan-coders:…:${machine.id}".`,
+            `Delete ${machine.name} from lan-c0d3r anyway? The line stays on the machine and ends in ` +
+            `"lan-c0d3r:…:${machine.id}".`,
           confirmLabel: "Delete anyway",
           danger: true,
         })
@@ -288,6 +296,33 @@
         <small :if="errors.mac" class="error">{{ errors.mac }}</small>
         <small :else>Wired network card. Leave empty to discover over SSH.</small>
       </label>
+
+      <div :if="machine" class="field color-field">
+        <span class="label">Color</span>
+        <div class="swatches">
+          <button
+            :each="hex in MACHINE_COLORS"
+            :key="hex"
+            type="button"
+            class="swatch"
+            :class.selected="(form.color || '').toLowerCase() === hex"
+            :style="`--swatch: ${hex}`"
+            :aria-label="`Color ${hex}`"
+            :aria-pressed="(form.color || '').toLowerCase() === hex"
+            @click="setColor(hex)"
+          ></button>
+          <input
+            type="color"
+            class="color-picker"
+            aria-label="Custom color"
+            :value="form.color || '#6366f1'"
+            @input="setColor($event.target.value)"
+          />
+          <button :if="form.color" type="button" class="btn btn-ghost btn-sm" @click="setColor('')">Auto</button>
+        </div>
+        <small :if="errors.color" class="error">{{ errors.color }}</small>
+        <small :else>Groups this machine's open tabs in the top bar.</small>
+      </div>
     </div>
 
     <details :if="machine" class="lc-details advanced" :open="advancedOpen">
@@ -488,5 +523,41 @@
   }
   .delete-btn {
     margin-right: auto;
+  }
+  .color-field {
+    grid-column: 1 / -1;
+  }
+  .swatches {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    padding-top: 0.125rem;
+  }
+  .swatch {
+    width: 1.5rem;
+    height: 1.5rem;
+    border-radius: 999px;
+    border: 2px solid transparent;
+    background: var(--swatch);
+    cursor: pointer;
+    padding: 0;
+    transition: transform 0.1s ease, box-shadow 0.14s ease;
+  }
+  .swatch:hover {
+    transform: scale(1.1);
+  }
+  .swatch.selected {
+    border-color: var(--surface);
+    box-shadow: 0 0 0 2px var(--swatch);
+  }
+  .color-picker {
+    width: 1.75rem;
+    height: 1.5rem;
+    padding: 0;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    background: transparent;
+    cursor: pointer;
   }
 </style>

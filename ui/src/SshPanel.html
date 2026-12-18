@@ -34,7 +34,7 @@
     } catch (failure) {
       error =
         failure.code === "host_key_changed"
-          ? "lan-coders refused to connect: the machine's host key changed. Check it in step 2."
+          ? "lan-c0d3r refused to connect: the machine's host key changed. Check it in step 2."
           : failure.message
       errorHint = sshErrorHint(failure.code, machine)
       await load()
@@ -49,7 +49,7 @@
   const pin = () =>
     run("pin", async () => {
       enrollment = await api.pinHostKey(machine.id, enrollment.host_key.offered)
-      notice = "Host key pinned. lan-coders refuses any other key from this machine."
+      notice = "Host key pinned. lan-c0d3r refuses any other key from this machine."
     })
   const test = () =>
     run("detect", async () => {
@@ -66,7 +66,7 @@
     const ok = await confirmDialog({
       title: `Make a new key for ${machine.name}?`,
       message:
-        "lan-coders stops using the current one, and you will need to run the new command on the machine. " +
+        "lan-c0d3r stops using the current one, and you will need to run the new command on the machine. " +
         "Use this only if the current key no longer works (otherwise, replace it).",
       confirmLabel: "Reset key",
       danger: true,
@@ -101,7 +101,7 @@
     <div class="step" :class.done="enrollment.key_verified_at !== null">
       <div class="step-head">
         <span class="badge">{{ enrollment.key_verified_at !== null ? "✓" : "1" }}</span>
-        <h5>Add lan-coders' key on the machine</h5>
+        <h5>Add lan-c0d3r' key on the machine</h5>
       </div>
       <div class="step-body">
         <p :if="enrollment.key_verified_at !== null" class="ok">The machine accepted the key.</p>
@@ -123,7 +123,7 @@
             <button type="button" class="btn btn-sm" @click="copy('install', enrollment.install_command)">{{ copyLabel("install") }}</button>
           </div>
           <p class="small">
-            Restricted to <code class="inline-code">{{ enrollment.gateway_address }}</code>, no forwarding. Key {{ enrollment.key_fingerprint }}.
+            Restricted to <code class="inline-code">{{ enrollment.gateway_address }}</code>, VNC forwarding to <code class="inline-code">127.0.0.1:5900</code> only. Key {{ enrollment.key_fingerprint }}.
           </p>
         </div>
         <p :else class="notice error">
@@ -141,7 +141,7 @@
         <div :if="enrollment.state === 'host_key_changed'" class="callout bad" role="alert">
           <div>
             <strong>The machine now shows a different host key.</strong>
-            lan-coders will not connect until you verify the new key on the machine.
+            lan-c0d3r will not connect until you verify the new key on the machine.
             <div class="small">Pinned: <code class="inline-code">{{ enrollment.host_key.pinned }}</code></div>
           </div>
         </div>

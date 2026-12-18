@@ -4,8 +4,9 @@
   const InstallLogPanel = await import("./InstallLogPanel.html")
   const ToolDetailModal = await import("./ToolDetailModal.html")
   const ToolIcon = await import("./ToolIcon.html")
-  const { sessionsBlocker } = await import("./sessions")
-  const { screenHref } = await import("./routes")
+  const { sessionsBlocker, suggestName } = await import("./sessions")
+  const { nameBase } = await import("./profiles")
+  const { screenHref, terminalHref } = await import("./routes")
   const { copyText } = await import("./clipboard")
   const { confirmDialog } = await import("./dialog")
   const { showToast } = await import("./toast")
@@ -13,6 +14,7 @@
     canInstallTmux,
     inputWith,
     macHint,
+    machineColor,
     platformLabel,
     sleepBlocker,
     sshTarget,
@@ -193,6 +195,20 @@
       $emit("refresh")
     })
 
+  const quickStart = async (machine, { profile, folder }) => {
+    const sessions = sessionsByMachine[machine.id]?.sessions ?? []
+    const name = suggestName(sessions, nameBase(profile, folder))
+    await track(machine, "start", async () => {
+      const created = await api.createSession(machine.id, {
+        name,
+        profile: profile ? profile.id : null,
+        folder,
+      })
+      $emit("refresh-sessions", { id: machine.id, background: true })
+      window.location.hash = terminalHref(machine.id, created.name)
+    })
+  }
+
   const openSsh = (machine) => {
     $emit("ssh", machine)
   }
@@ -211,7 +227,7 @@
     <button type="button" class="btn btn-primary" @click="$emit('add')">Add your first machine</button>
   </div>
 
-  <div :elseif="selected()" class="machine-view">
+  <div :elseif="selected()" class="machine-view" :style="`--machine-color: ${machineColor(selected())}`">
     <div class="header-grid">
       <div class="header-left">
         <div class="identity">
@@ -384,7 +400,7 @@
         <circle cx="10" cy="10" r="8" />
         <path d="M10 6v4M10 14h.01" />
       </svg>
-      <span>This machine showed a different host key, so lan-coders refuses to connect. Open SSH to verify it.</span>
+      <span>This machine showed a different host key, so lan-c0d3r refuses to connect. Open SSH to verify it.</span>
     </div>
 
     <div :if="macHint(selected())?.kind === 'suggest'" class="callout">
@@ -429,8 +445,11 @@
       :machine="selected()"
       :toolName="selectedTool"
       :busy="cardBusy(selected())"
+      :profiles
+      :canStart="selected().status.state === 'online' && selected().ssh.state === 'ready' && !!selected().ssh.capabilities?.tools?.tmux"
       @detect="testAgain(selected())"
       @install-tmux="installTmux(selected())"
+      @start="quickStart(selected(), $event.detail)"
       @close="selectedTool = null"
     />
   </div>
@@ -565,7 +584,7 @@
   .setup-cta {
     margin-top: 1.5rem;
     padding: 1.25rem;
-    border-top: 1px solid var(--border);
+    border-top: 2px solid var(--machine-color, var(--border));
     display: flex;
     flex-wrap: wrap;
     align-items: center;

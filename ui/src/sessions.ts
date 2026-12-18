@@ -61,7 +61,7 @@ export function sessionInfo(session: TmuxSession): string {
 export function sessionsBlocker(machine: Machine): string | null {
   if (machine.ssh.state !== "ready") return "set up SSH first"
   const capabilities = machine.ssh.capabilities
-  if (!capabilities) return "test the connection first, so lan-coders finds tmux"
+  if (!capabilities) return "test the connection first, so lan-c0d3r finds tmux"
   if (!capabilities.tools.tmux) return "tmux was not found on it: install it, then test again"
   return null
 }

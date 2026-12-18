@@ -1,4 +1,5 @@
 <script :setup="{ machines = [], selectedId = null, loaded = false, collapsed = false }">
+  const OsIcon = await import("./OsIcon.html")
   const ToolIcon = await import("./ToolIcon.html")
   const { platformLabel, sshTarget, statusView, toolViews } = await import("./machines")
 
@@ -8,6 +9,7 @@
     if (cap.os === "macos") return "macos"
     const name = (cap.os_name ?? "").toLowerCase()
     if (name.includes("ubuntu")) return "ubuntu"
+    if (name.includes("cachy")) return "cachyos"
     if (cap.os === "linux") return "linux"
     return "unknown"
   }
@@ -71,41 +73,14 @@
         @click="$emit('select', machine)"
       >
         <div :if="collapsed" class="rail-icon">
-          <svg :if="osKind(machine) === 'ubuntu'" class="os-icon" viewBox="0 0 20 20" aria-hidden="true">
-            <circle cx="10" cy="10" r="8.5" fill="#e95420" />
-            <circle cx="10" cy="10" r="3.4" fill="none" stroke="#fff" stroke-width="1.5" />
-            <circle cx="14.2" cy="7.2" r="1.35" fill="#fff" />
-            <circle cx="14.2" cy="12.8" r="1.35" fill="#fff" />
-            <circle cx="5.2" cy="10" r="1.35" fill="#fff" />
-          </svg>
-          <svg :elseif="osKind(machine) === 'macos'" class="os-icon apple" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-            <path d="M13.5 10.6c0-1.9 1.5-2.8 1.6-2.9-.9-1.3-2.2-1.5-2.7-1.5-1.1-.1-2.2.7-2.8.7s-1.5-.7-2.4-.6c-1.2 0-2.4.7-3 1.9-1.3 2.3-.3 5.6.9 7.4.6.9 1.3 1.9 2.3 1.8.9 0 1.3-.6 2.4-.6s1.4.6 2.4.6c1 0 1.6-.9 2.2-1.8.7-1 1-2 1-2.1 0 0-1.9-.7-1.9-2.9zM11.6 4.9c.5-.6.9-1.5.8-2.4-.8 0-1.7.5-2.2 1.1-.5.6-.9 1.5-.8 2.3.9.1 1.7-.4 2.2-1z" />
-          </svg>
-          <svg :else class="os-icon generic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="3" y="4" width="14" height="10" rx="2" />
-            <path d="M7 17h6M10 14v3" />
-          </svg>
+          <OsIcon :kind="osKind(machine)" />
           <span class="badge-dot" :data-tone="statusView(machine.status).tone" aria-hidden="true"></span>
         </div>
 
         <div :else>
           <div class="row-top">
             <span class="status-dot" :data-tone="statusView(machine.status).tone" :title="statusView(machine.status).label"></span>
-
-            <svg :if="osKind(machine) === 'ubuntu'" class="os-icon" viewBox="0 0 20 20" aria-hidden="true">
-              <circle cx="10" cy="10" r="8.5" fill="#e95420" />
-              <circle cx="10" cy="10" r="3.4" fill="none" stroke="#fff" stroke-width="1.5" />
-              <circle cx="14.2" cy="7.2" r="1.35" fill="#fff" />
-              <circle cx="14.2" cy="12.8" r="1.35" fill="#fff" />
-              <circle cx="5.2" cy="10" r="1.35" fill="#fff" />
-            </svg>
-            <svg :elseif="osKind(machine) === 'macos'" class="os-icon apple" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-              <path d="M13.5 10.6c0-1.9 1.5-2.8 1.6-2.9-.9-1.3-2.2-1.5-2.7-1.5-1.1-.1-2.2.7-2.8.7s-1.5-.7-2.4-.6c-1.2 0-2.4.7-3 1.9-1.3 2.3-.3 5.6.9 7.4.6.9 1.3 1.9 2.3 1.8.9 0 1.3-.6 2.4-.6s1.4.6 2.4.6c1 0 1.6-.9 2.2-1.8.7-1 1-2 1-2.1 0 0-1.9-.7-1.9-2.9zM11.6 4.9c.5-.6.9-1.5.8-2.4-.8 0-1.7.5-2.2 1.1-.5.6-.9 1.5-.8 2.3.9.1 1.7-.4 2.2-1z" />
-            </svg>
-            <svg :else class="os-icon generic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="3" y="4" width="14" height="10" rx="2" />
-              <path d="M7 17h6M10 14v3" />
-            </svg>
+            <span class="row-os"><OsIcon :kind="osKind(machine)" /></span>
 
             <strong class="name">{{ machine.name }}</strong>
             <svg class="chev" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -261,10 +236,8 @@
     place-items: center;
     width: 2rem;
     height: 2rem;
-  }
-  .rail-icon .os-icon {
-    width: 1.375rem;
-    height: 1.375rem;
+    font-size: 1.375rem;
+    color: var(--ink-2);
   }
   .badge-dot {
     position: absolute;
@@ -316,16 +289,12 @@
     background: #ef4444;
     box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.2);
   }
-  .os-icon {
-    width: 1rem;
-    height: 1rem;
-    flex: none;
-  }
-  .os-icon.apple {
+  .row-os {
+    display: inline-flex;
+    align-items: center;
+    font-size: 1rem;
     color: var(--ink-2);
-  }
-  .os-icon.generic {
-    color: var(--ink-3);
+    flex: none;
   }
   .name {
     font-size: 0.9375rem;

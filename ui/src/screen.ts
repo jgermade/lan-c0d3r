@@ -3,7 +3,9 @@
 // does not carry them. (Imports written in a component's script are bundled
 // with it: this one has to live in a module.)
 
+import { copyText } from "./clipboard"
 import { binaryStringBytes, TerminalConnection, type TerminalState } from "./terminal"
+import { showToast } from "./toast"
 
 export interface Screen {
   retry(): void
@@ -31,6 +33,25 @@ export async function openScreen(
   })
   const fit = new FitAddon()
   term.loadAddon(fit)
+  // Write-only OSC 52 handler so tmux copy-mode (mouse drag-release) copies to
+  // the browser/OS clipboard. Clipboard read queries (`?`) are ignored.
+  term.parser.registerOscHandler(52, (data) => {
+    const sep = data.indexOf(";")
+    if (sep === -1) return false
+    const payload = data.slice(sep + 1)
+    if (!payload || payload === "?" || payload.length > 1024 * 1024) return true
+    try {
+      const binary = atob(payload)
+      const bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0))
+      const text = new TextDecoder().decode(bytes)
+      void copyText(text).then((ok) => {
+        if (ok) showToast("Copied to clipboard.")
+      })
+    } catch {
+      // Ignore malformed base64.
+    }
+    return true
+  })
   term.open(host)
   // A hidden terminal (its tab is not in front) has no size to fit to.
   const fitShown = () => {

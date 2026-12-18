@@ -1,7 +1,7 @@
 import { defineConfig } from "vite"
 import { jq79 } from "jq79/vite"
 
-// The lan-coders server `npm run dev` talks to: its LAN listener, run with
+// The lan-c0d3r server `npm run dev` talks to: its LAN listener, run with
 // `--listen 127.0.0.1:8443` (STACK.md, Commands).
 const SERVER = "https://localhost:8443"
 
@@ -18,7 +18,7 @@ interface ProxyRequestEvents {
   ): void
 }
 
-// The build is embedded in the lan-coders binary (crates/lan-coders/build.rs).
+// The build is embedded in the lan-c0d3r binary (crates/lan-c0d3r/build.rs).
 // Everything under assets/ must have a content hash in its name: the server
 // serves that directory as immutable.
 export default defineConfig({

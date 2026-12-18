@@ -1,4 +1,4 @@
-<script :setup="{ machine, toolName, busy = false }">
+<script :setup="{ machine, toolName, busy = false, profiles = [], canStart = false }">
   // Native modal dialog showing full details for a detected (or missing) tool
   // on the selected machine, including path, version, purpose and install hints.
   const ToolIcon = await import("./ToolIcon.html")
@@ -71,7 +71,7 @@
     if (!c) return ""
     if (toolName === "tmux") {
       return canInstallTmux(machine)
-        ? "lan-coders can install tmux directly using this machine's Homebrew (no sudo required)."
+        ? "lan-c0d3r can install tmux directly using this machine's Homebrew (no sudo required)."
         : "Install tmux on the machine, then re-run detection."
     }
     if (toolName === "colima" && view()?.found && c.colima_running === false) {
@@ -113,8 +113,31 @@
     afterDialogClose(dialog, () => $emit("close"))
   }
 
+  const startTarget = () => {
+    if (!view()?.found || !canStart) return null
+    if (toolName === "tmux") {
+      return { profile: null, folder: "~/c0d3r", label: "sh:~/c0d3r" }
+    }
+    if (toolName === "claude" || toolName === "agy") {
+      const profile =
+        profiles.find((p) => p.builtin === toolName) ??
+        profiles.find((p) => p.program === toolName) ??
+        null
+      if (!profile) return null
+      const prefix = toolName === "claude" ? "cc" : "ag"
+      const folder = profile.folder || "~/c0d3r"
+      return { profile, folder, label: `${prefix}:${folder}` }
+    }
+    return null
+  }
+
   const detect = () => closeAnd(() => { $emit("detect"); $emit("close") })
   const installTmux = () => closeAnd(() => { $emit("install-tmux"); $emit("close") })
+  const start = () => {
+    const target = startTarget()
+    if (!target) return
+    closeAnd(() => { $emit("start", target); $emit("close") })
+  }
 
   await $mounted()
   dialog = $self("dialog")
@@ -200,7 +223,18 @@
 
     <div class="footer">
       <button type="button" class="btn btn-sm" :disabled="busy" @click="detect">Test &amp; detect again</button>
-      <button type="button" class="btn btn-primary btn-sm" autofocus @click="dismiss">Close</button>
+      <button
+        :if="startTarget()"
+        type="button"
+        class="btn btn-primary btn-sm start-btn"
+        :disabled="busy"
+        autofocus
+        @click="start"
+      >
+        <span>Start</span>
+        <code class="start-hint">{{ startTarget().label }}</code>
+      </button>
+      <button :else type="button" class="btn btn-primary btn-sm" autofocus @click="dismiss">Close</button>
     </div>
   </div>
 </dialog>
@@ -336,5 +370,19 @@
     margin-top: 1.25rem;
     padding-top: 1rem;
     border-top: 1px solid var(--border);
+  }
+  .start-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .start-hint {
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    font-weight: 400;
+    opacity: 0.85;
+    padding: 0.0625rem 0.375rem;
+    border-radius: var(--radius-xs, 0.25rem);
+    background: rgba(255, 255, 255, 0.14);
   }
 </style>

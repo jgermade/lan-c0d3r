@@ -59,6 +59,29 @@ describe("SSH responses", () => {
     expect(Object.keys(capabilities?.tools ?? {})).toEqual(["tmux", "colima", "docker", "claude", "agy", "brew"])
     expect(capabilities?.tools.colima).toBeNull()
   })
+
+  it("parse screen listener capabilities and allow absent/null values", () => {
+    expect(parseCapabilities(capabilitiesJson())?.screen).toBeNull()
+    const withScreen = parseCapabilities(
+      capabilitiesJson({
+        screen: {
+          vnc_5900: true,
+          vnc_5900_ipv6: false,
+          vnc_other_ports: [5901],
+          rdp_3389: false,
+          session_type: "wayland",
+        },
+      }),
+    )
+    expect(withScreen?.screen).toEqual({
+      vnc_5900: true,
+      vnc_5900_ipv6: false,
+      vnc_other_ports: [5901],
+      rdp_3389: false,
+      session_type: "wayland",
+    })
+    expect(() => parseCapabilities(capabilitiesJson({ screen: "yes" }))).toThrow(/screen is not an object/)
+  })
 })
 
 describe("SSH requests", () => {

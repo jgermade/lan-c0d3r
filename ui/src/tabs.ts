@@ -27,7 +27,7 @@ export const TUNNEL: Active = "tunnel"
 export function isPage(active: Active): boolean {
   return active === MACHINES || active === PROFILES || active === DEVICES || active === TUNNEL
 }
-const STORAGE_KEY = "lan-coders.tabs"
+const STORAGE_KEY = "lan-c0d3r.tabs"
 
 export function tabKey(machine: number, session: string): string {
   return `${machine}/${session}`

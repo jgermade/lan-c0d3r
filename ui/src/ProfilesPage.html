@@ -56,7 +56,7 @@
   const reset = async (profile) => {
     const ok = await confirmDialog({
       title: `Reset ${profile.name}?`,
-      message: "Put it back as lan-coders ships it? Your changes to it are lost.",
+      message: "Put it back as lan-c0d3r ships it? Your changes to it are lost.",
       confirmLabel: "Reset profile",
       danger: true,
     })
@@ -64,7 +64,7 @@
     return track(profile, "reset", async () => {
       const fresh = await api.resetProfile(profile.id)
       if (editing && editing !== "new" && editing.id === profile.id) editing = null
-      say(`${fresh.name} is back as lan-coders ships it.`)
+      say(`${fresh.name} is back as lan-c0d3r ships it.`)
       await refresh()
       $emit("changed")
     })
@@ -137,7 +137,7 @@
           type="button"
           class="btn btn-ghost btn-sm"
           :disabled="!!busy[profile.id]"
-          title="Put it back as lan-coders ships it"
+          title="Put it back as lan-c0d3r ships it"
           @click="reset(profile)"
         >
           {{ busy[profile.id] === "reset" ? "Resetting…" : "Reset" }}

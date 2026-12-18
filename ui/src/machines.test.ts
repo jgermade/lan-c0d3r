@@ -31,6 +31,7 @@ describe("the machine form", () => {
         power_method: "wol",
         wol_target: "192.168.1.255",
         wol_port: 7,
+        color: null,
       },
     })
   })
@@ -46,6 +47,7 @@ describe("the machine form", () => {
         power_method: "wol",
         wol_target: null,
         wol_port: null,
+        color: null,
       },
     })
   })
