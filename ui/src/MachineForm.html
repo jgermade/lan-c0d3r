@@ -1,10 +1,11 @@
-<script :setup="{ api, machine = null, initialTab = 'general' }">
+<script :setup="{ api, machine = null, initialTab = 'general', hostSetup = false }">
   const SshPanel = await import("./SshPanel.html")
   const { afterDialogClose, confirmDialog, wireLightDismiss } = await import("./dialog")
   const { MACHINE_COLORS, canRemoveLine, emptyForm, formFromMachine, inputFromForm } = await import("./machines")
 
   let tab = machine && initialTab === "ssh" ? "ssh" : "general"
   let form = machine ? formFromMachine(machine) : emptyForm()
+  if (hostSetup && !machine) form = { ...form, name: "Host", host: "127.0.0.1", power_method: "none" }
   let errors = {}
   let formError = ""
   let saving = false

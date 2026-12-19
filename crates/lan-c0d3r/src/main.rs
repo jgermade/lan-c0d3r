@@ -100,6 +100,7 @@ async fn serve(options: LanOptions, data_dir: &Path) -> Result<(), Error> {
     }
     let state = web::AppState::new(db.clone(), StatusBoard::default(), WolSender::Udp, auth);
     tokio::spawn(probe::run(db, state.status.clone()));
+    tokio::spawn(web::monitor());
 
     let assets = web::Assets::embedded();
     state
