@@ -101,6 +101,8 @@ jobs:
     strategy:
       matrix:
         include:
+          - target: arm-unknown-linux-musleabihf
+            archive: lan-c0d3r-linux-arm32
           - target: aarch64-unknown-linux-musl
             archive: lan-c0d3r-linux-arm64
           - target: x86_64-unknown-linux-musl

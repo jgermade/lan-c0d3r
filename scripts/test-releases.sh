@@ -20,6 +20,7 @@ mkdir -p "$1"
 out=$(cd "$1" && pwd)
 case "$(uname -m)" in
 x86_64 | amd64) arch=amd64 ;;
+armv6l | armv7l | armv8l | armhf | arm32) arch=arm32 ;;
 aarch64 | arm64) arch=arm64 ;;
 *)
 	echo "no release name for $(uname -m)" >&2

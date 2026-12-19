@@ -35,7 +35,7 @@ decisions behind it are in `RECORD/2026-12-16.project-design`.
 | TLS on the LAN listener | rustls, with a self-signed ECDSA certificate made at install |
 | Service | systemd |
 | Install | one-line `setup.sh` → verified release binary → service; first-run setup and every setting (tunnel included) in the web UI |
-| Gateway build target | `aarch64-unknown-linux-musl` (Raspberry Pi OS Lite 64-bit) |
+| Gateway build targets | `arm-unknown-linux-musleabihf`, `aarch64-unknown-linux-musl` and `x86_64-unknown-linux-musl` |
 
 ### Container runtimes
 
@@ -150,9 +150,9 @@ shellcheck setup.sh scripts/*.sh
 ```
 
 and `make build` runs `cargo zigbuild --release --locked --target <target>` for
-`aarch64-unknown-linux-musl` (the gateway) and `x86_64-unknown-linux-musl`; `make build
+`arm-unknown-linux-musleabihf`, `aarch64-unknown-linux-musl` and `x86_64-unknown-linux-musl`. `make build
 TARGETS=aarch64-unknown-linux-musl` builds one. `make dist` packs each into
-`target/dist/lan-c0d3r-linux-<arm64|amd64>.tar.gz`, the release's file names.
+`target/dist/lan-c0d3r-linux-<arm32|arm64|amd64>.tar.gz`, the release's file names.
 
 - Without a UI build, `build.rs` embeds a placeholder page and warns, so Rust-only
   work still builds. With `LAN_C0D3R_REQUIRE_UI=1` (set in CI and for releases) it

@@ -10,9 +10,9 @@
 #   make test-setup           setup.sh for real, as root under systemd: it installs and
 #                             uninstalls the service (CI, or a machine you can throw away)
 
-# What `make build` compiles: the gateway (Raspberry Pi, 64-bit) and x86-64 Linux.
+# What `make build` compiles: the gateway (Raspberry Pi, 32-bit and 64-bit) and x86-64 Linux.
 # One of them: make build TARGETS=aarch64-unknown-linux-musl
-TARGETS ?= aarch64-unknown-linux-musl x86_64-unknown-linux-musl
+TARGETS ?= arm-unknown-linux-musleabihf aarch64-unknown-linux-musl x86_64-unknown-linux-musl
 
 # `make up`: a database of its own in the git-ignored scratch space, and the address
 # the UI's dev server proxies to (ui/vite.config.ts).
@@ -42,6 +42,7 @@ ui:
 test build: export LAN_C0D3R_REQUIRE_UI = 1
 
 test: ui
+	sh scripts/test-targets.sh
 	npm --prefix ui test
 	cargo fmt --all --check
 	cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -86,12 +87,12 @@ build: ui
 		cargo zigbuild --release --locked --target $$target || exit 1; \
 	done
 
-# lan-c0d3r-linux-arm64.tar.gz and lan-c0d3r-linux-amd64.tar.gz: the names the
-# release workflow publishes.
+# Keep archive names in sync with setup.sh and the build matrix.
 dist: build
 	@mkdir -p target/dist
 	@for target in $(TARGETS); do \
 		case $$target in \
+			arm-unknown-linux-musleabihf) name=linux-arm32 ;; \
 			aarch64-*-linux-*) name=linux-arm64 ;; \
 			x86_64-*-linux-*) name=linux-amd64 ;; \
 			*) echo "no archive name for $$target" >&2; exit 1 ;; \
