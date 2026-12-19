@@ -374,8 +374,9 @@ was sent and the machine is not online yet).
 
 ## Installing lan-c0d3r on the gateway
 
-The gateway runs 64-bit Linux with systemd: Raspberry Pi OS Lite (64-bit) on the Pi
-Zero 2 W. On it, as a user that can use sudo:
+The gateway runs Linux with systemd. The Pi Zero 2 W can use Raspberry Pi OS Lite
+with a 32-bit or 64-bit kernel. The ARM32 build requires ARMv6 or later with
+hardware floating point (armhf). Run the following as a user with sudo access.
 
 ```bash
 curl -fsSL https://jgermade.github.io/lan-c0d3r/setup.sh | sh
@@ -384,7 +385,7 @@ curl -fsSL https://jgermade.github.io/lan-c0d3r/setup.sh | sh
 (`wget -qO- https://jgermade.github.io/lan-c0d3r/setup.sh | sh` where curl is
 missing.) The script:
 
-- downloads the latest release for the gateway (arm64, or x86-64) from GitHub, checks
+- downloads the latest release for the gateway (arm32, arm64 or x86-64) from GitHub, checks
   it against the release's `SHA256SUMS`, and runs it once before it replaces anything;
 - creates the user `lan-c0d3r`, and installs `/usr/local/bin/lan-c0d3r` as the
   systemd service `lan-c0d3r`: started at boot and restarted if it fails, without

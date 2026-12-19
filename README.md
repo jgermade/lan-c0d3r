@@ -25,7 +25,7 @@ listed, with the commands to run, in [`docs/machine-setup.md`](docs/machine-setu
 
 ## Install
 
-On the gateway (64-bit Linux with systemd, such as Raspberry Pi OS Lite):
+On the gateway (Linux with systemd on ARM32 hard-float, ARM64 or x86-64):
 
 ```bash
 curl -fsSL https://jgermade.github.io/lan-c0d3r/setup.sh | sh

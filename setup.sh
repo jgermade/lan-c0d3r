@@ -1,6 +1,6 @@
 #!/bin/sh
 # Install, update or uninstall lan-c0d3r on a Linux gateway with systemd,
-# such as a Raspberry Pi Zero 2 W with Raspberry Pi OS Lite (64-bit).
+# such as a Raspberry Pi Zero 2 W with Raspberry Pi OS Lite (32-bit or 64-bit).
 #
 #   curl -fsSL https://jgermade.github.io/lan-c0d3r/setup.sh | sh
 #   curl -fsSL https://jgermade.github.io/lan-c0d3r/setup.sh | sh -s -- update
@@ -171,9 +171,7 @@ detect_target() {
 	case "$(uname -m)" in
 	aarch64 | arm64) TARGET=linux-arm64 ;;
 	x86_64 | amd64) TARGET=linux-amd64 ;;
-	armv6l | armv7l | armhf)
-		die "this system runs a 32-bit kernel: lan-c0d3r needs a 64-bit one, such as Raspberry Pi OS (64-bit)"
-		;;
+	armv6l | armv7l | armv8l | armhf | arm32) TARGET=linux-arm32 ;;
 	*) die "there is no lan-c0d3r build for $(uname -m)" ;;
 	esac
 }
