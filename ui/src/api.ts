@@ -61,7 +61,7 @@ export interface Tool {
   version: string | null
 }
 
-export const TOOL_NAMES = ["tmux", "colima", "docker", "claude", "agy", "brew"] as const
+export const TOOL_NAMES = ["tmux", "colima", "kiri", "docker", "claude", "agy", "codex", "brew"] as const
 export type ToolName = (typeof TOOL_NAMES)[number]
 
 export type SleepCommand =
@@ -236,7 +236,7 @@ export interface AgentUsage {
 /** A command that runs in a session: an agent, or anything else. */
 export interface Profile {
   id: number
-  /** `claude` or `agy` for a built-in profile, which can be reset but not deleted. */
+  /** `claude`, `agy` or `codex` for a built-in profile, which can be reset but not deleted. */
   builtin: string | null
   name: string
   /** An absolute path, or a command name the login shell finds. */

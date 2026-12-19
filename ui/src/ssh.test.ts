@@ -56,7 +56,7 @@ describe("SSH responses", () => {
   it("keep tools a newer server adds out, and missing ones as null", () => {
     const tools = { tmux: null, future: { path: "/x", version: null } }
     const capabilities = parseCapabilities(capabilitiesJson({ tools }))
-    expect(Object.keys(capabilities?.tools ?? {})).toEqual(["tmux", "colima", "docker", "claude", "agy", "brew"])
+    expect(Object.keys(capabilities?.tools ?? {})).toEqual(["tmux", "colima", "kiri", "docker", "claude", "agy", "codex", "brew"])
     expect(capabilities?.tools.colima).toBeNull()
   })
 
@@ -145,17 +145,19 @@ describe("SSH views", () => {
     expect(tools.map((tool) => [tool.label, tool.detail, tool.found])).toEqual([
       ["tmux", "3.5a", true],
       ["Colima", "0.9.1, stopped", true],
+      ["Kiri", "", false],
       ["Docker", "28.3.0", true],
       ["Claude Code", "2.0.31", true],
       ["Antigravity CLI", "", false],
+      ["Codex CLI", "0.80.0", true],
     ])
     expect(tools[0]?.title).toBe("/opt/homebrew/bin/tmux")
   })
 
   it("sum the tools up for the card", () => {
     expect(toolSummary(parseCapabilities(capabilitiesJson())!)).toEqual({
-      found: ["tmux", "Colima", "Docker", "Claude Code"],
-      missing: ["Antigravity CLI"],
+      found: ["tmux", "Colima", "Docker", "Claude Code", "Codex CLI"],
+      missing: ["Kiri", "Antigravity CLI"],
     })
   })
 

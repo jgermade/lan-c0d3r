@@ -198,8 +198,12 @@ describe("the profile form", () => {
 describe("profiles on a machine", () => {
   it("need their agent installed", () => {
     const agy = parseProfile(profileJson({ id: 2, builtin: "agy", name: "Antigravity CLI", program: "agy" }))
+    const codex = parseProfile(profileJson({ id: 3, builtin: "codex", name: "Codex CLI", program: "codex" }))
     expect(missingProgram(claude(), mac())).toBeNull()
     expect(missingProgram(agy, mac())).toBe("agy")
+    expect(missingProgram(codex, mac())).toBeNull()
+    const withoutCodex = parseCapabilities(capabilitiesJson({ tools: { ...capabilitiesJson().tools, codex: null } }))!
+    expect(missingProgram(codex, withoutCodex)).toBe("codex")
     expect(profileBlocker(agy, mac())).toMatch(/^agy was not found on this machine/)
     const other = parseProfile(profileJson({ builtin: null, program: "/usr/bin/htop" }))
     expect(missingProgram(other, mac())).toBeNull()
@@ -218,11 +222,13 @@ describe("profiles on a machine", () => {
 
   it("suggest session names", () => {
     const agy = parseProfile(profileJson({ builtin: "agy", name: "Antigravity CLI", program: "agy", folder: "~/c0d3r" }))
+    const codex = parseProfile(profileJson({ builtin: "codex", name: "Codex CLI", program: "codex", folder: "~/c0d3r" }))
     expect(nameBase(null)).toBe("sh")
     expect(nameBase(null, "~/c0d3r")).toBe("sh-c0d3r")
     expect(nameBase(null, "~")).toBe("sh-home")
     expect(nameBase(null, "/")).toBe("sh-root")
     expect(nameBase(agy)).toBe("ag-c0d3r")
+    expect(nameBase(codex)).toBe("codex-cli-c0d3r")
     expect(nameBase(claude())).toBe("cc-home")
     expect(nameBase(claude(), "~/c0d3r/lan-c0d3r/")).toBe("cc-lan-c0d3r")
     const named = (name: string) => parseProfile(profileJson({ builtin: null, name, folder: "~/c0d3r" }))

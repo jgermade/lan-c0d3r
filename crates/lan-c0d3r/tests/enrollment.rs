@@ -302,8 +302,9 @@ async fn sleep_uses_what_detection_found() {
         "{error}"
     );
 
-    // A Linux machine whose sudoers allows `systemctl suspend`. These
-    // stand-ins come first on the detection script's PATH.
+    // A Linux machine whose sudoers allows `systemctl suspend`. The sudo
+    // stand-in is in the user's PATH; detection intentionally prefers the
+    // system `systemctl` binary over one supplied in that path.
     let bin = sshd.home.join(".local/bin");
     std::fs::create_dir_all(&bin).unwrap();
     let log = sshd.home.join("calls");
@@ -318,7 +319,7 @@ async fn sleep_uses_what_detection_found() {
             .unwrap();
         path
     };
-    let (sudo, systemctl) = (fake("sudo"), fake("systemctl"));
+    let sudo = fake("sudo");
     let (status, detected) = post(&app, id, "ssh/detect", None).await;
     assert_eq!(status, StatusCode::OK, "{detected}");
     if std::env::consts::OS != "linux" {
@@ -326,7 +327,7 @@ async fn sleep_uses_what_detection_found() {
     }
     assert_eq!(
         detected["capabilities"]["sleep"],
-        json!({ "method": "sudo_systemctl", "sudo": sudo, "systemctl": systemctl })
+        json!({ "method": "sudo_systemctl", "sudo": sudo, "systemctl": "/usr/bin/systemctl" })
     );
     std::fs::remove_file(&log).unwrap();
 
@@ -334,7 +335,7 @@ async fn sleep_uses_what_detection_found() {
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     assert_eq!(
         std::fs::read_to_string(&log).unwrap(),
-        format!("sudo -n {} suspend\n", systemctl.display())
+        "sudo -n /usr/bin/systemctl suspend\n"
     );
 }
 

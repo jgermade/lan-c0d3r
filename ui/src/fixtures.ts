@@ -42,9 +42,11 @@ export const capabilitiesJson = (changes: Record<string, unknown> = {}) => ({
   tools: {
     tmux: { path: "/opt/homebrew/bin/tmux", version: "tmux 3.5a" },
     colima: { path: "/opt/homebrew/bin/colima", version: "colima version 0.9.1" },
+    kiri: null,
     docker: { path: "/opt/homebrew/bin/docker", version: "Docker version 28.3.0, build 38b7060" },
     claude: { path: "/Users/coder/.local/bin/claude", version: "2.0.31 (Claude Code)" },
     agy: null,
+    codex: { path: "/Users/coder/.local/bin/codex", version: "codex-cli 0.80.0" },
     brew: { path: "/opt/homebrew/bin/brew", version: "Homebrew 4.6.0" },
   },
   colima_running: false,
