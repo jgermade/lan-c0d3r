@@ -1,12 +1,12 @@
-<script :setup="{ api = null, machine, session, machineName = '', platform = '', active = true, hasAgy = false, sessionData = null, profiles = [], wide = false }">
+<script :setup="{ api = null, machine, session, machineName = '', platform = '', active = true, tools = null, sessionData = null, profiles = [], wide = false }">
   // A terminal attached to tmux session `session` on machine `machine` (its
   // id), with a compact dark header showing connection state, Remote Control
-  // toggle, quota usage (when Antigravity CLI is installed), and screen links.
+  // toggle, quota usage for the running agent, and screen links.
   const LinksMenu = await import("./LinksMenu.html")
   const ToolIcon = await import("./ToolIcon.html")
   const UsageMenu = await import("./UsageMenu.html")
   const { confirmDialog } = await import("./dialog")
-  const { remoteControlState } = await import("./sessions")
+  const { quotaAgent, remoteControlState } = await import("./sessions")
   const { stateText } = await import("./terminal")
   const { attachUrl } = await import("./api")
   const { openScreen } = await import("./screen")
@@ -84,6 +84,8 @@
       loadError = `Could not load the terminal: ${error.message}`
     })
 
+  const provider = () => quotaAgent(sessionData, profiles)
+
   const serviceIcon = () => {
     if (!sessionData || sessionData.profile === null) return "shell"
     const profile = profiles.find((p) => p.id === sessionData.profile)
@@ -131,7 +133,8 @@
       </button>
     </div>
     <div class="chrome-right">
-      <UsageMenu :if="api && hasAgy" :api :machine :session />
+      <UsageMenu :if="api && provider() === 'agy' && tools?.agy" :api :machine :session agent="agy" />
+      <UsageMenu :elseif="api && provider() === 'codex' && tools?.codex" :api :machine :session agent="codex" />
       <LinksMenu :if="api" :api :machine :session />
       <button
         type="button"

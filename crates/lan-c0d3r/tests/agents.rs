@@ -12,6 +12,56 @@ use common::{TestApp, have_tmux, start};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
+#[cfg(unix)]
+#[tokio::test]
+async fn codex_usage_reads_the_matching_reply_before_closing_stdin() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let app = start().await;
+    let sshd = TestSshd::start("codex-quota").await;
+    let bin = sshd.home.join(".local/bin");
+    fs::create_dir_all(&bin).unwrap();
+    for (name, script) in [
+        ("tmux", "#!/bin/sh\necho 'tmux 3.4'\n"),
+        (
+            "codex",
+            r#"#!/bin/sh
+if [ "$1" = --version ]; then echo 'codex-cli 1.0'; exit; fi
+[ "$1" = app-server ] || exit 1
+read -r init && read -r ready && read -r request || exit 1
+case "$request" in *account/rateLimits/read*) ;; *) exit 1 ;; esac
+echo '{"id":1,"result":{}}'
+echo '{"method":"notification"}'
+echo '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":29,"windowDurationMins":300}}}}'
+cat >/dev/null
+"#,
+        ),
+    ] {
+        let path = bin.join(name);
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let id = ready_machine(&app, &sshd).await;
+    // Login PATH may put a system-wide CLI before the test user's bin directory.
+    let mut caps = app.db.capabilities(id).await.unwrap().unwrap().capabilities;
+    caps.tools.codex = Some(lan_c0d3r::detect::Tool {
+        path: bin.join("codex").to_string_lossy().into_owned(),
+        version: None,
+    });
+    app.db.store_capabilities(id, &caps).await.unwrap();
+    let (status, body) = app
+        .json(
+            Method::GET,
+            &format!("/api/machines/{id}/usage/codex"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["agent"], "codex");
+    assert_eq!(body["groups"][0]["buckets"][0]["remaining_percent"], 71);
+}
+
 async fn profiles(app: &TestApp) -> Vec<Value> {
     let (status, body) = app.json(Method::GET, "/api/profiles", None).await;
     assert_eq!(status, StatusCode::OK, "{body}");

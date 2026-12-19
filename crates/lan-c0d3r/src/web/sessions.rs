@@ -332,6 +332,36 @@ pub async fn links(
     Ok(Json(Links { links: result? }))
 }
 
+/// Query the signed-in Codex CLI over stdio without starting a conversation.
+pub async fn codex_usage(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> ApiResult<Json<agents::AgentUsage>> {
+    let machine = state.machine(id).await?;
+    let (_, capabilities) = state.access.tmux_and_capabilities(&machine).await?;
+    let codex = capabilities.tools.codex.ok_or_else(|| ApiError::Coded {
+        status: StatusCode::NOT_FOUND,
+        code: "not_installed",
+        message: "Codex CLI is not installed on this machine".into(),
+    })?;
+    let command = crate::remote::RemoteCommand::found_program(&codex.path)
+        .map_err(|error| ApiError::Coded {
+            status: StatusCode::BAD_GATEWAY,
+            code: "remote_command",
+            message: error.to_string(),
+        })?
+        .flag("app-server");
+    const REQUEST: &[u8] = br#"{"method":"initialize","id":1,"params":{"clientInfo":{"name":"lan-c0d3r","version":"1.0.0"}}}
+{"method":"initialized","params":{}}
+{"method":"account/rateLimits/read","id":2,"params":null}
+"#;
+    let session = state.access.session(&machine).await?;
+    let reply = session.json_reply(&command, REQUEST, 2).await;
+    session.close().await;
+    let reply = reply.map_err(AccessError::Ssh)?;
+    Ok(Json(agents::codex_usage(&reply["result"]["rateLimits"])))
+}
+
 /// Account quota usage for Antigravity CLI on a machine (`agy usage --json`).
 pub async fn usage(
     State(state): State<AppState>,

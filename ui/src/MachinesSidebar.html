@@ -1,7 +1,7 @@
 <script :setup="{ machines = [], selectedId = null, loaded = false, collapsed = false }">
   const OsIcon = await import("./OsIcon.html")
   const ToolIcon = await import("./ToolIcon.html")
-  const { platformLabel, sshTarget, statusView, toolViews } = await import("./machines")
+  const { platformLabel, sshTarget, statusView, toolGroups } = await import("./machines")
 
   const osKind = (machine) => {
     const cap = machine.ssh.capabilities
@@ -23,9 +23,7 @@
   const chips = (machine) => {
     const cap = machine.ssh.capabilities
     if (!cap) return []
-    const selectable = new Set(["tmux", "claude", "agy", "codex"])
-    const all = toolViews(cap).filter((tool) => selectable.has(tool.name))
-    return [...all.filter((t) => t.found), ...all.filter((t) => !t.found)]
+    return toolGroups(cap)[0].tools
   }
 </script>
 
@@ -91,6 +89,7 @@
               :key="chip.name"
               type="button"
               class="chip"
+              :aria-label="chip.label + (chip.found ? '' : ' (not installed)')"
               :class="chip.found ? 'found' : 'missing'"
               :title="`${chip.label}${chip.detail ? ' ' + chip.detail : ''} — ${chip.found ? chip.title : 'not installed'}`"
               @click="$emit('tool', { machine, tool: chip.name })"
@@ -265,10 +264,12 @@
   .item:hover {
     background: var(--surface-subtle);
   }
-  .machine-select:hover { background: var(--surface-subtle); }
   .item.selected {
     background: color-mix(in srgb, var(--indigo) 14%, var(--surface-subtle));
     box-shadow: inset 4px 0 0 var(--indigo);
+  }
+  .item.selected:hover {
+    background: color-mix(in srgb, var(--indigo) 20%, var(--surface-subtle));
   }
   .rail-icon {
     position: relative;
@@ -375,6 +376,8 @@
     padding: 0.5rem 1rem 1rem;
   }
   .chip {
+    cursor: pointer;
+    transition: background-color .14s, border-color .14s, box-shadow .14s;
     display: inline-grid;
     place-items: center;
     padding: 0;
@@ -394,7 +397,18 @@
     background: transparent;
     border-color: var(--border);
   }
+  .chip:hover,
+  .chip:focus-visible {
+    border-color: var(--indigo);
+    background: color-mix(in srgb, var(--indigo) 12%, var(--surface));
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--indigo) 24%, transparent);
+  }
+  .chip:focus-visible {
+    outline: 2px solid var(--indigo);
+    outline-offset: 2px;
+  }
   @media (prefers-reduced-motion: reduce) {
+    .chip,
     .sidebar {
       transition: none;
     }

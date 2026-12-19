@@ -179,6 +179,7 @@ export function nameBase(profile: Profile | null, folder = ""): string {
   if (!profile) prefix = "sh"
   else if (profile.builtin === "agy") prefix = "ag"
   else if (profile.builtin === "claude") prefix = "cc"
+  else if (profile.builtin === "codex") prefix = "cx"
   else prefix = slugify(profile.name).slice(0, 20).replace(/[-_]+$/, "") || "agent"
 
   const effectiveFolder = folder.trim() || profile?.folder || ""
