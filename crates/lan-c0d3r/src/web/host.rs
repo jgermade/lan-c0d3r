@@ -55,6 +55,37 @@ struct Interface {
     state: String,
     received: Option<u64>,
     sent: Option<u64>,
+    history: Vec<Traffic>,
+}
+
+#[derive(Clone, Serialize)]
+struct Traffic {
+    age: u64,
+    rx: Option<u64>,
+    tx: Option<u64>,
+}
+
+impl Interface {
+    fn update_traffic(&mut self, previous: Self, elapsed: Duration) {
+        if self.mac != previous.mac {
+            return;
+        }
+        let seconds = elapsed.as_secs_f64();
+        let rate = |current: Option<u64>, before: Option<u64>| {
+            let delta = current?.checked_sub(before?)?;
+            (seconds > 0.0 && seconds <= 8.0).then(|| (delta as f64 / seconds).round() as u64)
+        };
+        self.history = previous.history;
+        self.history.retain_mut(|point| {
+            point.age += seconds.round() as u64;
+            point.age <= 300
+        });
+        self.history.push(Traffic {
+            age: 0,
+            rx: rate(self.received, previous.received),
+            tx: rate(self.sent, previous.sent),
+        });
+    }
 }
 
 fn read(path: impl AsRef<Path>) -> Option<String> {
@@ -194,6 +225,7 @@ fn sample() -> Host {
                 state: read(path.join("operstate")).unwrap_or_else(|| "unknown".into()),
                 received: read(path.join("statistics/rx_bytes")).and_then(|v| v.parse().ok()),
                 sent: read(path.join("statistics/tx_bytes")).and_then(|v| v.parse().ok()),
+                history: Vec::new(),
             })
         })
         .collect();
@@ -246,7 +278,18 @@ pub(super) async fn overview() -> Result<Json<Host>, StatusCode> {
     let now = Instant::now();
     if let Some((at, previous)) = cache.take() {
         host.history = previous.history;
-        let elapsed = now.duration_since(at).as_secs_f64().round() as u64;
+        let interval = now.duration_since(at);
+        let mut links: BTreeMap<_, _> = previous
+            .interfaces
+            .into_iter()
+            .map(|link| (link.name.clone(), link))
+            .collect();
+        for link in &mut host.interfaces {
+            if let Some(old) = links.remove(&link.name) {
+                link.update_traffic(old, interval);
+            }
+        }
+        let elapsed = interval.as_secs_f64().round() as u64;
         host.history.retain_mut(|p| {
             p.age += elapsed;
             p.age <= 300
@@ -268,6 +311,31 @@ pub(super) async fn overview() -> Result<Json<Host>, StatusCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn traffic_uses_elapsed_time_and_skips_resets_and_gaps() {
+        let link = |rx, tx| Interface {
+            name: "eth0".into(),
+            mac: None,
+            state: "up".into(),
+            addresses: vec![],
+            received: Some(rx),
+            sent: tx,
+            history: vec![],
+        };
+        let mut current = link(120, Some(40));
+        current.update_traffic(link(10, Some(60)), Duration::from_millis(5500));
+        assert_eq!(current.history[0].rx, Some(20));
+        assert_eq!(current.history[0].tx, None);
+        let mut next = link(120, None);
+        next.update_traffic(current, Duration::from_secs(5));
+        assert_eq!(next.history[0].age, 5);
+        assert_eq!(next.history[1].rx, Some(0));
+        assert_eq!(next.history[1].tx, None);
+        let mut late = link(999, Some(100));
+        late.update_traffic(next, Duration::from_secs(301));
+        assert_eq!(late.history.len(), 1);
+        assert_eq!(late.history[0].rx, None);
+    }
     #[test]
     fn cpu_excludes_guest_and_counts_io_wait_as_idle() {
         assert_eq!(ticks("cpu  10 0 20 60 10 0 0 0 8 0"), Some((100, 70)));

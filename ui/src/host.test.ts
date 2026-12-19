@@ -1,7 +1,18 @@
 import { expect, it } from "vitest"
 import { parseHost, parseMachine } from "./api"
 import { machineJson } from "./fixtures"
-import { hostTarget, trace } from "./host"
+import { hostTarget, trace, traffic } from "./host"
+
+it("scales both directions to the same peak and preserves missing samples", () => {
+  const link = traffic({
+    name: "eth0", addresses: [], mac: null, state: "up", received: 3000, sent: 2000,
+    history: [{ age: 5, rx: 1000, tx: 500 }, { age: 0, rx: 0, tx: null }],
+  })
+  expect(link.inbound).toBe("M295 0h0L300 100")
+  expect(link.outbound).toBe("M295 50h0")
+  expect(link.rx).toBe(0)
+  expect(link.tx).toBeNull()
+})
 
 it("matches the local IP instead of a similarly named remote machine", () => {
   const host = parseHost({

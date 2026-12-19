@@ -387,6 +387,14 @@ export function parseHost(value: unknown) {
         state: field(link, "state", isString, "a string"),
         received: field(link, "received", orNull(isNumber), "bytes or null"),
         sent: field(link, "sent", orNull(isNumber), "bytes or null"),
+        history: Array.isArray(link.history) ? link.history.map((point) => {
+          if (!isObject(point)) fail("invalid traffic sample")
+          return {
+            age: field(point, "age", isNumber, "seconds"),
+            rx: field(point, "rx", orNull(isNumber), "bytes per second or null"),
+            tx: field(point, "tx", orNull(isNumber), "bytes per second or null"),
+          }
+        }) : [],
       }
     }),
   }

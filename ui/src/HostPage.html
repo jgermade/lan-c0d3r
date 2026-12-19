@@ -1,6 +1,6 @@
 <script :setup="{ api, machines = [], loaded = false }">
   const OsIcon = await import("./OsIcon.html")
-  const { hostTarget, trace } = await import("./host")
+  const { hostTarget, trace, traffic } = await import("./host")
   const { terminalHref } = await import("./routes")
   const { suggestName } = await import("./sessions")
   let opening = false
@@ -65,6 +65,7 @@
     const unit = Math.min(4, Math.floor(Math.log2(Math.max(1, n)) / 10))
     return (n / 1024 ** unit).toFixed(unit ? 1 : 0) + " " + ["B", "KiB", "MiB", "GiB", "TiB"][unit]
   }
+  const rate = (n) => n === null ? "—" : bytes(n) + "/s"
   const uptime = (s) => Math.floor(s / 86400) + "d " + Math.floor(s / 3600) % 24 + "h " + Math.floor(s / 60) % 60 + "m"
   const readings = () => [
     { label: "CPU", value: host.cpu, unit: "%", info: host.cores ? host.cores + " logical CPUs" : "Processor load" },
@@ -129,21 +130,38 @@
     </div>
     <h2>Network interfaces</h2>
     <p :if="!host.interfaces.length">No network interfaces detected.</p>
-    <table :else>
-      <thead><tr><th>Interface</th><th>IP addresses</th><th>Status</th><th>Received</th><th>Sent</th></tr></thead>
-      <tbody>
-        <tr :each="link in host.interfaces" :key="link.name">
-          <th scope="row">{{ link.name }}<small class="mac">{{ link.mac || "—" }}</small></th>
-          <td class="addresses">
-            <span :each="ip in link.addresses" :key="ip">{{ ip }}</span>
-            <span :if="!link.addresses.length">—</span>
-          </td>
-          <td><span class="state" :data-state="link.state">{{ link.state }}</span></td>
-          <td>{{ bytes(link.received) }}</td>
-          <td>{{ bytes(link.sent) }}</td>
-        </tr>
-      </tbody>
-    </table>
+    <div :else class="metrics networks">
+      <article :each="link in host.interfaces.map(traffic)" :key="link.name" class="reading network">
+        <div class="numbers">
+          <strong>{{ link.name }}</strong>
+          <span class="state" :data-state="link.state">{{ link.state }}</span>
+        </div>
+        <div class="addresses">
+          <div :each="ip in link.addresses" :key="ip">{{ ip }}</div>
+          <div :if="!link.addresses.length">No IP address</div>
+          <div class="mac">MAC {{ link.mac || "—" }}</div>
+        </div>
+        <div class="rates">
+          <div>
+            <small><span class="rx">↓</span> Received</small>
+            <strong>{{ rate(link.rx) }}</strong>
+            <small>{{ bytes(link.received) }}</small>
+          </div>
+          <div>
+            <small><span class="tx">↑</span> Sent</small>
+            <strong>{{ rate(link.tx) }}</strong>
+            <small>{{ bytes(link.sent) }}</small>
+          </div>
+        </div>
+        <div class="chart">
+          <svg viewBox="0 0 300 100" preserveAspectRatio="none" role="img" :aria-label="link.name + ' received and sent bytes per second over the last 5 minutes'">
+            <path class="rx" :d="link.inbound" />
+            <path class="tx" :d="link.outbound" />
+          </svg>
+          <div><span>5 min ago</span><span>Now</span></div>
+        </div>
+      </article>
+    </div>
   </div>
 </section>
 
@@ -159,7 +177,7 @@
   .logo { display: flex; font-size: 3.25rem; }
   .uptime { margin-left: auto; }
   strong, small { display: block; }
-  small, thead { color: var(--ink-2); font-size: .8125rem; }
+  small { color: var(--ink-2); font-size: .8125rem; }
   .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .875rem; margin-bottom: 2rem; }
   .reading { background: var(--surface-subtle); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 1rem; display: flex; flex-direction: column; gap: .5rem; }
   .updated { margin-left: auto; }
@@ -174,29 +192,25 @@
   .chart { border-top: 1px solid var(--border); margin-top: .25rem; }
   .chart svg { display: block; overflow: visible; width: 100%; height: 3.75rem; border-bottom: 1px solid var(--border); }
   .chart div { display: flex; justify-content: space-between; font-size: .7rem; color: var(--ink-2); padding-top: .375rem; }
-  .addresses, .mac { font: .78rem var(--font-mono); }
-  .addresses span { display: block; }
-  .mac { margin-top: .25rem; }
+  .networks { margin: .875rem 0 0; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); }
+  .network { overflow-wrap: anywhere; }
+  .addresses { margin-bottom: auto; font: .78rem/1.5 var(--font-mono); }
+  .mac { color: var(--ink-3); margin-top: .25rem; }
+  .rates { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; border-top: 1px solid var(--border); padding-top: .625rem; }
+  .rates strong { margin: .25rem 0; font-size: 1rem; }
+  .rates span { font-weight: 700; }
+  .rx { color: var(--indigo); }
+  .tx { color: light-dark(#087d73, #5eead4); }
+  .network path { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+  .network path.tx { stroke-dasharray: 4 4; }
   b { font-size: 1.75rem; letter-spacing: -.04em; }
   progress { width: 100%; height: .5rem; accent-color: var(--indigo); }
-  table { width: 100%; border-collapse: collapse; margin-top: .75rem; }
-  th, td { padding: .875rem .25rem; border-bottom: 1px solid var(--border); text-align: left; overflow-wrap: anywhere; }
-  tr > :nth-child(n+4) { text-align: right; }
   .state { text-transform: capitalize; }
   .state::before { content: ""; display: inline-block; margin-right: .4rem; width: .5rem; height: .5rem; border-radius: 50%; background: var(--ink-3); }
   .state[data-state="up"]::before { background: #16a34a; }
   .state[data-state="down"]::before { background: var(--bad); }
   @media (max-width: 45rem) {
     .updated { order: 3; width: 100%; }
-    thead { display: none; }
-    tbody, table { display: block; }
-    tr { display: grid; grid-template-columns: 1fr auto; padding: .5rem 0; border-top: 1px solid var(--border); }
-    th, td { padding: .35rem 0; border: 0; }
-    .addresses { grid-area: 2 / 1 / 3 / -1; }
-    tr > :nth-child(4) { text-align: left; }
-    tr > :nth-child(4)::before { content: "Received "; }
-    tr > :nth-child(5)::before { content: "Sent "; }
-    table, thead { font-size: .75rem; }
     .uptime { margin-left: 0; }
     .metrics { gap: .5rem; }
     .metrics { grid-template-columns: 1fr; }
