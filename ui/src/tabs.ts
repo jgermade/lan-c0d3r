@@ -18,6 +18,7 @@ export interface Tab {
 /** The machines page, or a tab's key. */
 export type Active = string
 
+export const HOST: Active = "host"
 export const MACHINES: Active = "machines"
 export const PROFILES: Active = "profiles"
 export const DEVICES: Active = "devices"
@@ -26,7 +27,7 @@ export const TUNNEL: Active = "tunnel"
 
 /** A page (machines, profiles, devices, settings or tunnel), not a terminal, is in front. */
 export function isPage(active: Active): boolean {
-  return active === MACHINES || active === PROFILES || active === DEVICES || active === SETTINGS || active === TUNNEL
+  return active === HOST || active === MACHINES || active === PROFILES || active === DEVICES || active === SETTINGS || active === TUNNEL
 }
 const STORAGE_KEY = "lan-c0d3r.tabs"
 
@@ -40,6 +41,7 @@ export function screenTabKey(machine: number): string {
 
 /** The tabs, and the one in front, after going to `route`. */
 export function follow(tabs: Tab[], route: Route): { tabs: Tab[]; active: Active } {
+  if (route.page === "host") return { tabs, active: HOST }
   if (route.page === "machines") return { tabs, active: MACHINES }
   if (route.page === "profiles") return { tabs, active: PROFILES }
   if (route.page === "devices") return { tabs, active: DEVICES }

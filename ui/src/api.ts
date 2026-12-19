@@ -345,6 +345,35 @@ const isReachability = (value: unknown): value is Reachability =>
 const isPowerMethod = (value: unknown): value is PowerMethod => value === "wol" || value === "none"
 const isAwake = (value: unknown): value is Awake => value === "full" || value === "idle" || value === "no"
 
+export function parseHost(value: unknown) {
+  if (!isObject(value) || !Array.isArray(value.interfaces)) fail("invalid host overview")
+  const memory = value.memory
+  if (memory !== null && !isObject(memory)) fail("invalid host memory")
+  return {
+    hostname: field(value, "hostname", orNull(isString), "a name or null"),
+    os: field(value, "os", isString, "a string"),
+    arch: field(value, "arch", isString, "a string"),
+    kernel: field(value, "kernel", orNull(isString), "a string or null"),
+    cores: field(value, "cores", isNumber, "a number"),
+    uptime: field(value, "uptime", orNull(isNumber), "seconds or null"),
+    cpu: field(value, "cpu", orNull(isNumber), "a percentage or null"),
+    temperature: field(value, "temperature", orNull(isNumber), "degrees or null"),
+    memory: memory === null ? null : {
+      total: field(memory, "total", isNumber, "bytes"),
+      used: field(memory, "used", isNumber, "bytes"),
+    },
+    interfaces: value.interfaces.map((link) => {
+      if (!isObject(link)) fail("invalid network interface")
+      return {
+        name: field(link, "name", isString, "a string"),
+        state: field(link, "state", isString, "a string"),
+        received: field(link, "received", orNull(isNumber), "bytes or null"),
+        sent: field(link, "sent", orNull(isNumber), "bytes or null"),
+      }
+    }),
+  }
+}
+
 /** Checks the shape of a health response. */
 export function parseHealth(value: unknown): Health {
   if (!isObject(value)) fail("health is not a JSON object")
@@ -754,6 +783,7 @@ async function send<T>(
 const nothing = (): void => undefined
 
 export interface Api {
+  host(): Promise<ReturnType<typeof parseHost>>
   health(): Promise<Health>
   listMachines(): Promise<Machine[]>
   getMachine(id: number): Promise<Machine>
@@ -861,6 +891,7 @@ export function createApi(rawFetch: Fetch = browserFetch): Api {
   const session = (id: number, name: string) => `${machine(id)}/sessions/${encodeURIComponent(name)}`
   const profile = (id: number) => `/api/profiles/${encodeURIComponent(String(id))}`
   return {
+    host: () => call("GET", "/api/host", parseHost),
     health: () => call("GET", "/api/health", parseHealth),
     listMachines: () => call("GET", "/api/machines", parseMachines),
     getMachine: (id) => call("GET", machine(id), parseMachine),
