@@ -261,9 +261,9 @@ const TOOL_LABELS: [ToolName, string][] = [
   ["colima", "Colima"],
   ["kiri", "Kiri"],
   ["docker", "Docker"],
-  ["claude", "Claude Code"],
-  ["agy", "Antigravity CLI"],
-  ["codex", "Codex CLI"],
+  ["claude", "Claude"],
+  ["agy", "Antigravity"],
+  ["codex", "Codex"],
 ]
 
 export function toolViews(capabilities: Capabilities): ToolView[] {
