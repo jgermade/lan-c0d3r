@@ -7,7 +7,8 @@
 <div class="spine" :class.machine="machine">
   <button class="cover" type="button" :aria-label="'Open ' + label" :title="label" @click="$emit('open')">
     <span class="icon">
-      <OsIcon :if="machine" :kind="icon" />
+      <img :if="icon === 'host'" src="/favicon.svg" alt="" width="18" height="18" />
+      <OsIcon :elseif="machine" :kind="icon" />
       <ToolIcon :else :name="icon" />
     </span>
     <span class="name">{{ label }}</span>

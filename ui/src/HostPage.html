@@ -1,7 +1,6 @@
 <script :setup="{ api, machines = [], loaded = false }">
   const OsIcon = await import("./OsIcon.html")
   const { hostName, hostTarget, trace, traffic } = await import("./host")
-  const { terminalHref } = await import("./routes")
   const { suggestName } = await import("./sessions")
   let opening = false
   let terminalError = ""
@@ -18,7 +17,7 @@
       const sessions = await api.listSessions(machine.id)
       const shell = sessions.find((s) => /^sh-host(-\d+)?$/.test(s.name) && s.running && s.profile === null)
         ?? await api.createSession(machine.id, { name: suggestName(sessions, "sh-host"), folder: "~" })
-      if (timer !== null) window.location.hash = terminalHref(machine.id, shell.name)
+      if (timer !== null) $emit("terminal", { machine, shell })
     } catch (failure) {
       terminalError = failure.message
     } finally {

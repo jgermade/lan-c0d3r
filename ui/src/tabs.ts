@@ -66,7 +66,7 @@ export function close(tabs: Tab[], key: string, active: Active, alongside: strin
   if (index < 0) return { tabs, active }
   const rest = tabs.filter((tab) => tab.key !== key)
   if (active !== key) return { tabs: rest, active }
-  const visible = alongside.find(other => other === MACHINES || rest.some(tab => tab.key === other))
+  const visible = alongside.find(other => other === HOST || other === MACHINES || rest.some(tab => tab.key === other))
   if (visible) return { tabs: rest, active: visible }
   const next = rest[index] ?? rest[index - 1]
   return { tabs: rest, active: next ? next.key : MACHINES }

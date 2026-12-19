@@ -33,3 +33,21 @@ it("reserves spines and gaps and always keeps one book open", () => {
   expect(capacity(1296, 3)).toBe(2)
   expect(capacity(2000, 4)).toBe(3)
 })
+
+it("puts the host overview on the gateway shelf without duplicating its logo in the tabs", () => {
+  const local = shelf(2, [{ name: "sh-host" }], [], { gateway: true })
+  expect(local.map(book => book.key)).toEqual(["host", "machines", "2/sh-host"])
+  expect(shelfTabs(local, new Set(["host"]), false).map(tab => tab.key)).toEqual(["2/sh-host"])
+  expect(shelf(1, [], []).map(book => book.key)).toEqual(["machines"])
+})
+
+it("hides a closed session and its miniature without hiding a replacement or another machine", () => {
+  const sessions = [{ name: "main", created_at: 20 }]
+  const options = { dismissed: { "1/main": 20 } }
+  const books = shelf(1, sessions, [], options)
+  expect(books.map(book => book.key)).toEqual(["machines"])
+  expect(shelfTabs(books, new Set(["machines"]), false)).toEqual([])
+  expect(sessions).toHaveLength(1)
+  expect(shelf(2, sessions, [], options)).toHaveLength(2)
+  expect(shelf(1, [{ name: "main", created_at: 21 }], [], options)).toHaveLength(2)
+})
