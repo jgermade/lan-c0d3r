@@ -14,7 +14,7 @@
   const { machineColor, platformLabel, statusView } = await import("./machines")
   const { DEVICES_HREF, SETTINGS_HREF, TUNNEL_HREF, parseRoute, screenHref, sessionsHref, terminalHref } = await import("./routes")
   const { sessionsBlocker } = await import("./sessions")
-  const { DEVICES, HOST, MACHINES, PROFILES, SETTINGS, TUNNEL, close, follow, isPage, loadTabs, pageStorage, saveTabs, tabTitle, toneOf } =
+  const { DEVICES, HOST, MACHINES, PROFILES, SETTINGS, TUNNEL, close, follow, isPage, loadTabs, pageStorage, saveTabs, tabKey, tabTitle, toneOf } =
     await import("./tabs")
   const { isExposed } = await import("./tunnel")
 
@@ -33,7 +33,7 @@
   // null, "new", or the machine object being edited in the modal.
   let editing = null
   let editingTab = "general"
-  let hostSetup = false
+  let hostSetup = ""
   let openSessionsFor = null
 
   // Cached sessions per machine id and shared agent profiles, kept across
@@ -177,7 +177,14 @@
     }
   })()
   const BookSpine = await import("./BookSpine.html")
-  const { shelf, shelfTabs, capacity, edgeSpines, leftOfPanels } = await import("./books")
+  const { shelf, shelfTabs, loadDismissed, saveDismissed, capacity, edgeSpines, leftOfPanels } = await import("./books")
+  let dismissed = loadDismissed(storage)
+  const restoreBook = (key) => {
+    if (!(key in dismissed)) return
+    const { [key]: _, ...rest } = dismissed
+    dismissed = rest
+    saveDismissed(storage, dismissed)
+  }
   let atEdges = edgeSpines()
   let slotWidth = 0
   let slotObserver = null
@@ -185,17 +192,35 @@
   let alongside = []
   const savedFronts = $raw(new Map())
 
-  const currentMachine = () => active === MACHINES ? selectedId : tabFor(active)?.machine
+  const { hostTarget } = await import("./host")
+  const gateway = () => hostTarget(machines)?.id
+  const currentMachine = () => active === HOST ? gateway() : active === MACHINES ? selectedId : tabFor(active)?.machine
+  const openHostShell = async ({ machine, shell }) => {
+    const id = machine.id
+    if (id !== gateway()) return
+    restoreBook(tabKey(id, shell.name))
+    // A newly created shell needs a spine before the transition starts.
+    const entry = sessionsByMachine[id]
+    if (!entry?.sessions.some(s => s.name === shell.name)) {
+      sessionsByMachine = {
+        ...sessionsByMachine,
+        [id]: { ...entry, sessions: [...(entry?.sessions ?? []), shell] },
+      }
+    }
+    await $tick()
+    window.location.hash = terminalHref(id, shell.name)
+  }
   const books = () => {
     const id = currentMachine()
-    return id ? shelf(id, sessionsByMachine[id]?.sessions ?? [], tabs) : []
+    if (!id) return active === HOST ? [{ key: HOST, machine: id }] : []
+    return shelf(id, sessionsByMachine[id]?.sessions ?? [], tabs, { gateway: id === gateway(), dismissed })
   }
   // Keep mounted terminals in other groups connected and hidden.
   const bookTabs = () => [...books(), ...tabs.filter((t) => t.machine !== currentMachine())]
   const maxCols = () => capacity(slotWidth - 6, books().length)
   const isWide = (key) => !!wideTabs[key]
   const visibleTabKeys = () => {
-    if (!currentMachine()) return new Set()
+    if (!currentMachine()) return new Set(active === HOST ? [HOST] : [])
     const keys = new Set(books().map((book) => book.key))
     const extra = alongside.filter((key) => key !== active && keys.has(key)).slice(0, maxCols() - 1)
     return new Set([active, ...extra])
@@ -204,8 +229,9 @@
   const isTabVisible = (key) => visibleTabKeys().has(key)
   const canSplit = () => !isWide(active) && visibleCount() < maxCols()
   const bookId = (tab) => tab.key.replace(/[/:]/, "-")
-  const bookLabel = (tab) => tab.key === MACHINES ? machineName(tab.machine) : tabShortLabel(tab)
-  const bookIcon = (tab) => tab.key === MACHINES ? (machineById(tab.machine) ? osKind(machineById(tab.machine)) : "unknown") : tabServiceIcon(tab)
+  const bookHref = (tab) => tab.key === HOST ? "#/" : tab.key === MACHINES ? sessionsHref(tab.machine) : tabHref(tab)
+  const bookLabel = (tab) => tab.key === HOST ? "Host overview" : tab.key === MACHINES ? machineName(tab.machine) : tabShortLabel(tab)
+  const bookIcon = (tab) => tab.key === HOST ? "host" : tab.key === MACHINES ? (machineById(tab.machine) ? osKind(machineById(tab.machine)) : "unknown") : tabServiceIcon(tab)
   const isLeft = (key) => {
     const list = books()
     if (atEdges) return leftOfPanels(list, visibleTabKeys(), key)
@@ -218,7 +244,7 @@
     active = tab.key
     selectedId = tab.machine
     retitle()
-    const href = tab.key === MACHINES ? sessionsHref(tab.machine) : tabHref(tab)
+    const href = bookHref(tab)
     if (window.location.hash !== href) window.history.replaceState(null, "", href)
   }
   const { turnBooks } = await import("./bookTurn")
@@ -232,13 +258,13 @@
     if (wideTabs[key]) alongside = []
   })
   const openBook = (tab, split = false) => {
-    const href = tab.key === MACHINES ? sessionsHref(tab.machine) : tabHref(tab)
+    const href = bookHref(tab)
     if (!split) {
       window.location.hash = href
       return
     }
     if (!canSplit()) return
-    if (!tabFor(tab.key) && tab.key !== MACHINES) {
+    if (!tabFor(tab.key) && !isPage(tab.key)) {
       tabs = [...tabs, tab]
       saveTabs(storage, tabs)
     }
@@ -254,7 +280,7 @@
     if (currentMachine()) savedFronts.set(currentMachine(), keys)
     let added = null
     for (const key of keys) {
-      if (key !== MACHINES && !started[key]) {
+      if (!isPage(key) && !started[key]) {
         if (!added) added = { ...started }
         added[key] = true
       }
@@ -282,6 +308,7 @@
   })
 
   const bringForward = (key) => {
+    restoreBook(key)
     const saved = savedFronts.get(tabFor(key)?.machine)
     alongside = saved?.has(key) ? [...saved].filter((other) => other !== key) : []
     active = key
@@ -315,7 +342,7 @@
   go()
   const navigate = () => {
     const route = parseRoute(window.location.hash)
-    const machine = route.page === "machines" ? route.sessionsFor : route.machine
+    const machine = route.page === "host" ? gateway() : route.page === "machines" ? route.sessionsFor : route.machine
     if (machine && machine === currentMachine() && follow(tabs, route).active !== active) {
       turn(go)
     } else go()
@@ -357,9 +384,9 @@
     if (active !== MACHINES) bringForward(MACHINES)
   }
 
-  const openEditor = async (target, tab = "general") => {
+  const openEditor = async (target, tab = "general", localName = "") => {
     editing = null
-    hostSetup = tab === "host"
+    hostSetup = localName
     editingTab = target === "new" ? "general" : tab
     await $tick()
     editing = target
@@ -375,6 +402,7 @@
     editing = null
     selectedId = machine.id
     refreshMachines()
+    if (isNew && hostSetup) return openEditor(machine, "ssh")
     if (isNew) {
       const href = sessionsHref(machine.id)
       if (window.location.hash !== href) window.location.hash = href
@@ -392,9 +420,15 @@
   }
 
   const closeTab = (tab) => turn(() => {
+    if (tab.kind !== "screen") {
+      dismissed = { ...dismissed, [tab.key]: sessionByTab(tab)?.created_at ?? null }
+      saveDismissed(storage, dismissed)
+    }
     savedFronts.get(tab.machine)?.delete(tab.key)
     alongside = alongside.filter((key) => key !== tab.key)
-    const next = close(tabs, tab.key, active, alongside)
+    const neighbors = tab.machine === gateway() && /^sh-host(-\d+)?$/.test(tab.session)
+      ? [...alongside, HOST] : alongside
+    const next = close(tabs, tab.key, active, neighbors)
     tabs = next.tabs
     saveTabs(storage, tabs)
     if (tabs.length === 0) closeMobileTabsMenu()
@@ -406,7 +440,7 @@
     if (next.active === active) return
     const shown = tabFor(next.active)
     bringForward(next.active)
-    window.location.replace(shown ? tabHref(shown) : sessionsHref(tab.machine))
+    window.location.replace(next.active === HOST ? "#/" : shown ? tabHref(shown) : sessionsHref(tab.machine))
   })
 
   const setTone = (key, state) => {
@@ -517,7 +551,7 @@
       const id = group.machineId
       const fronts = id === currentMachine() ? visibleTabKeys() : savedFronts.get(id)
       if (!fronts) continue
-      const list = shelf(id, sessionsByMachine[id]?.sessions ?? [], group.tabs)
+      const list = shelf(id, sessionsByMachine[id]?.sessions ?? [], group.tabs, { gateway: id === gateway(), dismissed })
       group.tabs = shelfTabs(list, fronts, atEdges)
     }
     return groups
@@ -752,14 +786,8 @@
 
   <div class="workspace">
     <div class="stage-slot">
-      <main class="stage" :class.edges="atEdges" :class.stage-terminal="!!currentMachine()" :class.stage-multi="visibleCount() > 1">
-      <div :if="active === HOST" class="stage-scroll">
-        <HostPage :api :machines :loaded
-          @setup="openEditor('new', 'host')"
-          @ssh="openEditor($event.detail, 'ssh')"
-          @select="selectMachine($event.detail)" />
-      </div>
-      <div :elseif="active === MACHINES && !selectedId" class="stage-scroll">
+      <main class="stage" :class.edges="atEdges" :class.stage-terminal="active === HOST || !!currentMachine()" :class.stage-multi="visibleCount() > 1">
+      <div :if="active === MACHINES && !selectedId" class="stage-scroll">
         <MachinesPage :api :machines :loaded :loadError @add="openEditor('new')" @refresh="refreshMachines()" />
       </div>
       <div :elseif="active === PROFILES" class="stage-scroll pad">
@@ -795,7 +823,7 @@
           :if="tab.machine === currentMachine() && !isTabVisible(tab.key)"
           :label="bookLabel(tab)"
           :icon="bookIcon(tab)"
-          :machine="tab.key === MACHINES"
+          :machine="isPage(tab.key)"
           :running="!!sessionByTab(tab)?.running"
           :api
           :tab
@@ -807,6 +835,12 @@
           @open="openBook(tab)"
           @split="openBook(tab, true)"
         />
+        <div :if="tab.key === HOST && isTabVisible(HOST)" class="stage-scroll machine-book" @pointerdown="focusPane(tab)">
+          <HostPage :api :machines :loaded @terminal="openHostShell($event.detail)"
+            @setup="openEditor('new', 'general', $event.detail)"
+            @ssh="openEditor($event.detail, 'ssh')"
+            @select="selectMachine($event.detail)" />
+        </div>
         <div :if="tab.key === MACHINES && isTabVisible(tab.key)" class="stage-scroll machine-book" @pointerdown="focusPane(tab)">
         <MachinesPage
           :api
@@ -827,7 +861,7 @@
           @deleted="onMachineDeleted($event.detail)"
         />
         </div>
-        <div :if="tab.key !== MACHINES && started[tab.key]" class="pane"
+        <div :if="!isPage(tab.key) && started[tab.key]" class="pane"
           :class.hidden="!isTabVisible(tab.key)" @pointerdown="focusPane(tab)">
         <Screen
           :if="started[tab.key] && tab.kind === 'screen'"

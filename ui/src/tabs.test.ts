@@ -70,6 +70,7 @@ describe("tabs", () => {
     const tabs = [tab(1, "a"), tab(1, "b"), tab(2, "c")]
     expect(close(tabs, "1/b", "1/b", ["1/a"]).active).toBe("1/a")
     expect(close(tabs, "1/b", "1/b", [MACHINES]).active).toBe(MACHINES)
+    expect(close(tabs, "1/b", "1/b", ["host"]).active).toBe("host")
   })
 
   it("leave the front alone when another tab closes", () => {

@@ -1,16 +1,15 @@
 <script :setup="{ api, machines = [], loaded = false }">
   const OsIcon = await import("./OsIcon.html")
-  const { hostTarget, trace, traffic } = await import("./host")
-  const { terminalHref } = await import("./routes")
+  const { hostName, hostTarget, trace, traffic } = await import("./host")
   const { suggestName } = await import("./sessions")
   let opening = false
   let terminalError = ""
-  const target = () => host ? hostTarget(machines, host) : null
+  const target = () => host ? hostTarget(machines) : null
   const terminal = async () => {
     if (opening || !loaded || !host) return
     terminalError = ""
     const machine = target()
-    if (!machine) return $emit("setup")
+    if (!machine) return $emit("setup", hostName(host.hostname, machines))
     if (machine.ssh.state !== "ready") return $emit("ssh", machine)
     if (!machine.ssh.capabilities?.tools.tmux) return $emit("select", machine)
     opening = true
@@ -18,7 +17,7 @@
       const sessions = await api.listSessions(machine.id)
       const shell = sessions.find((s) => /^sh-host(-\d+)?$/.test(s.name) && s.running && s.profile === null)
         ?? await api.createSession(machine.id, { name: suggestName(sessions, "sh-host"), folder: "~" })
-      if (timer !== null) window.location.hash = terminalHref(machine.id, shell.name)
+      if (timer !== null) $emit("terminal", { machine, shell })
     } catch (failure) {
       terminalError = failure.message
     } finally {
@@ -80,7 +79,7 @@
     <h1>Host overview</h1>
     <small :if="updated" class="updated">Updated {{ updated }}</small>
     <button class="btn btn-sm" type="button" :disabled="!loaded || !host || opening" @click="terminal"
-      :title="target() ? 'Terminal on ' + target().ssh_user + '@' + target().host : 'Set up SSH on this host'">
+      :title="target() ? 'Terminal on ' + target().ssh_user + '@' + (host.hostname || target().host) : 'Set up SSH on this host'">
       <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M3 5l5 5-5 5M10 15h7" />
       </svg>

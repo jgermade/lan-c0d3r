@@ -1,4 +1,4 @@
-import { MACHINES, tabKey, type Tab } from "./tabs"
+import { HOST, MACHINES, tabKey, type StorageLike, type Tab } from "./tabs"
 import type { TmuxSession } from "./api"
 
 export function edgeSpines() {
@@ -17,12 +17,38 @@ export function leftOfPanels(books: Tab[], visible: Set<string>, key: string) {
   return books.findIndex((book) => book.key === key) < (first + last) / 2
 }
 
-/** Machine first, then the server's session order, then any open tabs not yet listed. */
-export function shelf(machine: number, sessions: Pick<TmuxSession, "name">[], tabs: Tab[]) {
+type Dismissed = Record<string, number | null>
+const DISMISSED = "lan-c0d3r.dismissed"
+
+export function loadDismissed(storage: StorageLike | null): Dismissed {
+  try {
+    const value = JSON.parse(storage?.getItem(DISMISSED) ?? "{}")
+    if (value && typeof value === "object" && !Array.isArray(value)) return value
+  } catch {
+    // Storage can be unavailable or corrupt.
+  }
+  return {}
+}
+
+export function saveDismissed(storage: StorageLike | null, dismissed: Dismissed) {
+  try {
+    storage?.setItem(DISMISSED, JSON.stringify(dismissed))
+  } catch {
+    // Still hide closed sessions until reload.
+  }
+}
+
+/** Keep the full machine inventory intact. A replacement session with the same name is a new book. */
+export function shelf(
+  machine: number, sessions: (Pick<TmuxSession, "name"> & { created_at?: number })[], tabs: Tab[],
+  { gateway = false, dismissed = {} }: { gateway?: boolean, dismissed?: Dismissed } = {},
+) {
   const books = new Map<string, Tab>()
+  if (gateway) books.set(HOST, { key: HOST, machine, session: "" })
   books.set(MACHINES, { key: MACHINES, machine, session: "" })
-  for (const { name } of sessions) {
+  for (const { name, created_at } of sessions) {
     const key = tabKey(machine, name)
+    if (key in dismissed && (dismissed[key] === null || dismissed[key] === created_at)) continue
     books.set(key, { key, machine, session: name })
   }
   for (const tab of tabs) {
@@ -31,9 +57,9 @@ export function shelf(machine: number, sessions: Pick<TmuxSession, "name">[], ta
   return [...books.values()]
 }
 
-/** The machine already has its own button. Mirror the remaining books in visual order. */
+/** The logo and machine button already link to their pages. Mirror the remaining books in visual order. */
 export function shelfTabs(books: Tab[], visible: Set<string>, edges: boolean) {
-  const tabs = books.filter(tab => tab.key !== MACHINES)
+  const tabs = books.filter(tab => tab.key !== MACHINES && tab.key !== HOST)
   if (!edges || visible.size < 2) return tabs
   const left: Tab[] = [], front: Tab[] = [], right: Tab[] = []
   for (const tab of tabs) {

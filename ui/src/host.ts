@@ -2,12 +2,23 @@ import type { Machine, parseHost } from "./api"
 
 type Overview = ReturnType<typeof parseHost>
 
-/** Reuse a registered SSH target with a literal local address, never just a matching display name. */
-export function hostTarget(machines: Machine[], host: Overview) {
-  const local = new Set(["127.0.0.1", "::1", "localhost", ...host.interfaces.flatMap((link) => link.addresses)])
-  const candidates = machines.filter((machine) => local.has(machine.host))
-  return candidates.find((machine) => machine.ssh.state === "ready" && machine.ssh.capabilities?.tools.tmux)
-    ?? candidates.find((machine) => machine.ssh.state === "ready") ?? candidates[0] ?? null
+/** SSH runs on the gateway. Never infer its identity from a LAN address or a DNS name. */
+export function hostTarget(machines: Machine[]) {
+  const candidates = machines.filter(machine => machine.host === "127.0.0.1" || machine.host === "::1")
+  return candidates.find(machine => machine.ssh.state === "ready" && machine.ssh.capabilities?.tools.tmux)
+    ?? candidates.find(machine => machine.ssh.state === "ready") ?? candidates[0] ?? null
+}
+
+export function hostName(hostname: string | null, machines: Pick<Machine, "name">[]) {
+  const base = (hostname ?? "").split(".")[0].toLowerCase().replace(/[^a-z0-9-]+/g, "-")
+    .slice(0, 32).replace(/^-+|-+$/g, "") || "host"
+  const used = new Set(machines.map(machine => machine.name))
+  if (!used.has(base)) return base
+  for (let n = 2; ; n++) {
+    const suffix = "-" + n
+    const name = base.slice(0, 32 - suffix.length) + suffix
+    if (!used.has(name)) return name
+  }
 }
 
 /** Plot the actual elapsed time and leave gaps across missing readings. */
