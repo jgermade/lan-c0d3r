@@ -5,6 +5,7 @@
   // - Left: collapsible Machines sidebar with quick add (+) and status/tool chips.
   // - Right: active dark macOS-style terminal window, or the selected machine /
   //   settings page inside a floating rounded card.
+  const HostPage = await import("./HostPage.html")
   const DevicesPage = await import("./DevicesPage.html")
   const MachineForm = await import("./MachineForm.html")
   const MachinesPage = await import("./MachinesPage.html")
@@ -18,13 +19,13 @@
   const { machineColor, platformLabel, statusView } = await import("./machines")
   const { DEVICES_HREF, SETTINGS_HREF, TUNNEL_HREF, parseRoute, screenHref, sessionsHref, terminalHref } = await import("./routes")
   const { sessionsBlocker } = await import("./sessions")
-  const { DEVICES, MACHINES, PROFILES, SETTINGS, TUNNEL, close, follow, isPage, loadTabs, pageStorage, saveTabs, tabTitle, toneOf } =
+  const { DEVICES, HOST, MACHINES, PROFILES, SETTINGS, TUNNEL, close, follow, isPage, loadTabs, pageStorage, saveTabs, tabTitle, toneOf } =
     await import("./tabs")
   const { isExposed } = await import("./tunnel")
 
   const storage = pageStorage()
   let tabs = loadTabs(storage)
-  let active = MACHINES
+  let active = HOST
   let sessionsFor = null
   let started = {}
   let tones = {}
@@ -127,6 +128,7 @@
     const name = tab ? machineName(tab.machine) : ""
     if (tab?.kind === "screen") document.title = `${name ? `${name} screen` : "Screen"} · lan-c0d3r`
     else if (tab) document.title = `${tab.session}${name ? ` on ${name}` : ""} · lan-c0d3r`
+    else if (active === HOST) document.title = "Host · lan-c0d3r"
     else if (active === PROFILES) document.title = "Profiles · lan-c0d3r"
     else if (active === DEVICES) document.title = "Devices · lan-c0d3r"
     else if (active === SETTINGS) document.title = "Settings · lan-c0d3r"
@@ -495,7 +497,7 @@
 <div class="shell" :class.sidebar-collapsed="!sidebarOpen">
   <header class="topbar">
     <div class="bar-left">
-      <a class="brand" href="#/" aria-label="lan-c0d3r" title="lan-c0d3r">
+      <a class="brand" href="#/" aria-label="lan-c0d3r" title="Host overview">
         <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
           <rect width="32" height="32" rx="8" fill="#131924" />
           <path d="M8.5 11l6 5-6 5M16.5 22h7" fill="none" stroke="#a3e635" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
@@ -653,7 +655,7 @@
       </button>
 
       <nav id="main-nav-menu" class="lc-nav-popover" popover="auto" aria-label="Pages">
-        <a class="nav-item" :class.current="active === MACHINES" href="#/" @click="closeNavMenu">
+        <a class="nav-item" :class.current="active === MACHINES" href="#/machines" @click="closeNavMenu">
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="3" y="4" width="14" height="10" rx="1.5" />
             <path d="M7 17h6M10 14v3" />
@@ -695,7 +697,7 @@
   <div class="workspace">
     <MachinesSidebar
       :machines
-      :selectedId="active === MACHINES ? selectedId : (tabFor(active)?.machine ?? selectedId)"
+      :selectedId="active === HOST ? null : active === MACHINES ? selectedId : (tabFor(active)?.machine ?? selectedId)"
       :loaded
       :collapsed="!sidebarOpen"
       @select="selectMachine($event.detail)"
@@ -706,7 +708,10 @@
 
     <div class="stage-slot">
       <main class="stage" :class.stage-terminal="!isPage(active)" :class.stage-multi="visibleCount() > 1">
-      <div :if="active === MACHINES" class="stage-scroll">
+      <div :if="active === HOST" class="stage-scroll">
+        <HostPage :api />
+      </div>
+      <div :elseif="active === MACHINES" class="stage-scroll">
         <MachinesPage
           :api
           :machines

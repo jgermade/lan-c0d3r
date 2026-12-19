@@ -65,6 +65,7 @@ impl AppState {
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
+        .route("/host", get(super::host::overview))
         .route("/auth", get(auth::state))
         .route("/auth/setup", get(auth::setup))
         .route("/auth/setup/claim", post(auth::claim))

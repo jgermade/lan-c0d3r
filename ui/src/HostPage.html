@@ -1,0 +1,127 @@
+<script :setup="{ api }">
+  const OsIcon = await import("./OsIcon.html")
+  let host = null
+  let error = ""
+  let busy = false
+  let timer = null
+  let updated = ""
+
+  const refresh = async () => {
+    if (busy || document.hidden) return
+    busy = true
+    try {
+      host = await api.host()
+      updated = new Date().toLocaleTimeString()
+      error = ""
+    } catch (failure) {
+      error = failure.message
+    } finally {
+      busy = false
+    }
+  }
+  $attached(() => {
+    refresh()
+    timer = setInterval(refresh, 5000)
+    document.addEventListener("visibilitychange", refresh)
+  })
+  $detached(() => {
+    clearInterval(timer)
+    document.removeEventListener("visibilitychange", refresh)
+  })
+
+  const kind = () => {
+    const name = host.os.toLowerCase()
+    if (name.includes("raspberry") || name.includes("raspbian")) return "raspbian"
+    return ["debian", "ubuntu", "cachyos", "macos"].find((id) => name.includes(id)) || "linux"
+  }
+  const bytes = (n) => {
+    if (n === null) return "—"
+    const unit = Math.min(4, Math.floor(Math.log2(Math.max(1, n)) / 10))
+    return (n / 1024 ** unit).toFixed(unit ? 1 : 0) + " " + ["B", "KiB", "MiB", "GiB", "TiB"][unit]
+  }
+  const uptime = (s) => Math.floor(s / 86400) + "d " + Math.floor(s / 3600) % 24 + "h " + Math.floor(s / 60) % 60 + "m"
+  const readings = () => [
+    { label: "CPU", value: host.cpu, unit: "%", info: host.cores ? host.cores + " logical CPUs" : "Processor load" },
+    { label: "Memory", value: host.memory ? 100 * host.memory.used / host.memory.total : null, unit: "%",
+      info: host.memory ? bytes(host.memory.used) + " of " + bytes(host.memory.total) : "Unavailable" },
+    { label: "Temperature", value: host.temperature, unit: " °C", info: host.temperature === null ? "No CPU sensor detected" : "CPU / SoC" },
+  ]
+</script>
+
+<section class="overview" aria-label="Host overview">
+  <div class="toolbar">
+    <h1>Host overview</h1>
+    <small :if="updated">Updated {{ updated }}</small>
+  </div>
+  <p :if="error" role="alert">Could not refresh host details. {{ error }}</p>
+  <p :elseif="!host" role="status">Reading host metrics…</p>
+  <div :if="host" class="details">
+    <div class="identity">
+      <span class="logo"><OsIcon :kind="kind()" /></span>
+      <div>
+        <h2>{{ host.hostname || "Host" }}</h2>
+        <div>{{ host.os }} · {{ host.arch }}</div>
+        <small :if="host.kernel">Kernel {{ host.kernel }}</small>
+      </div>
+      <div :if="host.uptime !== null" class="uptime">
+        <small>Uptime</small>
+        <strong>{{ uptime(host.uptime) }}</strong>
+      </div>
+    </div>
+    <div class="metrics">
+      <div :each="metric in readings()" :key="metric.label" class="reading">
+        <strong>{{ metric.label }}</strong>
+        <b>{{ metric.value === null ? "—" : metric.value.toFixed(1) + metric.unit }}</b>
+        <progress :if="metric.unit === '%' && metric.value !== null" :aria-label="metric.label" :value="metric.value" max="100"></progress>
+        <small>{{ metric.info }}</small>
+      </div>
+    </div>
+    <h2>Network interfaces</h2>
+    <p :if="!host.interfaces.length">No network interfaces detected.</p>
+    <table :else>
+      <thead><tr><th>Interface</th><th>Status</th><th>Received</th><th>Sent</th></tr></thead>
+      <tbody>
+        <tr :each="link in host.interfaces" :key="link.name">
+          <th scope="row">{{ link.name }}</th>
+          <td><span class="state" :data-state="link.state">{{ link.state }}</span></td>
+          <td>{{ bytes(link.received) }}</td>
+          <td>{{ bytes(link.sent) }}</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<style scoped>
+  .overview { padding: clamp(1rem, 3vw, 2rem); font-variant-numeric: tabular-nums; font-size: .9rem; }
+  .toolbar, .identity { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem; }
+  .toolbar { justify-content: space-between; padding-bottom: 1rem; border-bottom: 1px solid var(--border); }
+  h1, h2 { margin: 0; letter-spacing: -.025em; }
+  h1 { font-size: 1.375rem; }
+  h2 { font-size: 1.1rem; }
+  .identity { padding: 1.5rem 0; overflow-wrap: anywhere; }
+  .identity h2 { font-size: 1.4rem; }
+  .logo { display: flex; font-size: 3.25rem; }
+  .uptime { margin-left: auto; }
+  strong, small { display: block; }
+  small, thead { color: var(--ink-2); font-size: .8125rem; }
+  .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .875rem; margin-bottom: 2rem; }
+  .reading { background: var(--surface-subtle); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 1rem; display: flex; flex-direction: column; gap: .5rem; }
+  .reading small { margin-top: auto; }
+  b { font-size: 1.75rem; letter-spacing: -.04em; }
+  progress { width: 100%; height: .5rem; accent-color: var(--indigo); }
+  table { width: 100%; border-collapse: collapse; margin-top: .75rem; }
+  th, td { padding: .875rem .25rem; border-bottom: 1px solid var(--border); text-align: left; overflow-wrap: anywhere; }
+  tr > :nth-child(n+3) { text-align: right; }
+  .state { text-transform: capitalize; }
+  .state::before { content: ""; display: inline-block; margin-right: .4rem; width: .5rem; height: .5rem; border-radius: 50%; background: var(--ink-3); }
+  .state[data-state="up"]::before { background: #16a34a; }
+  .state[data-state="down"]::before { background: var(--bad); }
+  @media (max-width: 32rem) {
+    table, thead { font-size: .75rem; }
+    .uptime { margin-left: 0; }
+    .metrics { gap: .5rem; }
+    .reading { display: grid; grid-template-columns: 1fr auto; align-items: center; }
+    .reading small, progress { grid-column: 1 / -1; }
+  }
+</style>

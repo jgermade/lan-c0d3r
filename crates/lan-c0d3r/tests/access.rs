@@ -297,6 +297,7 @@ async fn the_api_needs_a_device_and_a_fresh_code_signs_one_in() {
         device_cookie("1.2.3"),
     ] {
         for (method, path) in [
+            (Method::GET, "/api/host"),
             (Method::GET, "/api/machines"),
             (Method::GET, "/api/devices"),
             (Method::POST, "/api/machines"),
@@ -426,6 +427,18 @@ async fn the_api_needs_a_device_and_a_fresh_code_signs_one_in() {
     );
     let (status, _) = call(&app, Method::GET, "/api/machines", &tests_cookie, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn signed_in_device_can_read_host_overview() {
+    let app = start().await;
+    let (status, host) = app.json(Method::GET, "/api/host", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(host["os"].is_string());
+    assert!(host["interfaces"].is_array());
+    if let Some(percent) = host["cpu"].as_f64() {
+        assert!((0.0..=100.0).contains(&percent));
+    }
 }
 
 #[tokio::test]

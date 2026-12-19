@@ -27,9 +27,18 @@ describe("tabs", () => {
     expect(again.active).toBe("1/main")
   })
 
+  it("preserves open tabs on startup and logo navigation", () => {
+    const tabs = [tab(1, "main")]
+    for (const hash of ["", "#/"]) {
+      const next = follow(tabs, parseRoute(hash))
+      expect(next).toEqual({ tabs, active: "host" })
+      expect(isPage(next.active)).toBe(true)
+    }
+  })
+
   it("keep the tabs on the machines page", () => {
     const tabs = [tab(1, "main")]
-    for (const hash of ["", "#/", "#/m/1", "#/nonsense"]) {
+    for (const hash of ["#/machines", "#/m/1", "#/nonsense"]) {
       const next = follow(tabs, parseRoute(hash))
       expect(next.tabs, hash).toBe(tabs)
       expect(next.active, hash).toBe(MACHINES)
