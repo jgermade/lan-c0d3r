@@ -668,7 +668,8 @@ mod tests {
     #[test]
     fn claude_samples_stay_with_their_running_pane() {
         let now = crate::db::unix_now();
-        let sample = format!(r#"{{"at":{now},"five_hour":{{"used_percentage":28}}}}"#);
+        let sample =
+            format!(r#"{{"at":{now},"rate_limits":{{"five_hour":{{"used_percentage":28}}}}}}"#);
         let sessions = parse_list(&format!(
             "{now}|{now}|0|1|0||1|no|off||{sample}|cc-a\n\
              {now}|{now}|0|1|0||1|no|off|||cc-b\n\
@@ -857,6 +858,99 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         false
+    }
+
+    #[test]
+    fn claude_hook_only_publishes_quota_to_its_own_pane() {
+        let Some(tmux) = installed_tmux() else { return };
+        let server = TmuxDir::new(&tmux, "quota");
+        let run = |cmd: &str, args: &[&str]| {
+            let out = Command::new(cmd)
+                .args(args)
+                .current_dir(&server.path)
+                .env_remove("TMUX")
+                .env("TMUX_TMPDIR", &server.path)
+                .env("TMUX_PANE", "%0")
+                .env("HOME", &server.path)
+                .env_remove("CLAUDE_CONFIG_DIR")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap()
+        };
+        run(&tmux, &["new-session", "-d", "-s", "cc", "sleep 60"]);
+        run(&tmux, &["set-option", "-t", "=cc:", "@lc_profile", "7"]);
+        let fields = crate::agents::builtin("claude").unwrap();
+        let mut profile = crate::agents::Profile {
+            id: 7,
+            builtin: Some("claude".into()),
+            name: fields.name,
+            program: "/bin/claude".into(),
+            args: vec!["--continue".into()],
+            folder: "~".into(),
+            env: Default::default(),
+            keep_awake: false,
+            login_hint: String::new(),
+            remote_hint: String::new(),
+            created_at: 0,
+            updated_at: 0,
+        };
+        let launch = |profile: &crate::agents::Profile| {
+            crate::agents::launch(profile, "box", "cc", &Default::default()).unwrap()
+        };
+        let argv = launch(&profile).argv;
+        // Stand in for Claude and report its argv, one argument per line.
+        let script = format!("claude() {{ printf '%s\\n' \"$@\"; }}; {}", argv[3]);
+        let capture = || run("sh", &["-c", &script, "claude", &argv[5], &argv[6]]);
+        let printed = capture();
+        let mut lines = printed.lines();
+        assert_eq!(lines.next(), Some("--settings"));
+        let settings: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+        assert_eq!(lines.next(), Some("--continue"));
+        let hook = settings["statusLine"]["command"].as_str().unwrap();
+        let publish = |json: &str| {
+            run(
+                "sh",
+                &[
+                    "-c",
+                    "printf '%s' \"$1\" | sh -c \"$2\"",
+                    "test",
+                    json,
+                    hook,
+                ],
+            );
+            run(&tmux, &["list-sessions", "-F", LIST_FORMAT])
+        };
+        let sample = publish(
+            r#"{"cwd":"private|folder","rate_limits": {
+          "five_hour":{"used_percentage":12.5},"seven_day":{"used_percentage":99}
+        },"model":{"id":"private"}}"#,
+        );
+        assert!(!sample.contains("private"));
+        let parsed = parse_list(&sample);
+        let buckets = &parsed[0].claude_usage.as_ref().unwrap().groups[0].buckets;
+        assert_eq!(
+            (buckets[0].remaining_percent, buckets[1].remaining_percent),
+            (88, 1)
+        );
+        assert!(parse_list(&publish("{}"))[0].claude_usage.is_none());
+        let unexpected =
+            publish(r#"{"rate_limits":{"five_hour":{"used_percentage":12,"extra":"private"}}}"#);
+        assert!(!unexpected.contains("private"));
+        assert!(parse_list(&unexpected)[0].claude_usage.is_none());
+        std::fs::create_dir(server.path.join(".claude")).unwrap();
+        std::fs::write(
+            server.path.join(".claude/settings.json"),
+            r#"{"statusLine":{"command":"custom"}}"#,
+        )
+        .unwrap();
+        assert_eq!(capture(), "--continue\n");
+        profile.args.push("--settings=custom.json".into());
+        assert!(!launch(&profile).argv[3].contains("lc_can_capture"));
     }
 
     #[test]

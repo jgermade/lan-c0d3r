@@ -86,7 +86,59 @@ const POSIX_SHELLS: [&str; 6] = ["sh", "bash", "zsh", "ksh", "dash", "mksh"];
 /// that exits at once before it has read the program's last output (seen with
 /// tmux 3.4 under load), and that output is the error message the user needs.
 /// (`code`, since zsh reserves `status`.)
-pub const LAUNCH_SCRIPT: &str = r#"case "${CLAUDE_CONFIG_DIR:-}" in "~/"*) CLAUDE_CONFIG_DIR="$HOME/${CLAUDE_CONFIG_DIR#"~/"}"; export CLAUDE_CONFIG_DIR ;; esac; "$0" "$@"; code=$?; sleep 1; exit "$code""#;
+const EXPAND_CONFIG: &str = r#"case "${CLAUDE_CONFIG_DIR:-}" in "~/"*) CLAUDE_CONFIG_DIR="$HOME/${CLAUDE_CONFIG_DIR#"~/"}"; export CLAUDE_CONFIG_DIR ;; esac;"#;
+const RUN_AGENT: &str = r#""$0" "$@"; code=$?; sleep 1; exit "$code""#;
+
+// Keep Claude's input off disk and out of argv. Only the two numeric quota
+// windows may leave the pipe. Rust parses and validates the resulting JSON.
+const STATUS_LINE: &str = r#"
+test -n "$TMUX_PANE" || exit 0;
+export LC_ALL=C;
+limits=$({ tr -d '[:space:]'; echo; } |
+sed -nE 's/^.*"rate_limits":(\{([^{}]|\{[^{}]*\})*\}).*$/\1/p' |
+grep -E '^("five_hour"|"seven_day"|"used_percentage"|"resets_at"|null|[0-9eE+.,:{}-])+$' |
+cut -c 1-1024);
+if [ -n "$limits" ]; then
+  tmux set-option -pq -t "$TMUX_PANE" @lc_claude_quota "{\"at\":$(date +%s),\"rate_limits\":$limits}";
+else
+  tmux set-option -pqu -t "$TMUX_PANE" @lc_claude_quota;
+fi
+"#;
+
+// Respect user, project and managed settings. Never execute commands read
+// from a settings file. A user-supplied --settings takes priority as well.
+const CLAUDE_SETUP: &str = r#"
+lc_settings=$1; shift;
+lc_available() {
+  for file in "$@"; do
+    if [ -e "$file" ]; then
+      [ -f "$file" ] && [ -r "$file" ] || return 1;
+      if grep -q '"statusLine"' "$file"; then return 1; fi;
+    fi;
+  done;
+  return 0;
+};
+lc_can_capture() {
+  [ -n "${TMUX_PANE:-}" ] && command -v tmux >/dev/null || return 1;
+  tmux set-option -pqu -t "$TMUX_PANE" @lc_claude_quota 2>/dev/null || return 1;
+  lc_available "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
+    /etc/claude-code/managed-settings.json "/Library/Application Support/ClaudeCode/managed-settings.json" || return 1;
+  lc_dir=$PWD;
+  while [ -n "$lc_dir" ]; do
+    lc_available "$lc_dir/.claude/settings.json" "$lc_dir/.claude/settings.local.json" || return 1;
+    lc_dir=${lc_dir%/*};
+  done;
+};
+if lc_can_capture; then set -- --settings "$lc_settings" "$@"; fi;
+"#;
+
+fn one_line(script: &str) -> String {
+    script.lines().map(str::trim).collect::<Vec<_>>().join(" ")
+}
+
+fn status_settings() -> String {
+    serde_json::json!({"statusLine":{"type":"command","command":one_line(STATUS_LINE)}}).to_string()
+}
 
 fn field_error(field: &'static str, message: impl Into<String>) -> FieldError {
     FieldError {
@@ -725,7 +777,7 @@ pub fn with_resume(profile: &Profile, session_id: Option<&str>) -> Profile {
 
 /// The command for `profile` in session `session` of machine `machine`:
 ///
-/// `[keep-awake wrapper] LOGIN_SHELL -l -c LAUNCH_SCRIPT PROGRAM ARGS…`
+/// `[keep-awake wrapper] LOGIN_SHELL -l -c SCRIPT PROGRAM [SETTINGS] ARGS…`
 ///
 /// The login shell sets up the user's environment (Homebrew's `PATH`,
 /// for instance), runs the program and exits with its status, which is
@@ -782,13 +834,26 @@ pub fn launch(
         ),
         _ => (Vec::new(), Awake::No),
     };
+    let capture = profile.program.rsplit('/').next() == Some("claude")
+        && !profile
+            .args
+            .iter()
+            .any(|arg| arg == "--settings" || arg.starts_with("--settings="));
+    let setup = if capture {
+        one_line(CLAUDE_SETUP)
+    } else {
+        String::new()
+    };
     argv.extend([
         shell.to_string(),
         "-l".into(),
         "-c".into(),
-        LAUNCH_SCRIPT.into(),
+        format!("{EXPAND_CONFIG} {setup} {RUN_AGENT}"),
         program,
     ]);
+    if capture {
+        argv.push(status_settings());
+    }
     argv.extend(profile.args.iter().map(|arg| {
         arg.replace("{session}", session)
             .replace("{machine}", machine)
@@ -852,7 +917,7 @@ pub fn claude_usage(sample: &str, now: i64) -> Option<AgentUsage> {
     let buckets: Vec<_> = [("five_hour", "5h"), ("seven_day", "weekly")]
         .into_iter()
         .filter_map(|(id, window)| {
-            let limit = &data[id];
+            let limit = &data["rate_limits"][id];
             let used = limit["used_percentage"].as_f64()?;
             if !(0.0..=100.0).contains(&used)
                 || limit["resets_at"]
@@ -1140,8 +1205,9 @@ mod tests {
                 "/bin/zsh",
                 "-l",
                 "-c",
-                LAUNCH_SCRIPT,
+                &format!("{EXPAND_CONFIG} {} {RUN_AGENT}", one_line(CLAUDE_SETUP)),
                 "/Users/coder/.local/bin/claude",
+                &status_settings(),
                 "--remote-control",
                 "main on mini",
             ]
@@ -1379,7 +1445,7 @@ mod tests {
 
     #[test]
     fn claude_quota_requires_recent_valid_windows() {
-        let sample = r#"{"at":1000,"five_hour":{"used_percentage":23.1,"resets_at":1100},"seven_day":{"used_percentage":100}}"#;
+        let sample = r#"{"at":1000,"rate_limits":{"five_hour":{"used_percentage":23.1,"resets_at":1100},"seven_day":{"used_percentage":100}}}"#;
         let usage = claude_usage(sample, 1050).unwrap();
         assert_eq!(usage.groups[0].buckets[0].remaining_percent, 77);
         assert_eq!(usage.groups[0].buckets[1].remaining_percent, 0);
@@ -1388,7 +1454,13 @@ mod tests {
             1
         );
         assert!(claude_usage(sample, 2000).is_none());
-        assert!(claude_usage(r#"{"at":1000,"five_hour":{"used_percentage":101}}"#, 1050).is_none());
+        assert!(
+            claude_usage(
+                r#"{"at":1000,"rate_limits":{"five_hour":{"used_percentage":101}}}"#,
+                1050
+            )
+            .is_none()
+        );
         assert!(claude_usage("", 1050).is_none());
     }
 
