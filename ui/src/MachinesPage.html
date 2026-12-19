@@ -329,7 +329,7 @@
             :title="tool.found ? `${tool.label}${tool.detail ? ' ' + tool.detail : ''} (${tool.title})` : `${tool.label} — not installed`"
             @click="selectedTool = tool.name"
           >
-            <ToolIcon :name="tool.name" :muted="!tool.found" />
+            <span class="tool-symbol"><ToolIcon :name="tool.name" :muted="!tool.found" /></span>
             <span>{{ tool.label }}</span>
             <span :if="tool.found && tool.detail" class="tool-ver">{{ tool.detail }}</span>
           </button>
@@ -515,6 +515,7 @@
     gap: 0.375rem;
     font: inherit;
     font-size: 0.75rem;
+    line-height: 1.125rem;
     font-weight: 500;
     padding: 0.25rem 0.625rem;
     border-radius: 999px;
@@ -539,9 +540,12 @@
     color: var(--ink-3);
     border: 1px dashed var(--border);
   }
+  .tool-symbol {
+    display: flex;
+    font-size: 0.875rem;
+  }
   .tool-ver {
-    font-family: var(--font-mono);
-    font-size: 0.6875rem;
+    font-variant-numeric: tabular-nums;
     color: var(--ink-3);
   }
   .actions-main {
