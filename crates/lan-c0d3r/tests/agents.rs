@@ -43,6 +43,13 @@ cat >/dev/null
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
     }
     let id = ready_machine(&app, &sshd).await;
+    // Login PATH may put a system-wide CLI before the test user's bin directory.
+    let mut caps = app.db.capabilities(id).await.unwrap().unwrap().capabilities;
+    caps.tools.codex = Some(lan_c0d3r::detect::Tool {
+        path: bin.join("codex").to_string_lossy().into_owned(),
+        version: None,
+    });
+    app.db.store_capabilities(id, &caps).await.unwrap();
     let (status, body) = app
         .json(
             Method::GET,
