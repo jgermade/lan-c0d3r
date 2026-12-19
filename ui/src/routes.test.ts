@@ -47,6 +47,14 @@ describe("sessions", () => {
     expect(agent(3)).toBeNull()
   })
 
+  it("shows Claude usage only on its own running session", () => {
+    const profiles = [parseProfile(profileJson({ id: 1, program: "claude", builtin: "claude" }))]
+    const sample = session("cc-main", { profile: 1, claude_usage: { agent: "claude", description: null, groups: [] } })
+    expect(quotaAgent(sample, profiles)).toBe("claude")
+    expect(quotaAgent({ ...sample, running: false }, profiles)).toBeNull()
+    expect(quotaAgent({ ...sample, profile: null }, profiles)).toBeNull()
+  })
+
   it("suggest a free name", () => {
     expect(suggestName([])).toBe("main")
     expect(suggestName([session("main"), session("main-2")])).toBe("main-3")

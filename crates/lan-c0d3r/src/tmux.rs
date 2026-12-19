@@ -23,7 +23,7 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 /// and `@lc_awake` are set by lan-c0d3r when it starts an agent.
 const LIST_FORMAT: &str = "#{session_created}|#{session_activity}|#{session_attached}|\
                            #{session_windows}|#{pane_dead}|#{pane_dead_status}|#{@lc_profile}|\
-                           #{@lc_awake}|#{@lc_remote}|#{@lc_session_id}|#{session_name}";
+                           #{@lc_awake}|#{@lc_remote}|#{@lc_session_id}|#{@lc_claude_quota}|#{session_name}";
 
 /// Starts a session: `/bin/sh -s -- TMUX NAME FOLDER PROFILE AWAKE REMOTE SESSION_ID ARGS…`.
 /// `ARGS` are `new-session`'s: `-e NAME=VALUE` options, then the agent's
@@ -125,6 +125,8 @@ pub struct TmuxSession {
     /// `@lc_session_id` so relaunches can resume the exact conversation.
     #[serde(skip_serializing)]
     pub session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claude_usage: Option<crate::agents::AgentUsage>,
 }
 
 #[derive(Debug)]
@@ -312,7 +314,7 @@ pub fn parse_list(stdout: &str) -> Vec<TmuxSession> {
     let mut sessions: Vec<TmuxSession> = stdout
         .lines()
         .filter_map(|line| {
-            let mut fields = line.splitn(11, '|');
+            let mut fields = line.splitn(12, '|');
             let created_at = fields.next()?.parse().ok()?;
             let activity_at = fields.next()?.parse().ok()?;
             let attached = fields.next()?.parse().ok()?;
@@ -334,6 +336,7 @@ pub fn parse_list(stdout: &str) -> Vec<TmuxSession> {
             let raw_session_id = fields.next()?;
             let session_id = crate::agents::is_valid_session_id(raw_session_id)
                 .then(|| raw_session_id.to_string());
+            let sample = fields.next()?;
             let name = fields.next()?;
             is_valid_name(name).then(|| TmuxSession {
                 name: name.to_string(),
@@ -347,6 +350,11 @@ pub fn parse_list(stdout: &str) -> Vec<TmuxSession> {
                 keep_awake,
                 remote_control,
                 session_id,
+                claude_usage: if !dead && profile.is_some() && !sample.is_empty() {
+                    crate::agents::claude_usage(sample, crate::db::unix_now())
+                } else {
+                    None
+                },
             })
         })
         .collect();
@@ -658,13 +666,28 @@ mod tests {
     }
 
     #[test]
+    fn claude_samples_stay_with_their_running_pane() {
+        let now = crate::db::unix_now();
+        let sample = format!(r#"{{"at":{now},"five_hour":{{"used_percentage":28}}}}"#);
+        let sessions = parse_list(&format!(
+            "{now}|{now}|0|1|0||1|no|off||{sample}|cc-a\n\
+             {now}|{now}|0|1|0||1|no|off|||cc-b\n\
+             {now}|{now}|0|1|1||1|no|off||{sample}|cc-c\n"
+        ));
+        let quota = sessions[0].claude_usage.as_ref().unwrap();
+        assert_eq!(quota.groups[0].buckets[0].remaining_percent, 72);
+        assert!(sessions[1].claude_usage.is_none());
+        assert!(sessions[2].claude_usage.is_none());
+    }
+
+    #[test]
     fn lists_are_parsed_and_odd_names_left_out() {
-        let stdout = "1700000000|1700000100|2|3|0||||||work\n\
-                      1700000000|1700000000|0|1|0||||||with space\n\
-                      1700000000|1700000000|0|1|0||||||a|b\n\
+        let stdout = "1700000000|1700000100|2|3|0|||||||work\n\
+                      1700000000|1700000000|0|1|0|||||||with space\n\
+                      1700000000|1700000000|0|1|0|||||||a|b\n\
                       garbage\n\
-                      1600000000|1600000000|0|1|1|3|7|full|on|11111111-2222-4333-8444-555555555555|alpha\n\
-                      1600000000|1600000000|0|1|0||x|odd|off|bad-id|beta\n";
+                      1600000000|1600000000|0|1|1|3|7|full|on|11111111-2222-4333-8444-555555555555||alpha\n\
+                      1600000000|1600000000|0|1|0||x|odd|off|bad-id||beta\n";
         let sessions = parse_list(stdout);
         assert_eq!(
             sessions.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
@@ -684,6 +707,7 @@ mod tests {
                 keep_awake: None,
                 remote_control: None,
                 session_id: None,
+                claude_usage: None,
             }
         );
         assert!(!sessions[0].running);

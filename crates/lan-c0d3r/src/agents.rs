@@ -843,6 +843,45 @@ pub struct AgentUsage {
     pub groups: Vec<UsageGroup>,
 }
 
+/// Only accept recent per-pane samples. Never forward the status line input.
+pub fn claude_usage(sample: &str, now: i64) -> Option<AgentUsage> {
+    let data: serde_json::Value = serde_json::from_str(sample).ok()?;
+    if !(now - 900..=now + 60).contains(&data["at"].as_i64()?) {
+        return None;
+    }
+    let buckets: Vec<_> = [("five_hour", "5h"), ("seven_day", "weekly")]
+        .into_iter()
+        .filter_map(|(id, window)| {
+            let limit = &data[id];
+            let used = limit["used_percentage"].as_f64()?;
+            if !(0.0..=100.0).contains(&used)
+                || limit["resets_at"]
+                    .as_i64()
+                    .is_some_and(|reset| reset <= now)
+            {
+                return None;
+            }
+            Some(UsageBucket {
+                id: id.into(),
+                name: window.into(),
+                window: window.into(),
+                remaining_percent: (100.0 - used).round() as u8,
+                reset_time: None,
+                description: None,
+            })
+        })
+        .collect();
+    (!buckets.is_empty()).then(|| AgentUsage {
+        agent: "claude",
+        description: None,
+        groups: vec![UsageGroup {
+            name: "Claude".into(),
+            description: None,
+            buckets,
+        }],
+    })
+}
+
 /// Only publish recognized account windows, never raw app-server payloads.
 pub fn codex_usage(limits: &serde_json::Value) -> AgentUsage {
     let buckets: Vec<_> = ["primary", "secondary"]
@@ -1336,6 +1375,21 @@ mod tests {
         assert_eq!(windows[0].remaining_percent, 27);
         assert_eq!(windows[1].remaining_percent, 0);
         assert!(codex_usage(&serde_json::Value::Null).groups.is_empty());
+    }
+
+    #[test]
+    fn claude_quota_requires_recent_valid_windows() {
+        let sample = r#"{"at":1000,"five_hour":{"used_percentage":23.1,"resets_at":1100},"seven_day":{"used_percentage":100}}"#;
+        let usage = claude_usage(sample, 1050).unwrap();
+        assert_eq!(usage.groups[0].buckets[0].remaining_percent, 77);
+        assert_eq!(usage.groups[0].buckets[1].remaining_percent, 0);
+        assert_eq!(
+            claude_usage(sample, 1200).unwrap().groups[0].buckets.len(),
+            1
+        );
+        assert!(claude_usage(sample, 2000).is_none());
+        assert!(claude_usage(r#"{"at":1000,"five_hour":{"used_percentage":101}}"#, 1050).is_none());
+        assert!(claude_usage("", 1050).is_none());
     }
 
     #[test]

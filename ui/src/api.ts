@@ -210,6 +210,7 @@ export interface TmuxSession {
   keep_awake: Awake | null
   /** Whether `--remote-control` was requested for this session; null when unset or unsupported. */
   remote_control: boolean | null
+  claude_usage?: AgentUsage
 }
 
 export interface UsageBucket {
@@ -632,6 +633,7 @@ export function parseSession(value: unknown): TmuxSession {
     exit_status: field(value, "exit_status", orNull(isNumber), "a number or null"),
     profile: field(value, "profile", orNull(isNumber), "a number or null"),
     keep_awake: field(value, "keep_awake", orNull(isAwake), "full, idle, no or null"),
+    ...(value.claude_usage ? { claude_usage: parseUsage(value.claude_usage) } : {}),
     remote_control:
       value.remote_control === undefined
         ? null

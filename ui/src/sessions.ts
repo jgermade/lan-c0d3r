@@ -12,9 +12,10 @@ export function suggestName(sessions: TmuxSession[], base = "main"): string {
 }
 
 /** Machine account queries cannot reflect a profile's custom account settings. */
-export function quotaAgent(session: TmuxSession | null, profiles: Profile[]): "agy" | "codex" | null {
+export function quotaAgent(session: TmuxSession | null, profiles: Profile[]): "agy" | "codex" | "claude" | null {
   if (!session?.running || session.profile === null) return null
   const profile = profiles.find((item) => item.id === session.profile)
+  if (profile?.program.split("/").pop() === "claude" && session.claude_usage?.agent === "claude") return "claude"
   if (!profile || Object.keys(profile.env).length || profile.program !== profile.builtin) return null
   if (profile.program === "codex" && !profile.args.length) return "codex"
   if (profile.program === "agy" && profile.args.every((arg) => arg === "--remote-control")) return "agy"
