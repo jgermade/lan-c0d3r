@@ -1,0 +1,50 @@
+<script :setup="{ api, tab, profiles, machineName, sessionData, label, icon, machine = false, running = false, canSplit = false }">
+  const RemoteButton = await import("./RemoteButton.html")
+  const OsIcon = await import("./OsIcon.html")
+  const ToolIcon = await import("./ToolIcon.html")
+</script>
+
+<div class="spine" :class.machine="machine">
+  <button class="cover" type="button" :aria-label="'Open ' + label" :title="label" @click="$emit('open')">
+    <span class="icon">
+      <OsIcon :if="machine" :kind="icon" />
+      <ToolIcon :else :name="icon" />
+    </span>
+    <span class="name">{{ label }}</span>
+    <span :if="!machine" class="status" :class.running="running" :title="running ? 'Running' : 'Standby'"></span>
+  </button>
+  <RemoteButton :if="sessionData" :api :machine="tab.machine" :session="tab.session" :machineName
+    :sessionData :profiles :compact="true" @refresh-sessions="$emit('refresh-sessions')" />
+  <button :if="canSplit" type="button" class="split" :title="'Open ' + label + ' alongside'"
+    :aria-label="'Open ' + label + ' alongside'" @click="$emit('split')">
+    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+      <path d="M10 4v12M4 10h12" />
+    </svg>
+  </button>
+</div>
+
+<style scoped>
+  .spine {
+    width: 100%; min-width: 0; min-height: 0; display: flex; flex-direction: column;
+    color: #eef2ff; background: linear-gradient(90deg, #101623, #222d41 24%, #1b2537 86%, #101623);
+    border-radius: .65rem; border: 1px solid #111827; box-shadow: var(--shadow-sm);
+    overflow: hidden;
+  }
+  .machine { color: var(--ink); background: var(--surface); border-color: var(--border-strong); }
+  button {
+    background: transparent; color: inherit; border: 0; cursor: pointer; display: flex;
+    align-items: center; justify-content: center; padding: 0; font: inherit;
+  }
+  button:hover, button:focus-visible { background: color-mix(in srgb, var(--indigo) 25%, transparent); }
+  button:focus-visible { outline: 2px solid var(--indigo); outline-offset: -3px; }
+  .cover { flex: 1; min-height: 0; flex-direction: column; justify-content: flex-start; gap: .875rem; padding: .8rem 0; }
+  .icon { font-size: 1.15rem; display: flex; align-items: center; justify-content: center; }
+  .name {
+    writing-mode: vertical-rl; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    font: 600 .85rem var(--font-mono); letter-spacing: .025em;
+  }
+  .status { margin-top: auto; width: .45rem; height: .45rem; border-radius: 50%; background: #94a3b8; flex: none; }
+  .status.running { background: #4ade80; }
+  .split { height: 2.5rem; border-top: 1px solid color-mix(in srgb, currentColor 22%, transparent); flex: none; }
+  .split svg { width: 1.15rem; }
+</style>
