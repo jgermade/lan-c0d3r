@@ -1,18 +1,13 @@
 <script :setup="{ api, auth = null, skew = 0 }">
-  // Floating split-pane workspace shell:
-  // - Top bar: logo + wordmark, open terminal pill tabs, version, and native
-  //   hamburger popover menu (Machines, Profiles, Devices, Tunnel).
-  // - Left: collapsible Machines sidebar with quick add (+) and status/tool chips.
-  // - Right: active dark macOS-style terminal window, or the selected machine /
-  //   settings page inside a floating rounded card.
+  // Machine and session tabs share the top bar above the centered workspace.
   const HostPage = await import("./HostPage.html")
   const DevicesPage = await import("./DevicesPage.html")
   const MachineForm = await import("./MachineForm.html")
   const MachinesPage = await import("./MachinesPage.html")
-  const MachinesSidebar = await import("./MachinesSidebar.html")
   const OsIcon = await import("./OsIcon.html")
   const ProfilesPage = await import("./ProfilesPage.html")
   const Screen = await import("./Screen.html")
+  const ThemeIcon = await import("./ThemeIcon.html")
   const SettingsPage = await import("./SettingsPage.html")
   const Terminal = await import("./Terminal.html")
   const ToolIcon = await import("./ToolIcon.html")
@@ -35,24 +30,10 @@
   let loadError = ""
   let now = Date.now() / 1000
   let selectedId = null
-  let sidebarOpen = true
-  try {
-    if (window.localStorage.getItem("lan-c0d3r.sidebar") === "collapsed") sidebarOpen = false
-  } catch {
-    // Ignore.
-  }
-  const toggleSidebar = () => {
-    sidebarOpen = !sidebarOpen
-    try {
-      if (sidebarOpen) window.localStorage.removeItem("lan-c0d3r.sidebar")
-      else window.localStorage.setItem("lan-c0d3r.sidebar", "collapsed")
-    } catch {
-      // Ignore.
-    }
-  }
   // null, "new", or the machine object being edited in the modal.
   let editing = null
   let editingTab = "general"
+  let hostSetup = false
   let openSessionsFor = null
 
   // Cached sessions per machine id and shared agent profiles, kept across
@@ -195,53 +176,77 @@
       },
     }
   })()
-  const MIN_PANE_PX = 680
-  const PANE_GAP_PX = 12
-  let maxCols = 1
+  const BookSpine = await import("./BookSpine.html")
+  const { shelf, shelfTabs, capacity, edgeSpines, leftOfPanels } = await import("./books")
+  let atEdges = edgeSpines()
+  let slotWidth = 0
   let slotObserver = null
   let wideTabs = {}
+  let alongside = []
 
+  const currentMachine = () => active === MACHINES ? selectedId : tabFor(active)?.machine
+  const books = () => {
+    const id = currentMachine()
+    return id ? shelf(id, sessionsByMachine[id]?.sessions ?? [], tabs) : []
+  }
+  // Keep mounted terminals in other groups connected and hidden.
+  const bookTabs = () => [...books(), ...tabs.filter((t) => t.machine !== currentMachine())]
+  const maxCols = () => capacity(slotWidth - 6, books().length)
   const isWide = (key) => !!wideTabs[key]
-  const toggleWide = (key) => {
-    wideTabs = { ...wideTabs, [key]: !wideTabs[key] }
-    if (wideTabs[key] && active !== key) {
-      const tab = tabFor(key)
-      if (tab) focusPane(tab)
-    }
-  }
-
-  const updateCols = (width) => {
-    maxCols = Math.max(1, Math.floor((width + PANE_GAP_PX) / (MIN_PANE_PX + PANE_GAP_PX)))
-  }
-
   const visibleTabKeys = () => {
-    if (isPage(active)) return new Set()
-    const current = tabFor(active)
-    if (!current) return new Set()
-    if (wideTabs[current.key]) return new Set([current.key])
-    const same = tabs.filter((t) => t.machine === current.machine)
-    if (same.length <= maxCols) return new Set(same.map((t) => t.key))
-    const idx = same.findIndex((t) => t.key === current.key)
-    const start = Math.max(0, Math.min(idx, same.length - maxCols))
-    return new Set(same.slice(start, start + maxCols).map((t) => t.key))
+    if (!currentMachine()) return new Set()
+    const keys = new Set(books().map((book) => book.key))
+    const extra = alongside.filter((key) => key !== active && keys.has(key)).slice(0, maxCols() - 1)
+    return new Set([active, ...extra])
   }
-
-  const isTabVisible = (key) => visibleTabKeys().has(key)
   const visibleCount = () => visibleTabKeys().size
-
+  const isTabVisible = (key) => visibleTabKeys().has(key)
+  const canSplit = () => !isWide(active) && visibleCount() < maxCols()
+  const bookLabel = (tab) => tab.key === MACHINES ? machineName(tab.machine) : tabShortLabel(tab)
+  const bookIcon = (tab) => tab.key === MACHINES ? (machineById(tab.machine) ? osKind(machineById(tab.machine)) : "unknown") : tabServiceIcon(tab)
+  const isLeft = (key) => {
+    const list = books()
+    if (atEdges) return leftOfPanels(list, visibleTabKeys(), key)
+    return list.findIndex((book) => book.key === key) < list.findIndex((book) => book.key === active)
+  }
   const focusPane = (tab) => {
     if (active === tab.key) return
+    const keys = visibleTabKeys()
+    alongside = [...keys].filter((key) => key !== tab.key)
     active = tab.key
+    selectedId = tab.machine
     retitle()
-    const href = tabHref(tab)
+    const href = tab.key === MACHINES ? sessionsHref(tab.machine) : tabHref(tab)
     if (window.location.hash !== href) window.history.replaceState(null, "", href)
+  }
+  const toggleWide = (key) => {
+    if (active !== key) focusPane(tabFor(key))
+    wideTabs = { ...wideTabs, [key]: !wideTabs[key] }
+    if (wideTabs[key]) alongside = []
+  }
+  const openBook = (tab, split = false) => {
+    const href = tab.key === MACHINES ? sessionsHref(tab.machine) : tabHref(tab)
+    if (!split) {
+      window.location.hash = href
+      return
+    }
+    if (!canSplit()) return
+    if (!tabFor(tab.key) && tab.key !== MACHINES) {
+      tabs = [...tabs, tab]
+      saveTabs(storage, tabs)
+    }
+    focusPane(tab)
+  }
+  const updateCols = (width) => {
+    slotWidth = width
+    alongside = alongside.slice(0, maxCols() - 1)
   }
 
   $: {
     const keys = visibleTabKeys()
     let added = null
     for (const key of keys) {
-      if (!started[key]) {
+      if (key !== MACHINES && !started[key]) {
         if (!added) added = { ...started }
         added[key] = true
       }
@@ -269,12 +274,19 @@
   })
 
   const bringForward = (key) => {
+    alongside = []
     active = key
+    if (tabFor(key)) selectedId = tabFor(key).machine
     if (!isPage(key) && !started[key]) started = { ...started, [key]: true }
     retitle()
-    $tick().then(() => $self(".pill-tab.current")?.scrollIntoView({ block: "nearest", inline: "nearest" }))
+    $tick().then(revealTab)
   }
 
+  const revealTab = () => $self(".pill-tab.current")?.scrollIntoView({ block: "nearest", inline: "nearest" })
+  const revealBook = () => $self(".book.focused")?.scrollIntoView({ block: "nearest", inline: "nearest" })
+  $: if (active && slotWidth && currentMachine() && sessionsByMachine[currentMachine()]?.loaded) {
+    $tick().then(revealBook)
+  }
   const go = () => {
     const route = parseRoute(window.location.hash)
     if (route.page === "machines") {
@@ -324,14 +336,9 @@
     if (active !== MACHINES) bringForward(MACHINES)
   }
 
-  let requestedTool = null
-  const openMachineTool = ({ machine, tool }) => {
-    requestedTool = { machineId: machine.id, name: tool }
-    selectMachine(machine)
-  }
-
   const openEditor = async (target, tab = "general") => {
     editing = null
+    hostSetup = tab === "host"
     editingTab = target === "new" ? "general" : tab
     await $tick()
     editing = target
@@ -363,6 +370,7 @@
   }
 
   const closeTab = (tab) => {
+    alongside = alongside.filter((key) => key !== tab.key)
     const next = close(tabs, tab.key, active)
     tabs = next.tabs
     saveTabs(storage, tabs)
@@ -482,7 +490,16 @@
       }
       group.tabs.push(tab)
     }
+    const current = byMachine.get(currentMachine())
+    if (current) current.tabs = shelfTabs(books(), visibleTabKeys(), atEdges)
     return groups
+  }
+
+  const isSpine = (tab) => tab.machine === currentMachine() && !isTabVisible(tab.key)
+  const spineTitle = (tab) => {
+    const session = sessionByTab(tab)
+    const status = session ? (session.running ? "Running" : "Standby") : ""
+    return tabLabel(tab) + (status ? " · " + status : "")
   }
 
   const tabShortLabel = (tab) => (tab.kind === "screen" ? "screen" : tab.session)
@@ -494,10 +511,10 @@
   }
 </script>
 
-<div class="shell" :class.sidebar-collapsed="!sidebarOpen">
+<div class="shell">
   <header class="topbar">
     <div class="bar-left">
-      <a class="brand" href="#/" aria-label="lan-c0d3r" title="Host overview">
+      <a class="brand" href="#/" aria-label="lan-c0d3r" title="Host overview" :aria-current="active === HOST ? 'page' : null">
         <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
           <rect width="32" height="32" rx="8" fill="#131924" />
           <path d="M8.5 11l6 5-6 5M16.5 22h7" fill="none" stroke="#a3e635" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
@@ -522,10 +539,11 @@
           <OsIcon :kind="osKind(machine)" />
           <span class="m-dot" :data-tone="statusView(machine.status).tone" aria-hidden="true"></span>
         </span>
+        <span class="machine-label">{{ machine.name }}</span>
       </button>
     </nav>
 
-    <nav class="term-tabs" aria-label="Open terminals and screens">
+    <nav class="term-tabs" aria-label="Machines and open sessions">
       <div
         :each="group in tabGroups()"
         :key="group.machineId"
@@ -542,36 +560,53 @@
           @click="group.machine && selectMachine(group.machine)"
         >
           <OsIcon :kind="group.os" />
+          <span class="machine-label">{{ group.name }}</span>
         </button>
         <span
           :each="tab in group.tabs"
           :key="tab.key"
           class="pill-tab"
+          :class.tab-spine="isSpine(tab)"
           :class.current="tab.key === active"
           :class.visible="tab.key !== active && isTabVisible(tab.key)"
         >
           <a
             :href="tabHref(tab)"
             :aria-current="tab.key === active ? 'page' : null"
-            :title="tabTitle(tab, group.name, toneFor(tab.key))"
+            :title="isSpine(tab) ? spineTitle(tab) : tabTitle(tab, group.name, toneFor(tab.key))"
+            :aria-label="isSpine(tab) ? 'Open ' + spineTitle(tab) : null"
+            @transitionend="$event.propertyName === 'grid-template-columns' && tab.key === active && revealTab()"
           >
-            <span class="tab-icon" aria-hidden="true">
-              <svg :if="tabServiceIcon(tab) === 'screen'" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-                <rect x="2.5" y="3.5" width="15" height="10.5" rx="2" />
-                <path d="M7 17h6M10 14v3" />
-              </svg>
-              <svg :elseif="tabServiceIcon(tab) === 'shell'" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M5 7l4 3-4 3M11 14h4" />
-              </svg>
-              <ToolIcon :else :name="tabServiceIcon(tab)" />
-              <span :if="tab.kind !== 'screen'" class="tab-sub-icon" title="tmux">
-                <ToolIcon name="tmux" />
+            <svg class="spine-mark" viewBox="0 0 12 12" fill="none"
+              stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <path :if="tabServiceIcon(tab) === 'shell'" d="M4 2l4 4-4 4" />
+              <path :elseif="tabServiceIcon(tab) === 'agy'" fill="#67e8cb" stroke="none" d="M6 1 11 10H1Z" />
+              <path :elseif="tabServiceIcon(tab) === 'claude'" stroke="#ff9266" d="M6 1v10M2 3.5l8 5M2 8.5l8-5" />
+              <path :elseif="tabServiceIcon(tab) === 'codex'" fill="#9eaaff" stroke="none" d="M3 10a3 3 0 0 1-.5-6 3.6 3.6 0 0 1 7 .5A2.8 2.8 0 0 1 9 10Z" />
+              <path :elseif="tabServiceIcon(tab) === 'screen'" d="M1 2h10v7H1zM4 11h4" />
+              <circle :else cx="6" cy="6" r="3.5" />
+            </svg>
+            <span class="tab-details">
+              <span class="tab-icon" aria-hidden="true">
+                <svg :if="tabServiceIcon(tab) === 'screen'" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="2.5" y="3.5" width="15" height="10.5" rx="2" />
+                  <path d="M7 17h6M10 14v3" />
+                </svg>
+                <svg :elseif="tabServiceIcon(tab) === 'shell'" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M5 7l4 3-4 3M11 14h4" />
+                </svg>
+                <ToolIcon :else :name="tabServiceIcon(tab)" />
+                <span :if="tab.kind !== 'screen'" class="tab-sub-icon" title="tmux">
+                  <ToolIcon name="tmux" />
+                </span>
               </span>
+              <span class="label">{{ tabShortLabel(tab) }}</span>
+              <span class="dot" :data-tone="toneFor(tab.key)"></span>
             </span>
-            <span class="label">{{ tabShortLabel(tab) }}</span>
-            <span class="dot" :data-tone="toneFor(tab.key)"></span>
+            <span class="dot spine-dot" aria-hidden="true" :data-tone="sessionByTab(tab)?.running ? 'open' : 'idle'"></span>
           </a>
           <button
+            :disabled="isSpine(tab)"
             type="button"
             class="close"
             :aria-label="`Close ${tab.session}`"
@@ -583,6 +618,12 @@
         </span>
       </div>
     </nav>
+
+    <button type="button" class="sq-btn add-machine" aria-label="Add machine" title="Add machine" @click="openEditor('new')">
+      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+        <path d="M10 3v14M3 10h14" />
+      </svg>
+    </button>
 
     <div class="bar-right">
       <button
@@ -628,17 +669,7 @@
         :title="themeTitle()"
         @click="cycleTheme"
       >
-        <svg :if="theme === 'light'" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="10" cy="10" r="3.5" />
-          <path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4" />
-        </svg>
-        <svg :elseif="theme === 'dark'" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M15.5 11.8A6 6 0 018.2 4.5a6 6 0 107.3 7.3z" />
-        </svg>
-        <svg :else viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="10" cy="10" r="6.5" />
-          <path d="M10 3.5v13a6.5 6.5 0 000-13z" fill="currentColor" stroke="none" />
-        </svg>
+        <ThemeIcon :theme />
       </button>
       <span class="v-sep" aria-hidden="true"></span>
       <button
@@ -677,13 +708,6 @@
           Settings
           <span :if="isExposed(tunnel)" class="warn-dot" aria-label="(open to anyone)"></span>
         </a>
-        <div class="nav-sep mobile-only" role="separator"></div>
-        <button type="button" class="nav-item nav-btn mobile-only" @click="closeNavMenu(); openEditor('new')">
-          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
-            <path d="M10 4.5v11M4.5 10h11" />
-          </svg>
-          Add machine
-        </button>
       </nav>
     </div>
   </header>
@@ -695,23 +719,62 @@
   </div>
 
   <div class="workspace">
-    <MachinesSidebar
-      :machines
-      :selectedId="active === HOST ? null : active === MACHINES ? selectedId : (tabFor(active)?.machine ?? selectedId)"
-      :loaded
-      :collapsed="!sidebarOpen"
-      @select="selectMachine($event.detail)"
-      @tool="openMachineTool($event.detail)"
-      @add="openEditor('new')"
-      @toggle="toggleSidebar"
-    />
-
     <div class="stage-slot">
-      <main class="stage" :class.stage-terminal="!isPage(active)" :class.stage-multi="visibleCount() > 1">
+      <main class="stage" :class.edges="atEdges" :class.stage-terminal="!!currentMachine()" :class.stage-multi="visibleCount() > 1">
       <div :if="active === HOST" class="stage-scroll">
-        <HostPage :api />
+        <HostPage :api :machines :loaded
+          @setup="openEditor('new', 'host')"
+          @ssh="openEditor($event.detail, 'ssh')"
+          @select="selectMachine($event.detail)" />
       </div>
-      <div :elseif="active === MACHINES" class="stage-scroll">
+      <div :elseif="active === MACHINES && !selectedId" class="stage-scroll">
+        <MachinesPage :api :machines :loaded :loadError @add="openEditor('new')" @refresh="refreshMachines()" />
+      </div>
+      <div :elseif="active === PROFILES" class="stage-scroll pad">
+        <ProfilesPage :api @changed="refreshProfiles()" />
+      </div>
+      <div :elseif="active === DEVICES" class="stage-scroll pad">
+        <DevicesPage :api :skew @signedout="$emit('signedout')" />
+      </div>
+      <div :elseif="active === SETTINGS || active === TUNNEL" class="stage-scroll pad">
+        <SettingsPage
+          :theme
+          @cycle-theme="cycleTheme"
+          :api
+          :skew
+          :tunnel
+          :initialTab="active === TUNNEL ? 'tunnel' : 'general'"
+          @spines="atEdges = $event.detail"
+          @tunnel-changed="tunnelChanged($event.detail)"
+        />
+      </div>
+      <div
+        :each="tab in bookTabs()"
+        :key="tab.key"
+        class="book"
+        :class.front="isTabVisible(tab.key)"
+        :class.offstage="tab.machine !== currentMachine()"
+        :class.focused="tab.key === active"
+        :class.wide="isWide(tab.key)"
+        :class.left="isLeft(tab.key)"
+      >
+        <BookSpine
+          :if="tab.machine === currentMachine() && !isTabVisible(tab.key)"
+          :label="bookLabel(tab)"
+          :icon="bookIcon(tab)"
+          :machine="tab.key === MACHINES"
+          :running="!!sessionByTab(tab)?.running"
+          :api
+          :tab
+          :profiles
+          :machineName="machineName(tab.machine)"
+          :sessionData="sessionByTab(tab)"
+          @refresh-sessions="refreshSessions(tab.machine, { background: false })"
+          :canSplit="canSplit()"
+          @open="openBook(tab)"
+          @split="openBook(tab, true)"
+        />
+        <div :if="tab.key === MACHINES && isTabVisible(tab.key)" class="stage-scroll machine-book" @pointerdown="focusPane(tab)">
         <MachinesPage
           :api
           :machines
@@ -722,8 +785,6 @@
           :openSessionsFor
           :sessionsByMachine
           :profiles
-          :requestedTool
-          @tool-consumed="requestedTool = null"
           @refresh="refreshMachines()"
           @refresh-sessions="refreshSessions($event.detail.id, { background: !!$event.detail.background })"
           @replace="replaceMachine($event.detail)"
@@ -732,31 +793,9 @@
           @ssh="openEditor($event.detail, 'ssh')"
           @deleted="onMachineDeleted($event.detail)"
         />
-      </div>
-      <div :elseif="active === PROFILES" class="stage-scroll pad">
-        <ProfilesPage :api @changed="refreshProfiles()" />
-      </div>
-      <div :elseif="active === DEVICES" class="stage-scroll pad">
-        <DevicesPage :api :skew @signedout="$emit('signedout')" />
-      </div>
-      <div :elseif="active === SETTINGS || active === TUNNEL" class="stage-scroll pad">
-        <SettingsPage
-          :api
-          :skew
-          :tunnel
-          :initialTab="active === TUNNEL ? 'tunnel' : 'general'"
-          @tunnel-changed="tunnelChanged($event.detail)"
-        />
-      </div>
-      <div
-        :each="tab in tabs"
-        :key="tab.key"
-        class="pane"
-        :class.hidden="!isTabVisible(tab.key)"
-        :class.focused="tab.key === active"
-        :class.wide="isWide(tab.key)"
-        @pointerdown="focusPane(tab)"
-      >
+        </div>
+        <div :if="tab.key !== MACHINES && started[tab.key]" class="pane"
+          :class.hidden="!isTabVisible(tab.key)" @pointerdown="focusPane(tab)">
         <Screen
           :if="started[tab.key] && tab.kind === 'screen'"
           :api
@@ -789,6 +828,7 @@
           @toggle-wide="toggleWide(tab.key)"
           @close="closeTab(tab)"
         />
+        </div>
       </div>
       </main>
     </div>
@@ -799,6 +839,7 @@
     :api
     :machine="editing === 'new' ? null : editing"
     :initialTab="editingTab"
+    :hostSetup
     @saved="onMachineSaved($event.detail)"
     @changed="refreshMachines()"
     @deleted="editing = null; onMachineDeleted($event.detail)"
@@ -835,23 +876,7 @@
     align-items: center;
     gap: 0.625rem;
     flex: none;
-    /* Aligns .term-tabs' left edge with <main class="stage"> (sidebar width + .workspace gap,
-       minus .topbar's 1px left border). */
-    width: calc(17.5rem - 1px);
     padding-left: 1rem;
-    overflow: hidden;
-    transition: width 0.18s ease, padding-left 0.18s ease;
-  }
-  .shell.sidebar-collapsed .bar-left {
-    width: calc(3.75rem - 1px);
-    padding-left: 0;
-    justify-content: center;
-  }
-  .shell.sidebar-collapsed .brand {
-    gap: 0;
-  }
-  .shell.sidebar-collapsed .brand span {
-    display: none;
   }
   .brand {
     display: inline-flex;
@@ -869,8 +894,14 @@
     height: 2rem;
     flex: none;
   }
+  .brand[aria-current="page"] .logo {
+    border-radius: 0.5rem;
+    outline: 2px solid var(--indigo);
+    outline-offset: 2px;
+  }
   .term-tabs {
-    flex: 1;
+    flex: 0 1 auto;
+    margin-inline-start: .75rem;
     min-width: 0;
     display: flex;
     align-items: center;
@@ -892,11 +923,11 @@
     flex: none;
   }
   .group-os {
-    display: grid;
-    place-items: center;
-    width: 1.875rem;
+    display: inline-flex;
+    align-items: center;
+    gap: .375rem;
     height: 1.875rem;
-    padding: 0;
+    padding: 0 .5rem;
     border: 1.5px solid transparent;
     border-radius: var(--radius-sm);
     background: transparent;
@@ -905,6 +936,13 @@
     cursor: pointer;
     flex: none;
     transition: background-color 0.12s ease, border-color 0.12s ease;
+  }
+  .machine-label {
+    font: 600 .8125rem var(--font-sans);
+    max-width: 10rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .group-os:hover:not(.selected) {
     background: var(--surface-hover);
@@ -955,7 +993,7 @@
     font-size: 0.8125rem;
     font-weight: 500;
     white-space: nowrap;
-    transition: background-color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+    position: relative;
   }
   .pill-tab:hover:not(.current) {
     background: var(--surface-subtle);
@@ -971,18 +1009,71 @@
     box-shadow: var(--tab-active-shadow);
   }
   .pill-tab a {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.4375rem;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    min-width: .75rem;
+    height: 100%;
     color: inherit;
     text-decoration: none;
-    padding: 0 0.25rem 0 0.75rem;
-    height: 100%;
-    min-width: 0;
+    cursor: pointer;
   }
+  .tab-details {
+    display: flex;
+    align-items: center;
+    gap: .4375rem;
+    overflow: hidden;
+  }
+  .tab-details .tab-icon { margin-left: .75rem; }
+  .tab-details .dot { margin-right: .25rem; }
   .pill-tab .label {
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .pill-tab.tab-spine {
+    height: 2rem;
+    margin-inline: .0625rem;
+    opacity: .65;
+    border-radius: .225rem;
+    background: #1b2537;
+    color: #eef2ff;
+    border: 0;
+  }
+  .pill-tab.tab-spine:is(:hover, :focus-within) {
+    opacity: 1;
+    background: #354566;
+  }
+  /* Keep the same link as the intrinsic label width expands and collapses. */
+  .tab-spine a { grid-template-columns: minmax(0, 0fr); }
+  .tab-spine a::after { content: ""; position: absolute; inset: 0 -.25rem; }
+  .tab-spine .tab-details, .tab-spine .close { opacity: 0; }
+  .tab-spine .close {
+    width: 0;
+    margin-right: 0;
+    visibility: hidden;
+    overflow: hidden;
+  }
+  .spine-mark, .spine-dot {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    opacity: 0;
+    pointer-events: none;
+  }
+  .spine-mark { top: .125rem; width: .625rem; height: .625rem; }
+  .dot.spine-dot { bottom: .25rem; width: .25rem; height: .25rem; }
+  .tab-spine .spine-mark, .tab-spine .spine-dot { opacity: 1; }
+  @media (prefers-reduced-motion: no-preference) {
+    .pill-tab {
+      --morph: .24s cubic-bezier(.4, 0, .2, 1);
+      transition: height var(--morph), border-radius var(--morph), opacity .14s,
+        background-color .14s, border-color .14s, box-shadow .14s;
+    }
+    .pill-tab a { transition: grid-template-columns var(--morph); }
+    .pill-tab .close { transition: width var(--morph), margin-right var(--morph), opacity .1s .1s; }
+    .tab-details, .spine-mark, .spine-dot { transition: opacity .14s; }
+    .pill-tab:not(.tab-spine) .tab-details, .tab-spine .spine-mark, .tab-spine .spine-dot {
+      transition-delay: .06s;
+    }
   }
   .dot {
     width: 0.4375rem;
@@ -997,6 +1088,7 @@
   .pill-tab.current .dot[data-tone="open"] { background: #4ade80; }
   .close {
     display: grid;
+    overflow: hidden;
     place-items: center;
     width: 1.5rem;
     height: 1.5rem;
@@ -1023,7 +1115,11 @@
     background: rgba(255, 255, 255, 0.16);
     color: #ffffff;
   }
+  .add-machine {
+    flex: none;
+  }
   .bar-right {
+    margin-left: auto;
     display: flex;
     align-items: center;
     gap: 0.75rem;
@@ -1067,6 +1163,18 @@
     width: 1.0625rem;
     height: 1.0625rem;
   }
+  @media (min-width: 52.01rem) {
+    .sq-btn.add-machine {
+      width: 1.5rem;
+      height: 1.5rem;
+      margin-top: -2px;
+      border-radius: .375rem;
+    }
+    .add-machine svg {
+      width: .75rem;
+      height: .75rem;
+    }
+  }
   .menu-btn {
     anchor-name: --nav-trigger;
   }
@@ -1105,22 +1213,6 @@
     color: var(--indigo);
     font-weight: 600;
   }
-  .nav-btn {
-    width: 100%;
-    border: 0;
-    background: transparent;
-    font: inherit;
-    font-size: 0.8125rem;
-    font-weight: 500;
-    cursor: pointer;
-    text-align: left;
-  }
-  .nav-sep {
-    height: 1px;
-    background: var(--border);
-    margin: 0.3125rem 0.25rem;
-  }
-  .mobile-only,
   .mobile-machines,
   .mobile-tabs-btn {
     display: none;
@@ -1228,13 +1320,17 @@
   }
   .stage.stage-terminal {
     background: transparent;
-    border-color: transparent;
+    border: 0;
+    border-radius: 0;
     box-shadow: none;
-    overflow: visible;
+    overflow-x: auto;
     flex-direction: row;
-    justify-content: center;
-    gap: 0.75rem;
+    justify-content: safe center;
+    gap: 8px;
     max-width: 100%;
+    padding: 3px;
+    perspective: 1300px;
+    scrollbar-width: thin;
   }
   .stage-scroll {
     flex: 1;
@@ -1245,35 +1341,64 @@
     padding: 1.5rem;
     max-width: 58rem;
   }
+  .book {
+    display: flex;
+    flex: 0 0 40px;
+    min-width: 40px;
+    min-height: 0;
+    border-radius: .65rem;
+    overflow: hidden;
+    transform-origin: left center;
+    --angle: 65deg;
+  }
+  .book.left { transform-origin: right center; --angle: -65deg; }
+  .book.front {
+    flex-grow: 1;
+    max-width: 960px;
+    min-width: min(620px, 85%);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-sm);
+  }
+  .book.wide.front { max-width: 100%; }
+  .edges .book:not(.front) { order: 1; }
+  .edges .book.left:not(.front) { order: -1; }
+  .edges .book:nth-child(1 of .front) { margin-inline-start: auto; }
+  .edges .book:nth-last-child(1 of .front) { margin-inline-end: auto; }
+  .book.offstage, .pane.hidden { display: none; }
+  .machine-book { min-width: 0; background: var(--surface); }
   .pane {
     flex: 1;
     min-width: 0;
     min-height: 0;
-    max-width: 960px;
     display: flex;
     flex-direction: column;
     background: var(--term-bg);
-    border-radius: var(--radius-lg);
-    box-shadow: var(--shadow-md);
-    outline: 2px solid transparent;
     overflow: hidden;
-    transition: outline-color 0.14s ease;
   }
-  .pane.wide {
-    max-width: 100%;
+  .stage.stage-multi .book.focused { outline: 2px solid var(--indigo); }
+  @media (prefers-reduced-motion: no-preference) {
+    .book.front { animation: unfold .32s ease-out; }
+    .book:not(.front) { animation: fold .32s ease-out; }
   }
-  .stage.stage-multi .pane.focused {
-    outline-color: var(--indigo);
+  @keyframes unfold {
+    from { transform: rotateY(var(--angle)) scaleX(.24); opacity: .4; }
+    to { transform: rotateY(0); opacity: 1; }
   }
-  .pane.hidden {
-    display: none;
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .bar-left {
-      transition: none;
-    }
+  @keyframes fold {
+    from { transform: rotateY(var(--angle)) scaleX(3); opacity: .35; }
+    to { transform: rotateY(0); }
   }
   @media (max-width: 52rem) {
+    .book:not(.front) {
+      display: none;
+    }
+    .book.front {
+      animation: none;
+    }
+    .stage.stage-terminal {
+      padding: 0;
+      overflow-x: hidden;
+    }
     .shell {
       padding: 0.5rem;
       gap: 0.5rem;
@@ -1282,23 +1407,17 @@
       gap: 0.5rem;
       padding: 0 0.625rem;
     }
-    .bar-left,
-    .shell.sidebar-collapsed .bar-left {
+    .bar-left {
       width: auto;
       min-width: 0;
       padding-left: 0;
     }
     .brand span,
     .version:not(.down),
+    .theme-btn,
     .v-sep,
     .term-tabs {
       display: none;
-    }
-    .mobile-only {
-      display: flex;
-    }
-    .nav-sep.mobile-only {
-      display: block;
     }
     .mobile-tabs-btn {
       display: grid;
@@ -1306,7 +1425,7 @@
     .mobile-machines {
       display: flex;
       align-items: stretch;
-      flex: 1;
+      flex: 0 1 auto;
       min-width: 0;
       height: 100%;
       overflow-x: auto;
@@ -1319,17 +1438,18 @@
     }
     .m-tab {
       position: relative;
-      display: grid;
-      place-items: center;
+      display: inline-flex;
+      align-items: center;
+      gap: .5rem;
       flex: none;
-      width: 3.125rem;
-      padding: 0;
+      padding: 0 .625rem;
       border: 0;
       border-right: 1px solid var(--border);
       background: transparent;
       color: var(--ink);
       cursor: pointer;
     }
+    .machine-label { max-width: 5rem; }
     .m-tab.selected {
       background: color-mix(in srgb, var(--indigo) 14%, var(--surface-subtle));
       box-shadow: inset 0 -3px 0 var(--indigo);

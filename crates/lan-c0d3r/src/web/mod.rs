@@ -25,6 +25,7 @@ use axum::response::Response;
 pub use api::AppState;
 pub use assets::Assets;
 pub use guard::AccessPolicy;
+pub use host::monitor;
 
 /// The whole application, as one listener serves it. Every request passes
 /// the Host and Origin checks first, then API requests need a device.

@@ -356,6 +356,22 @@ export function parseHost(value: unknown) {
     arch: field(value, "arch", isString, "a string"),
     kernel: field(value, "kernel", orNull(isString), "a string or null"),
     cores: field(value, "cores", isNumber, "a number"),
+    core_usage: Array.isArray(value.core_usage) ? value.core_usage.map((core) => {
+      if (!isObject(core)) fail("invalid CPU core")
+      return {
+        id: field(core, "id", isNumber, "a number"),
+        usage: field(core, "usage", orNull(isNumber), "a percentage or null"),
+      }
+    }) : [],
+    history: Array.isArray(value.history) ? value.history.map((point) => {
+      if (!isObject(point)) fail("invalid history sample")
+      return {
+        age: field(point, "age", isNumber, "seconds"),
+        cpu: field(point, "cpu", orNull(isNumber), "a percentage or null"),
+        memory: field(point, "memory", orNull(isNumber), "a percentage or null"),
+        temperature: field(point, "temperature", orNull(isNumber), "degrees or null"),
+      }
+    }) : [],
     uptime: field(value, "uptime", orNull(isNumber), "seconds or null"),
     cpu: field(value, "cpu", orNull(isNumber), "a percentage or null"),
     temperature: field(value, "temperature", orNull(isNumber), "degrees or null"),
@@ -367,9 +383,19 @@ export function parseHost(value: unknown) {
       if (!isObject(link)) fail("invalid network interface")
       return {
         name: field(link, "name", isString, "a string"),
+        mac: isString(link.mac) ? link.mac : null,
+        addresses: isStringList(link.addresses) ? link.addresses : [],
         state: field(link, "state", isString, "a string"),
         received: field(link, "received", orNull(isNumber), "bytes or null"),
         sent: field(link, "sent", orNull(isNumber), "bytes or null"),
+        history: Array.isArray(link.history) ? link.history.map((point) => {
+          if (!isObject(point)) fail("invalid traffic sample")
+          return {
+            age: field(point, "age", isNumber, "seconds"),
+            rx: field(point, "rx", orNull(isNumber), "bytes per second or null"),
+            tx: field(point, "tx", orNull(isNumber), "bytes per second or null"),
+          }
+        }) : [],
       }
     }),
   }

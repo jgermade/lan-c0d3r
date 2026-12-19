@@ -1,5 +1,6 @@
-<script :setup="{ api, skew = 0, tunnel = null, initialTab = 'general' }">
+<script :setup="{ api, theme, skew = 0, tunnel = null, initialTab = 'general' }">
   // Gateway settings page with General and Tunnel tabs.
+  const ThemeIcon = await import("./ThemeIcon.html")
   const TunnelPage = await import("./TunnelPage.html")
   const { SETTINGS_HREF, TUNNEL_HREF } = await import("./routes")
   const { showToast } = await import("./toast")
@@ -10,6 +11,17 @@
   let saving = false
   let error = ""
   let terminalScroll = "tmux"
+  const { edgeSpines } = await import("./books")
+  let atEdges = edgeSpines()
+  const setSpines = (edges) => {
+    atEdges = edges
+    $emit("spines", edges)
+    try {
+      localStorage.setItem("lan-c0d3r.spines", edges ? "edges" : "adjacent")
+    } catch {
+      showToast("Spine position could not be saved in this browser.", { tone: "error" })
+    }
+  }
 
   $: if (initialTab === "tunnel" || initialTab === "general") {
     tab = initialTab
@@ -93,6 +105,14 @@
   <div :if="tab === 'general'" class="panel" role="tabpanel">
     <p :if="error" class="notice error" role="alert">{{ error }}</p>
 
+    <div class="group mobile-theme">
+      <h2>Theme</h2>
+      <button type="button" class="btn" @click="$emit('cycle-theme')">
+        <ThemeIcon :theme />
+        {{ theme === "auto" ? "Auto" : theme === "light" ? "Light" : "Dark" }}
+      </button>
+    </div>
+
     <div class="group">
       <h2>Terminal scroll</h2>
       <p class="desc">
@@ -140,6 +160,19 @@
       </div>
       <p class="hint">Applies to newly created sessions. Existing sessions keep their current setting.</p>
     </div>
+    <div class="group spine-settings">
+      <h2>Session spines</h2>
+      <div class="choices" role="radiogroup" aria-label="Session spines">
+        <label class="choice" :class.selected="!atEdges">
+          <input type="radio" name="spines" value="adjacent" :checked="!atEdges" @change="setSpines(false)" />
+          <strong>Next to open sessions</strong>
+        </label>
+        <label class="choice" :class.selected="atEdges">
+          <input type="radio" name="spines" value="edges" :checked="atEdges" @change="setSpines(true)" />
+          <strong>At the workspace edges</strong>
+        </label>
+      </div>
+    </div>
   </div>
 
   <div :else class="panel" role="tabpanel">
@@ -148,6 +181,21 @@
 </section>
 
 <style scoped>
+  .group.mobile-theme {
+    display: none;
+  }
+  @media (max-width: 52rem) {
+    .group.mobile-theme {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 1.25rem;
+    }
+    .page-head {
+      flex-direction: column;
+      align-items: flex-start;
+    }
+  }
   .settings-page {
     display: grid;
     gap: 1.25rem;
@@ -210,6 +258,10 @@
     font-size: 1rem;
     font-weight: 600;
     color: var(--ink);
+  }
+  .spine-settings { margin-top: 1.5rem; font-size: .875rem; }
+  @media (max-width: 52rem) {
+    .group.spine-settings { display: none; }
   }
   .desc {
     margin: 0;

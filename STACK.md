@@ -50,6 +50,9 @@ Implemented in this order, behind one runtime abstraction:
 
 ### Dependencies
 
+The Linux gateway uses iproute2 for interface addresses. The service permits
+AF_NETLINK for this read-only query. Both were approved for the host dashboard.
+
 The user approved this list on 2026-12-16 (record `2026-12-16.m0-scaffolding`), and
 the additions marked M3 on 2026-12-17 (record `2026-12-17.m3-terminal-tmux`). Anything
 not listed still needs asking.

@@ -6,8 +6,11 @@
   const { copyText } = await import("./clipboard")
   const { showToast } = await import("./toast")
   const { loadRfb } = await import("./vnc")
+  const { bindKeyboard, specialKeys, shortcuts, sendChord, typeText } = await import("./screenKeys")
 
   const clipPopId = `vnc-clip-${machine}`
+  const keysId = `vnc-keys-${machine}`
+  let symbols = false
   const canFullscreen = typeof document !== "undefined" && !!document.fullscreenEnabled
   let rfb = null
   let gone = false
@@ -89,6 +92,7 @@
         closeReason = event.reason || ""
       })
       const client = new RFBCtor(container, ws)
+      client.symbols = symbols
       client.scaleViewport = scale
       client.clipViewport = false
       client.resizeSession = false
@@ -100,10 +104,10 @@
         needCreds = null
         password = ""
         emitState("open")
-        if (active) client.focus()
       })
       client.addEventListener("disconnect", (event) => {
-        if (gone) return
+        if (gone || client !== rfb) return
+        closeKeys()
         rfb = null
         needCreds = null
         password = ""
@@ -170,13 +174,14 @@
   const toggleScale = () => {
     scale = !scale
     if (rfb) rfb.scaleViewport = scale
+    focusKeyboard()
   }
 
   const syncFullscreen = () => {
     const wrap = $self(".screen-wrap")
     isFullscreen = !!wrap && document.fullscreenElement === wrap
     if (rfb && status === "open" && active) {
-      requestAnimationFrame(() => rfb?.focus())
+      requestAnimationFrame(focusKeyboard)
     }
   }
 
@@ -195,7 +200,42 @@
   }
 
   const focusKeyboard = () => {
-    rfb?.focus()
+    if (gone || !active || status !== "open" || needCreds) return
+    if ($self(".screen-wrap")?.querySelector(":popover-open") || document.querySelector("dialog[open]")) return
+    rfb?.focus({ preventScroll: true })
+  }
+  const closeKeys = () => {
+    const menu = $self(".keys-pop")
+    if (menu?.matches(":popover-open")) menu.hidePopover()
+  }
+  const openKeys = () => {
+    if (!active || status !== "open") return
+    $self(".kbd-btn")?.click()
+    $self(".capture-btn")?.focus()
+  }
+  const capture = () => {
+    closeKeys()
+    focusKeyboard()
+  }
+  const sendKeys = (keys) => {
+    if (!active || !rfb || status !== "open") return
+    sendChord(rfb, keys)
+    capture()
+  }
+  const submitText = () => {
+    const input = $self(".keys-text")
+    if (!input || !active || !rfb || status !== "open") return
+    typeText(rfb, input.value)
+    input.value = ""
+    capture()
+  }
+  const onKeysToggle = (event) => {
+    const input = $self(".keys-text")
+    if (event.newState === "closed" && input) input.value = ""
+  }
+  const changeLayout = (value) => {
+    symbols = value
+    if (rfb) rfb.symbols = value
   }
 
   const sendClipboard = () => {
@@ -348,6 +388,7 @@
   const titleLabel = () => desktopName || (machineName ? `${machineName} — screen` : "Screen")
 
   await $mounted()
+  const unbindKeyboard = bindKeyboard($self(".viewport"), openKeys)
   document.addEventListener("fullscreenchange", syncFullscreen)
   syncFullscreen()
   if (capabilities?.screen && !capabilities.screen.vnc_5900) {
@@ -358,6 +399,7 @@
   }
   $destroyed(() => {
     gone = true
+    unbindKeyboard()
     document.removeEventListener("fullscreenchange", syncFullscreen)
     disconnect()
   })
@@ -367,7 +409,10 @@
   }
 
   $: if (active && status === "open" && rfb && !needCreds) {
-    requestAnimationFrame(() => rfb?.focus())
+    requestAnimationFrame(focusKeyboard)
+  } else if (!active && rfb) {
+    closeKeys()
+    rfb.blur()
   }
 </script>
 
@@ -441,15 +486,44 @@
         type="button"
         class="tool-btn kbd-btn"
         :disabled="status !== 'open'"
-        title="Focus keyboard"
-        aria-label="Focus keyboard"
-        @click="focusKeyboard"
+        title="Keyboard and shortcuts (F8)"
+        aria-label="Keyboard and shortcuts"
+        :style="`anchor-name: --keys-trigger-${machine}`"
+        :popovertarget="keysId"
       >
         <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect x="2.5" y="5" width="15" height="10" rx="2" />
           <path d="M6 8.5h.01M9 8.5h.01M12 8.5h.01M14 8.5h.01M6.5 11.5h7" />
         </svg>
+        <span class="btn-label">Keys</span>
       </button>
+      <div :id="keysId" popover="auto" class="lc-popover keys-pop"
+        :style="`position-anchor: --keys-trigger-${machine}`" aria-label="Remote keyboard"
+        @toggle="onKeysToggle($event)">
+        <div class="key-head">
+          <strong>Remote keyboard</strong>
+          <button type="button" class="tool-btn primary capture-btn" @click="capture">Focus screen</button>
+        </div>
+        <p>Click the desktop to type. Press F8 to return to this menu.</p>
+        <div class="shortcuts">
+          <button :each="item in shortcuts(osKind() === 'macos')" :key="item.label" class="tool-btn"
+            type="button" @click="sendKeys(item.keys)">{{ item.label }}</button>
+        </div>
+        <div class="key-grid">
+          <button :each="k in specialKeys" :key="k.code" class="tool-btn" type="button"
+            :title="k.code" :aria-label="k.code" @click="sendKeys([k])">{{ k.label }}</button>
+        </div>
+        <label class="layout">
+          <input type="checkbox" :checked="symbols" @change="changeLayout($event.target.checked)" />
+          Prefer key symbols over physical keys
+        </label>
+        <p>Try this for different layouts. For accents or mobile keyboards, send text directly.</p>
+        <form class="key-head" @submit.prevent="submitText">
+          <input class="keys-text clip-area" type="text" maxlength="256" placeholder="Text to type"
+            autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Text to type" />
+          <button class="tool-btn" type="submit">Type text</button>
+        </form>
+      </div>
 
       <button
         type="button"
@@ -501,7 +575,7 @@
   </div>
 
   <div class="body">
-    <div class="viewport"></div>
+    <div class="viewport" @pointerdown="focusKeyboard"></div>
 
     <div :if="needCreds" class="overlay">
       <form class="creds" @submit.prevent="submitCreds">
@@ -797,6 +871,30 @@
   .clip-pop {
     width: min(22rem, calc(100vw - 1.5rem));
   }
+  .screen-wrap:has(.viewport:focus-within) .kbd-btn {
+    color: #86efac;
+    background: rgba(34, 197, 94, .14);
+    border-color: rgba(74, 222, 128, .5);
+  }
+  .keys-pop[popover] {
+    width: min(25rem, calc(100vw - 1.5rem));
+    max-height: min(32rem, 75dvh);
+    white-space: normal;
+  }
+  @supports (position-anchor: --x) {
+    .keys-pop[popover] {
+      right: clamp(.75rem, anchor(right), 100vw - 25.75rem);
+    }
+  }
+  .key-head, .shortcuts, .layout { display: flex; align-items: center; gap: .375rem; }
+  .key-head { justify-content: space-between; }
+  .key-head button { flex: none; }
+  .keys-text { min-width: 0; }
+  .keys-pop p { color: #b6c4d6; margin: .5rem 0 .75rem; line-height: 1.4; }
+  .shortcuts { flex-wrap: wrap; }
+  .key-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: .3rem; margin: .75rem 0; }
+  .key-grid button { justify-content: center; padding: .375rem 0; }
+  .layout { cursor: pointer; }
   .clip-head {
     font-size: 0.75rem;
     font-weight: 600;
