@@ -598,10 +598,10 @@
             :aria-label="isSpine(tab) ? 'Open ' + spineTitle(tab) : null"
           >
             <svg :if="isSpine(tab)" class="spine-mark" viewBox="0 0 12 12" fill="none"
-              stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path :if="tabServiceIcon(tab) === 'shell'" d="M3.5 2.5 7.5 6l-4 3.5" />
-              <path :elseif="tabServiceIcon(tab) === 'agy'" fill="#67e8cb" stroke="none" d="M6 1 11 11 6 8 1 11Z" />
-              <path :elseif="tabServiceIcon(tab) === 'claude'" stroke="#ff9266" d="M6 1v10M1.7 3.5l8.6 5M1.7 8.5l8.6-5" />
+              stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <path :if="tabServiceIcon(tab) === 'shell'" d="M4 2l4 4-4 4" />
+              <path :elseif="tabServiceIcon(tab) === 'agy'" fill="#67e8cb" stroke="none" d="M6 1 11 10H1Z" />
+              <path :elseif="tabServiceIcon(tab) === 'claude'" stroke="#ff9266" d="M6 1v10M2 3.5l8 5M2 8.5l8-5" />
               <path :elseif="tabServiceIcon(tab) === 'codex'" fill="#9eaaff" stroke="none" d="M3 10a3 3 0 0 1-.5-6 3.6 3.6 0 0 1 7 .5A2.8 2.8 0 0 1 9 10Z" />
               <path :elseif="tabServiceIcon(tab) === 'screen'" d="M1 2h10v7H1zM4 11h4" />
               <circle :else cx="6" cy="6" r="3.5" />
@@ -1061,8 +1061,8 @@
     text-overflow: ellipsis;
   }
   .pill-tab.tab-spine {
-    width: 1.125rem;
-    border-radius: .3rem;
+    width: .875rem;
+    border-radius: .225rem;
     justify-content: center;
     background: #1b2537;
     color: #eef2ff;
@@ -1073,14 +1073,14 @@
     border-color: var(--indigo);
   }
   .tab-spine a {
-    flex: 0 0 1.5rem;
-    padding: 0;
+    flex: 0 0 1.25rem;
+    padding: .125rem 0 .25rem;
     flex-direction: column;
-    justify-content: center;
-    gap: .3125rem;
+    justify-content: space-between;
+    gap: 0;
     cursor: pointer;
   }
-  .spine-mark { width: .75rem; height: .75rem; }
+  .spine-mark { width: .625rem; height: .625rem; }
   .tab-spine .label { display: none; }
   .tab-spine .dot { width: .25rem; height: .25rem; }
   .dot {
