@@ -1,15 +1,9 @@
 <script :setup="{ api, auth = null, skew = 0 }">
-  // Floating split-pane workspace shell:
-  // - Top bar: logo + wordmark, open terminal pill tabs, version, and native
-  //   hamburger popover menu (Machines, Profiles, Devices, Tunnel).
-  // - Left: collapsible Machines sidebar with quick add (+) and status/tool chips.
-  // - Right: active dark macOS-style terminal window, or the selected machine /
-  //   settings page inside a floating rounded card.
+  // Machine and session tabs share the top bar above the centered workspace.
   const HostPage = await import("./HostPage.html")
   const DevicesPage = await import("./DevicesPage.html")
   const MachineForm = await import("./MachineForm.html")
   const MachinesPage = await import("./MachinesPage.html")
-  const MachinesSidebar = await import("./MachinesSidebar.html")
   const OsIcon = await import("./OsIcon.html")
   const ProfilesPage = await import("./ProfilesPage.html")
   const Screen = await import("./Screen.html")
@@ -35,21 +29,6 @@
   let loadError = ""
   let now = Date.now() / 1000
   let selectedId = null
-  let sidebarOpen = true
-  try {
-    if (window.localStorage.getItem("lan-c0d3r.sidebar") === "collapsed") sidebarOpen = false
-  } catch {
-    // Ignore.
-  }
-  const toggleSidebar = () => {
-    sidebarOpen = !sidebarOpen
-    try {
-      if (sidebarOpen) window.localStorage.removeItem("lan-c0d3r.sidebar")
-      else window.localStorage.setItem("lan-c0d3r.sidebar", "collapsed")
-    } catch {
-      // Ignore.
-    }
-  }
   // null, "new", or the machine object being edited in the modal.
   let editing = null
   let editingTab = "general"
@@ -324,12 +303,6 @@
     if (active !== MACHINES) bringForward(MACHINES)
   }
 
-  let requestedTool = null
-  const openMachineTool = ({ machine, tool }) => {
-    requestedTool = { machineId: machine.id, name: tool }
-    selectMachine(machine)
-  }
-
   const openEditor = async (target, tab = "general") => {
     editing = null
     editingTab = target === "new" ? "general" : tab
@@ -494,7 +467,7 @@
   }
 </script>
 
-<div class="shell" :class.sidebar-collapsed="!sidebarOpen">
+<div class="shell">
   <header class="topbar">
     <div class="bar-left">
       <a class="brand" href="#/" aria-label="lan-c0d3r" title="Host overview">
@@ -525,7 +498,7 @@
       </button>
     </nav>
 
-    <nav class="term-tabs" aria-label="Open terminals and screens">
+    <nav class="term-tabs" aria-label="Machines and open sessions">
       <div
         :each="group in tabGroups()"
         :key="group.machineId"
@@ -583,6 +556,12 @@
         </span>
       </div>
     </nav>
+
+    <button type="button" class="sq-btn add-machine" aria-label="Add machine" title="Add machine" @click="openEditor('new')">
+      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+        <path d="M10 3v14M3 10h14" />
+      </svg>
+    </button>
 
     <div class="bar-right">
       <button
@@ -677,13 +656,6 @@
           Settings
           <span :if="isExposed(tunnel)" class="warn-dot" aria-label="(open to anyone)"></span>
         </a>
-        <div class="nav-sep mobile-only" role="separator"></div>
-        <button type="button" class="nav-item nav-btn mobile-only" @click="closeNavMenu(); openEditor('new')">
-          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
-            <path d="M10 4.5v11M4.5 10h11" />
-          </svg>
-          Add machine
-        </button>
       </nav>
     </div>
   </header>
@@ -695,17 +667,6 @@
   </div>
 
   <div class="workspace">
-    <MachinesSidebar
-      :machines
-      :selectedId="active === HOST ? null : active === MACHINES ? selectedId : (tabFor(active)?.machine ?? selectedId)"
-      :loaded
-      :collapsed="!sidebarOpen"
-      @select="selectMachine($event.detail)"
-      @tool="openMachineTool($event.detail)"
-      @add="openEditor('new')"
-      @toggle="toggleSidebar"
-    />
-
     <div class="stage-slot">
       <main class="stage" :class.stage-terminal="!isPage(active)" :class.stage-multi="visibleCount() > 1">
       <div :if="active === HOST" class="stage-scroll">
@@ -722,8 +683,6 @@
           :openSessionsFor
           :sessionsByMachine
           :profiles
-          :requestedTool
-          @tool-consumed="requestedTool = null"
           @refresh="refreshMachines()"
           @refresh-sessions="refreshSessions($event.detail.id, { background: !!$event.detail.background })"
           @replace="replaceMachine($event.detail)"
@@ -835,23 +794,7 @@
     align-items: center;
     gap: 0.625rem;
     flex: none;
-    /* Aligns .term-tabs' left edge with <main class="stage"> (sidebar width + .workspace gap,
-       minus .topbar's 1px left border). */
-    width: calc(17.5rem - 1px);
     padding-left: 1rem;
-    overflow: hidden;
-    transition: width 0.18s ease, padding-left 0.18s ease;
-  }
-  .shell.sidebar-collapsed .bar-left {
-    width: calc(3.75rem - 1px);
-    padding-left: 0;
-    justify-content: center;
-  }
-  .shell.sidebar-collapsed .brand {
-    gap: 0;
-  }
-  .shell.sidebar-collapsed .brand span {
-    display: none;
   }
   .brand {
     display: inline-flex;
@@ -870,7 +813,7 @@
     flex: none;
   }
   .term-tabs {
-    flex: 1;
+    flex: 0 1 auto;
     min-width: 0;
     display: flex;
     align-items: center;
@@ -1023,7 +966,11 @@
     background: rgba(255, 255, 255, 0.16);
     color: #ffffff;
   }
+  .add-machine {
+    flex: none;
+  }
   .bar-right {
+    margin-left: auto;
     display: flex;
     align-items: center;
     gap: 0.75rem;
@@ -1105,22 +1052,6 @@
     color: var(--indigo);
     font-weight: 600;
   }
-  .nav-btn {
-    width: 100%;
-    border: 0;
-    background: transparent;
-    font: inherit;
-    font-size: 0.8125rem;
-    font-weight: 500;
-    cursor: pointer;
-    text-align: left;
-  }
-  .nav-sep {
-    height: 1px;
-    background: var(--border);
-    margin: 0.3125rem 0.25rem;
-  }
-  .mobile-only,
   .mobile-machines,
   .mobile-tabs-btn {
     display: none;
@@ -1268,11 +1199,6 @@
   .pane.hidden {
     display: none;
   }
-  @media (prefers-reduced-motion: reduce) {
-    .bar-left {
-      transition: none;
-    }
-  }
   @media (max-width: 52rem) {
     .shell {
       padding: 0.5rem;
@@ -1282,8 +1208,7 @@
       gap: 0.5rem;
       padding: 0 0.625rem;
     }
-    .bar-left,
-    .shell.sidebar-collapsed .bar-left {
+    .bar-left {
       width: auto;
       min-width: 0;
       padding-left: 0;
@@ -1294,19 +1219,13 @@
     .term-tabs {
       display: none;
     }
-    .mobile-only {
-      display: flex;
-    }
-    .nav-sep.mobile-only {
-      display: block;
-    }
     .mobile-tabs-btn {
       display: grid;
     }
     .mobile-machines {
       display: flex;
       align-items: stretch;
-      flex: 1;
+      flex: 0 1 auto;
       min-width: 0;
       height: 100%;
       overflow-x: auto;
