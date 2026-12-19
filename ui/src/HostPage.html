@@ -112,8 +112,8 @@
           <div :if="metric.label === 'CPU' && host.core_usage.length" class="cores" aria-label="Logical CPU usage">
             <div :each="core in host.core_usage" :key="core.id" class="core"
               :title="'CPU ' + core.id + ' · ' + (core.usage === null ? 'Unavailable' : core.usage.toFixed(1) + '%')">
-              <span :style="'height:' + (core.usage || 0) + '%'"></span>
-              <div>{{ core.usage === null ? "—" : Math.round(core.usage) + "%" }}</div>
+              <span>{{ core.usage === null ? "—" : Math.round(core.usage) + "%" }}</span>
+              <span class="filled" aria-hidden="true" :style="'clip-path: inset(' + (100 - (core.usage || 0)) + '% 0 0)'">{{ core.usage === null ? "—" : Math.round(core.usage) + "%" }}</span>
             </div>
           </div>
         </div>
@@ -166,10 +166,10 @@
   .reading { min-width: 0; }
   .numbers { display: flex; justify-content: space-between; gap: .5rem; }
   .numbers b { display: block; margin-top: .5rem; white-space: nowrap; }
-  .cores { display: flex; gap: .25rem; overflow-x: auto; padding-bottom: 1.15rem; scrollbar-width: thin; }
-  .core { position: relative; display: flex; flex: none; justify-content: center; align-items: end; width: 1.75rem; height: 2rem; background: var(--border); border-radius: .2rem; }
-  .core span { width: 100%; background: var(--indigo); border-radius: .2rem; }
-  .core div { position: absolute; top: 100%; font-size: .65rem; }
+  .cores { display: flex; gap: .25rem; overflow-x: auto; scrollbar-width: thin; }
+  .core { position: relative; flex: none; width: 1.9rem; height: 3.25rem; background: var(--border); border-radius: .25rem; overflow: hidden; }
+  .core span { position: absolute; inset: 0; text-align: center; padding-top: .2rem; font-size: .625rem; font-weight: 600; }
+  .core .filled { background: #4f46e5; color: white; }
   .reading small { margin-bottom: auto; }
   .chart { border-top: 1px solid var(--border); margin-top: .25rem; }
   .chart svg { display: block; overflow: visible; width: 100%; height: 3.75rem; border-bottom: 1px solid var(--border); }
