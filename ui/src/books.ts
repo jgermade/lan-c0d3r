@@ -1,6 +1,22 @@
 import { MACHINES, tabKey, type Tab } from "./tabs"
 import type { TmuxSession } from "./api"
 
+export function edgeSpines() {
+  try {
+    return localStorage.getItem("lan-c0d3r.spines") === "edges"
+  } catch {
+    return false
+  }
+}
+
+/** Split intervening spines between the edges without moving them on focus changes. */
+export function leftOfPanels(books: Tab[], visible: Set<string>, key: string) {
+  const first = books.findIndex((book) => visible.has(book.key))
+  let last = books.length - 1
+  while (last > first && !visible.has(books[last].key)) last--
+  return books.findIndex((book) => book.key === key) < (first + last) / 2
+}
+
 /** Machine first, then the server's session order, then any open tabs not yet listed. */
 export function shelf(machine: number, sessions: Pick<TmuxSession, "name">[], tabs: Tab[]) {
   const books = new Map<string, Tab>()

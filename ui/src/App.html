@@ -196,7 +196,8 @@
     }
   })()
   const BookSpine = await import("./BookSpine.html")
-  const { shelf, capacity } = await import("./books")
+  const { shelf, capacity, edgeSpines, leftOfPanels } = await import("./books")
+  let atEdges = edgeSpines()
   let slotWidth = 0
   let slotObserver = null
   let wideTabs = {}
@@ -224,6 +225,7 @@
   const bookIcon = (tab) => tab.key === MACHINES ? (machineById(tab.machine) ? osKind(machineById(tab.machine)) : "unknown") : tabServiceIcon(tab)
   const isLeft = (key) => {
     const list = books()
+    if (atEdges) return leftOfPanels(list, visibleTabKeys(), key)
     return list.findIndex((book) => book.key === key) < list.findIndex((book) => book.key === active)
   }
   const focusPane = (tab) => {
@@ -736,7 +738,7 @@
     />
 
     <div class="stage-slot">
-      <main class="stage" :class.stage-terminal="!!currentMachine()" :class.stage-multi="visibleCount() > 1">
+      <main class="stage" :class.edges="atEdges" :class.stage-terminal="!!currentMachine()" :class.stage-multi="visibleCount() > 1">
       <div :if="active === HOST" class="stage-scroll">
         <HostPage :api />
       </div>
@@ -755,6 +757,7 @@
           :skew
           :tunnel
           :initialTab="active === TUNNEL ? 'tunnel' : 'general'"
+          @spines="atEdges = $event.detail"
           @tunnel-changed="tunnelChanged($event.detail)"
         />
       </div>
@@ -774,6 +777,12 @@
           :icon="bookIcon(tab)"
           :machine="tab.key === MACHINES"
           :running="!!sessionByTab(tab)?.running"
+          :api
+          :tab
+          :profiles
+          :machineName="machineName(tab.machine)"
+          :sessionData="sessionByTab(tab)"
+          @refresh-sessions="refreshSessions(tab.machine, { background: false })"
           :canSplit="canSplit()"
           @open="openBook(tab)"
           @split="openBook(tab, true)"
@@ -1314,6 +1323,10 @@
     box-shadow: var(--shadow-sm);
   }
   .book.wide.front { max-width: 100%; }
+  .edges .book:not(.front) { order: 1; }
+  .edges .book.left:not(.front) { order: -1; }
+  .edges .book:nth-child(1 of .front) { margin-inline-start: auto; }
+  .edges .book:nth-last-child(1 of .front) { margin-inline-end: auto; }
   .book.offstage, .pane.hidden { display: none; }
   .machine-book { min-width: 0; background: var(--surface); }
   .pane {

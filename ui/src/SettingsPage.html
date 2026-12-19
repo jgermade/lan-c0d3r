@@ -10,6 +10,17 @@
   let saving = false
   let error = ""
   let terminalScroll = "tmux"
+  const { edgeSpines } = await import("./books")
+  let atEdges = edgeSpines()
+  const setSpines = (edges) => {
+    atEdges = edges
+    $emit("spines", edges)
+    try {
+      localStorage.setItem("lan-c0d3r.spines", edges ? "edges" : "adjacent")
+    } catch {
+      showToast("Spine position could not be saved in this browser.", { tone: "error" })
+    }
+  }
 
   $: if (initialTab === "tunnel" || initialTab === "general") {
     tab = initialTab
@@ -140,6 +151,19 @@
       </div>
       <p class="hint">Applies to newly created sessions. Existing sessions keep their current setting.</p>
     </div>
+    <div class="group spine-settings">
+      <h2>Session spines</h2>
+      <div class="choices" role="radiogroup" aria-label="Session spines">
+        <label class="choice" :class.selected="!atEdges">
+          <input type="radio" name="spines" value="adjacent" :checked="!atEdges" @change="setSpines(false)" />
+          <strong>Next to open sessions</strong>
+        </label>
+        <label class="choice" :class.selected="atEdges">
+          <input type="radio" name="spines" value="edges" :checked="atEdges" @change="setSpines(true)" />
+          <strong>At the workspace edges</strong>
+        </label>
+      </div>
+    </div>
   </div>
 
   <div :else class="panel" role="tabpanel">
@@ -210,6 +234,10 @@
     font-size: 1rem;
     font-weight: 600;
     color: var(--ink);
+  }
+  .spine-settings { margin-top: 1.5rem; font-size: .875rem; }
+  @media (max-width: 52rem) {
+    .group.spine-settings { display: none; }
   }
   .desc {
     margin: 0;

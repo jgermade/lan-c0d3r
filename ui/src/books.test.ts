@@ -1,5 +1,13 @@
 import { expect, it } from "vitest"
-import { capacity, shelf } from "./books"
+import { capacity, leftOfPanels, shelf } from "./books"
+
+it("keeps the open panels together and the outer spines in order", () => {
+  const books = shelf(1, ["a", "b", "c", "d", "e"].map(name => ({ name })), [])
+  for (const visible of [new Set(["1/a", "1/d"]), new Set(["1/d", "1/a"])]) {
+    const closed = books.filter(book => !visible.has(book.key))
+    expect(closed.map(book => leftOfPanels(books, visible, book.key))).toEqual([true, true, false, false])
+  }
+})
 
 it("keeps the machine and unopened sessions in order without duplicate or foreign tabs", () => {
   const tabs = [

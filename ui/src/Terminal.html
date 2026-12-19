@@ -5,42 +5,16 @@
   const LinksMenu = await import("./LinksMenu.html")
   const ToolIcon = await import("./ToolIcon.html")
   const UsageMenu = await import("./UsageMenu.html")
-  const { confirmDialog } = await import("./dialog")
-  const { quotaAgent, remoteControlState } = await import("./sessions")
+  const RemoteButton = await import("./RemoteButton.html")
+  const { quotaAgent } = await import("./sessions")
   const { stateText } = await import("./terminal")
   const { attachUrl } = await import("./api")
   const { openScreen } = await import("./screen")
-  const { showToast } = await import("./toast")
 
   let state = { kind: "connecting", attempt: 1 }
   let loadError = ""
   let ready = false
   let screen = null
-  let remoteBusy = false
-
-  const remote = () => (sessionData ? remoteControlState(sessionData, profiles) : null)
-
-  const toggleRemote = async () => {
-    const current = remote()
-    if (!api || !current || remoteBusy) return
-    const next = !current.enabled
-    const ok = await confirmDialog({
-      title: `${next ? "Enable" : "Disable"} Remote Control for ${session}?`,
-      message: `This restarts ${session}${machineName ? ` on ${machineName}` : ""} and stops whatever is currently running inside it.`,
-      confirmLabel: next ? "Enable & restart" : "Disable & restart",
-    })
-    if (!ok) return
-    remoteBusy = true
-    try {
-      await api.setSessionRemoteControl(machine, session, next)
-      $emit("refresh-sessions")
-      showToast(`Remote Control ${next ? "enabled" : "disabled"} for ${session}.`)
-    } catch (error) {
-      showToast(error.message, { tone: "error" })
-    } finally {
-      remoteBusy = false
-    }
-  }
 
   const canRetry = (current) => current.kind === "detached" || current.kind === "failed"
 
@@ -114,23 +88,7 @@
         <span class="conn-dot" aria-hidden="true"></span>
         {{ badge(state).label }}
       </span>
-      <button
-        :if="api && remote()"
-        type="button"
-        class="remote-pill"
-        :class.on="remote().enabled"
-        :disabled="remoteBusy"
-        :aria-label="remote().enabled ? 'Remote Control on — toggle off' : 'Remote Control off — toggle on'"
-        :title="remote().enabled ? 'Remote Control is on — click to turn off (restarts session)' : 'Remote Control is off — click to turn on (restarts session)'"
-        @click="toggleRemote"
-      >
-        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="10" cy="10" r="1.5" fill="currentColor" stroke="none" />
-          <path d="M6.8 6.8a4.5 4.5 0 000 6.4M13.2 6.8a4.5 4.5 0 010 6.4" />
-          <path :if="remote().enabled" d="M4.2 4.2a8.2 8.2 0 000 11.6M15.8 4.2a8.2 8.2 0 010 11.6" />
-        </svg>
-        <span class="remote-label">{{ remoteBusy ? "Updating…" : remote().enabled ? "Remote on" : "Remote off" }}</span>
-      </button>
+      <RemoteButton :api :machine :session :machineName :sessionData :profiles @refresh-sessions="$emit('refresh-sessions')" />
     </div>
     <div class="chrome-right">
       <UsageMenu :if="api && provider() === 'agy' && tools?.agy" :api :machine :session agent="agy" />
@@ -275,49 +233,8 @@
     border-radius: 50%;
     background: currentColor;
   }
-  .remote-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.3125rem;
-    font: inherit;
-    font-size: 0.75rem;
-    font-weight: 500;
-    padding: 0.1875rem 0.5rem;
-    border-radius: 999px;
-    border: 1px solid rgba(148, 163, 184, 0.24);
-    background: rgba(148, 163, 184, 0.12);
-    color: #94a3b8;
-    cursor: pointer;
-    white-space: nowrap;
-    flex: none;
-    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
-  }
-  .remote-pill.on {
-    background: rgba(99, 102, 241, 0.22);
-    border-color: rgba(129, 140, 248, 0.45);
-    color: #c7d2fe;
-  }
-  .remote-pill:hover:not(:disabled) {
-    border-color: rgba(129, 140, 248, 0.75);
-  }
-  .remote-pill:disabled {
-    opacity: 0.55;
-    cursor: not-allowed;
-  }
-  .remote-pill svg {
-    width: 0.75rem;
-    height: 0.75rem;
-    flex: none;
-  }
   @media (max-width: 40rem) {
-    .platform,
-    .sep,
-    .remote-label {
-      display: none;
-    }
-    .remote-pill {
-      padding: 0.25rem;
-    }
+    .platform, .sep { display: none; }
   }
   .conn-pill[data-tone="ok"] {
     background: rgba(34, 197, 94, 0.16);
