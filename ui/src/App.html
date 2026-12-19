@@ -597,7 +597,16 @@
             :title="isSpine(tab) ? spineTitle(tab) : tabTitle(tab, group.name, toneFor(tab.key))"
             :aria-label="isSpine(tab) ? 'Open ' + spineTitle(tab) : null"
           >
-            <span class="tab-icon" aria-hidden="true">
+            <svg :if="isSpine(tab)" class="spine-mark" viewBox="0 0 12 12" fill="none"
+              stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path :if="tabServiceIcon(tab) === 'shell'" d="M3.5 2.5 7.5 6l-4 3.5" />
+              <path :elseif="tabServiceIcon(tab) === 'agy'" fill="#67e8cb" stroke="none" d="M6 1 11 11 6 8 1 11Z" />
+              <path :elseif="tabServiceIcon(tab) === 'claude'" stroke="#ff9266" d="M6 1v10M1.7 3.5l8.6 5M1.7 8.5l8.6-5" />
+              <path :elseif="tabServiceIcon(tab) === 'codex'" fill="#9eaaff" stroke="none" d="M3 10a3 3 0 0 1-.5-6 3.6 3.6 0 0 1 7 .5A2.8 2.8 0 0 1 9 10Z" />
+              <path :elseif="tabServiceIcon(tab) === 'screen'" d="M1 2h10v7H1zM4 11h4" />
+              <circle :else cx="6" cy="6" r="3.5" />
+            </svg>
+            <span :else class="tab-icon" aria-hidden="true">
               <svg :if="tabServiceIcon(tab) === 'screen'" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                 <rect x="2.5" y="3.5" width="15" height="10.5" rx="2" />
                 <path d="M7 17h6M10 14v3" />
@@ -1052,8 +1061,9 @@
     text-overflow: ellipsis;
   }
   .pill-tab.tab-spine {
-    width: 1.5rem;
-    border-radius: .4rem;
+    width: 1.125rem;
+    border-radius: .3rem;
+    justify-content: center;
     background: #1b2537;
     color: #eef2ff;
     border-color: #111827;
@@ -1063,15 +1073,16 @@
     border-color: var(--indigo);
   }
   .tab-spine a {
-    width: 100%;
+    flex: 0 0 1.5rem;
     padding: 0;
     flex-direction: column;
     justify-content: center;
-    gap: .1875rem;
+    gap: .3125rem;
     cursor: pointer;
   }
-  .tab-spine .label, .tab-spine .tab-sub-icon { display: none; }
-  .tab-spine .dot { width: .3125rem; height: .3125rem; }
+  .spine-mark { width: .75rem; height: .75rem; }
+  .tab-spine .label { display: none; }
+  .tab-spine .dot { width: .25rem; height: .25rem; }
   .dot {
     width: 0.4375rem;
     height: 0.4375rem;
