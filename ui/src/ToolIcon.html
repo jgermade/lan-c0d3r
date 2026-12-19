@@ -1,7 +1,21 @@
 <script :setup="{ name = '', muted = false }"></script>
 
 <svg
-  :if="name === 'tmux'"
+  :if="name === 'shell'"
+  class="tool-icon"
+  viewBox="0 0 20 20"
+  fill="none"
+  stroke="var(--indigo)"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+  aria-hidden="true"
+>
+  <path d="M4 5l5 5-5 5M11 15h5" />
+</svg>
+
+<svg
+  :elseif="name === 'tmux'"
   class="tool-icon"
   :class.muted="muted"
   viewBox="0 0 24 24"

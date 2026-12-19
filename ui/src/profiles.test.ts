@@ -228,7 +228,7 @@ describe("profiles on a machine", () => {
     expect(nameBase(null, "~")).toBe("sh-home")
     expect(nameBase(null, "/")).toBe("sh-root")
     expect(nameBase(agy)).toBe("ag-c0d3r")
-    expect(nameBase(codex)).toBe("codex-cli-c0d3r")
+    expect(nameBase(codex)).toBe("cx-c0d3r")
     expect(nameBase(claude())).toBe("cc-home")
     expect(nameBase(claude(), "~/c0d3r/lan-c0d3r/")).toBe("cc-lan-c0d3r")
     const named = (name: string) => parseProfile(profileJson({ builtin: null, name, folder: "~/c0d3r" }))

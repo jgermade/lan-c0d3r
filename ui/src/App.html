@@ -723,6 +723,7 @@
           :sessionsByMachine
           :profiles
           :requestedTool
+          @tool-consumed="requestedTool = null"
           @refresh="refreshMachines()"
           @refresh-sessions="refreshSessions($event.detail.id, { background: !!$event.detail.background })"
           @replace="replaceMachine($event.detail)"
@@ -778,7 +779,7 @@
           :session="tab.session"
           :machineName="machineName(tab.machine)"
           :platform="machinePlatform(tab.machine)"
-          :hasAgy="!!machineById(tab.machine)?.ssh.capabilities?.tools.agy"
+          :tools="machineById(tab.machine)?.ssh.capabilities?.tools"
           :sessionData="sessionByTab(tab)"
           :profiles
           :active="tab.key === active"

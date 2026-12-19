@@ -344,6 +344,52 @@ impl Session {
         Ok(output)
     }
 
+    /// Send a batch of JSON lines and keep stdin open until the requested
+    /// response arrives. Ignore notifications and never echo protocol logs.
+    pub async fn json_reply(
+        &self,
+        command: &RemoteCommand,
+        input: &[u8],
+        id: u64,
+    ) -> Result<serde_json::Value, SshError> {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            let mut channel = self.handle.channel_open_session().await?;
+            channel.exec(true, command.as_str()).await?;
+            channel.data(input).await?;
+            let mut line = Vec::new();
+            let mut remaining = MAX_OUTPUT;
+            while let Some(message) = channel.wait().await {
+                match message {
+                    ChannelMsg::Data { data } => {
+                        remaining = remaining
+                            .checked_sub(data.len())
+                            .ok_or_else(|| SshError::Protocol("JSON response too large".into()))?;
+                        for &byte in data.iter() {
+                            if byte != b'\n' {
+                                line.push(byte);
+                                continue;
+                            }
+                            let reply = serde_json::from_slice::<serde_json::Value>(&line);
+                            line.clear();
+                            if let Ok(value) = reply
+                                && value["id"].as_u64() == Some(id)
+                                && (value.get("result").is_some() || value.get("error").is_some())
+                            {
+                                channel.eof().await?;
+                                return Ok(value);
+                            }
+                        }
+                    }
+                    ChannelMsg::Close | ChannelMsg::Eof => break,
+                    _ => {}
+                }
+            }
+            Err(SshError::Protocol("No JSON response".into()))
+        })
+        .await
+        .map_err(|_| SshError::Timeout("reading JSON response"))?
+    }
+
     /// Runs `command` on a terminal of `cols` × `rows`, for a person to use.
     /// Returns once the machine has accepted both the terminal and the
     /// command.

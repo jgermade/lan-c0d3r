@@ -261,9 +261,9 @@ const TOOL_LABELS: [ToolName, string][] = [
   ["colima", "Colima"],
   ["kiri", "Kiri"],
   ["docker", "Docker"],
-  ["claude", "Claude Code"],
-  ["agy", "Antigravity CLI"],
-  ["codex", "Codex CLI"],
+  ["claude", "Claude"],
+  ["agy", "Antigravity"],
+  ["codex", "Codex"],
 ]
 
 export function toolViews(capabilities: Capabilities): ToolView[] {
@@ -276,6 +276,17 @@ export function toolViews(capabilities: Capabilities): ToolView[] {
     }
     return { name, label, found: true, detail: parts.filter(Boolean).join(", "), title: tool.path }
   })
+}
+
+/** Keep the same runner order regardless of installation state. */
+export function toolGroups(capabilities: Capabilities) {
+  const views = toolViews(capabilities)
+  const tool = (id: ToolName) => views.find((item) => item.name === id)!
+  const shell = { name: "shell", label: "Shell", found: true, detail: "", title: capabilities.shell || "Login shell" }
+  return [
+    { label: "Session runners", tools: [shell, tool("agy"), tool("claude"), tool("codex")] },
+    { label: "Environment tools", tools: [tool("tmux"), tool("colima"), tool("docker"), tool("kiri")] },
+  ]
 }
 
 /** The tools found and missing, by label, for one line on the card. */

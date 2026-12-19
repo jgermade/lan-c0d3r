@@ -11,6 +11,16 @@ export function suggestName(sessions: TmuxSession[], base = "main"): string {
   }
 }
 
+/** Machine account queries cannot reflect a profile's custom account settings. */
+export function quotaAgent(session: TmuxSession | null, profiles: Profile[]): "agy" | "codex" | null {
+  if (!session?.running || session.profile === null) return null
+  const profile = profiles.find((item) => item.id === session.profile)
+  if (!profile || Object.keys(profile.env).length || profile.program !== profile.builtin) return null
+  if (profile.program === "codex" && !profile.args.length) return "codex"
+  if (profile.program === "agy" && profile.args.every((arg) => arg === "--remote-control")) return "agy"
+  return null
+}
+
 /** What runs in the session: its profile's name, or the shell. */
 export function runsLabel(session: TmuxSession, profiles: Profile[]): string {
   if (session.profile === null) return "shell"

@@ -22,9 +22,19 @@ import {
   sshView,
   tmuxCommand,
   toolSummary,
+  toolGroups,
   toolViews,
   versionNumber,
 } from "./machines"
+
+it("keeps unavailable runners with the other runners in a stable order", () => {
+  const groups = toolGroups(parseCapabilities(capabilitiesJson())!)
+  expect(groups[0].tools.map((tool) => tool.label)).toEqual(["Shell", "Antigravity", "Claude", "Codex"])
+  expect(groups.map((group) => group.tools.map((tool) => tool.name))).toEqual([
+    ["shell", "agy", "claude", "codex"],
+    ["tmux", "colima", "docker", "kiri"],
+  ])
+})
 
 const jsonResponse = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
@@ -147,17 +157,17 @@ describe("SSH views", () => {
       ["Colima", "0.9.1, stopped", true],
       ["Kiri", "", false],
       ["Docker", "28.3.0", true],
-      ["Claude Code", "2.0.31", true],
-      ["Antigravity CLI", "", false],
-      ["Codex CLI", "0.80.0", true],
+      ["Claude", "2.0.31", true],
+      ["Antigravity", "", false],
+      ["Codex", "0.80.0", true],
     ])
     expect(tools[0]?.title).toBe("/opt/homebrew/bin/tmux")
   })
 
   it("sum the tools up for the card", () => {
     expect(toolSummary(parseCapabilities(capabilitiesJson())!)).toEqual({
-      found: ["tmux", "Colima", "Docker", "Claude Code", "Codex CLI"],
-      missing: ["Kiri", "Antigravity CLI"],
+      found: ["tmux", "Colima", "Docker", "Claude", "Codex"],
+      missing: ["Kiri", "Antigravity"],
     })
   })
 
