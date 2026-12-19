@@ -53,6 +53,7 @@
   // null, "new", or the machine object being edited in the modal.
   let editing = null
   let editingTab = "general"
+  let hostSetup = false
   let openSessionsFor = null
 
   // Cached sessions per machine id and shared agent profiles, kept across
@@ -332,6 +333,7 @@
 
   const openEditor = async (target, tab = "general") => {
     editing = null
+    hostSetup = tab === "host"
     editingTab = target === "new" ? "general" : tab
     await $tick()
     editing = target
@@ -709,7 +711,10 @@
     <div class="stage-slot">
       <main class="stage" :class.stage-terminal="!isPage(active)" :class.stage-multi="visibleCount() > 1">
       <div :if="active === HOST" class="stage-scroll">
-        <HostPage :api />
+        <HostPage :api :machines :loaded
+          @setup="openEditor('new', 'host')"
+          @ssh="openEditor($event.detail, 'ssh')"
+          @select="selectMachine($event.detail)" />
       </div>
       <div :elseif="active === MACHINES" class="stage-scroll">
         <MachinesPage
@@ -799,6 +804,7 @@
     :api
     :machine="editing === 'new' ? null : editing"
     :initialTab="editingTab"
+    :hostSetup
     @saved="onMachineSaved($event.detail)"
     @changed="refreshMachines()"
     @deleted="editing = null; onMachineDeleted($event.detail)"
