@@ -1,5 +1,6 @@
-<script :setup="{ api, skew = 0, tunnel = null, initialTab = 'general' }">
+<script :setup="{ api, theme, skew = 0, tunnel = null, initialTab = 'general' }">
   // Gateway settings page with General and Tunnel tabs.
+  const ThemeIcon = await import("./ThemeIcon.html")
   const TunnelPage = await import("./TunnelPage.html")
   const { SETTINGS_HREF, TUNNEL_HREF } = await import("./routes")
   const { showToast } = await import("./toast")
@@ -93,6 +94,14 @@
   <div :if="tab === 'general'" class="panel" role="tabpanel">
     <p :if="error" class="notice error" role="alert">{{ error }}</p>
 
+    <div class="group mobile-theme">
+      <h2>Theme</h2>
+      <button type="button" class="btn" @click="$emit('cycle-theme')">
+        <ThemeIcon :theme />
+        {{ theme === "auto" ? "Auto" : theme === "light" ? "Light" : "Dark" }}
+      </button>
+    </div>
+
     <div class="group">
       <h2>Terminal scroll</h2>
       <p class="desc">
@@ -148,6 +157,21 @@
 </section>
 
 <style scoped>
+  .group.mobile-theme {
+    display: none;
+  }
+  @media (max-width: 52rem) {
+    .group.mobile-theme {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 1.25rem;
+    }
+    .page-head {
+      flex-direction: column;
+      align-items: flex-start;
+    }
+  }
   .settings-page {
     display: grid;
     gap: 1.25rem;
