@@ -791,7 +791,7 @@ export interface Api {
   /** Runs an exited agent again, in the same session. */
   restartSession(id: number, name: string): Promise<void>
   setSessionRemoteControl(id: number, name: string, enabled: boolean): Promise<TmuxSession>
-  machineUsage(id: number): Promise<AgentUsage>
+  machineUsage(id: number, agent: "agy" | "codex"): Promise<AgentUsage>
   /** The links on the session's screen and in its recent scrollback, latest first. */
   sessionLinks(id: number, name: string): Promise<string[]>
   listProfiles(): Promise<Profile[]>
@@ -897,7 +897,7 @@ export function createApi(rawFetch: Fetch = browserFetch): Api {
     restartSession: (id, name) => call("POST", `${session(id, name)}/restart`, nothing),
     setSessionRemoteControl: (id, name, enabled) =>
       call("POST", `${session(id, name)}/remote-control`, parseSession, { enabled }),
-    machineUsage: (id) => call("GET", `${machine(id)}/usage`, parseUsage),
+    machineUsage: (id, agent) => call("GET", `${machine(id)}/usage${agent === "codex" ? "/codex" : ""}`, parseUsage),
     sessionLinks: (id, name) => call("GET", `${session(id, name)}/links`, parseLinks),
     listProfiles: () => call("GET", "/api/profiles", parseProfiles),
     getProfile: (id) => call("GET", profile(id), parseProfile),

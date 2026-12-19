@@ -118,6 +118,7 @@ pub fn router(state: AppState) -> Router {
             get(sessions::list).post(sessions::create),
         )
         .route("/machines/{id}/usage", get(sessions::usage))
+        .route("/machines/{id}/usage/codex", get(sessions::codex_usage))
         .route("/machines/{id}/screen", get(super::screen::attach))
         .route("/settings", get(get_settings).put(update_settings))
         .route(

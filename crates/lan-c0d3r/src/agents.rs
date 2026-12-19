@@ -843,6 +843,46 @@ pub struct AgentUsage {
     pub groups: Vec<UsageGroup>,
 }
 
+/// Only publish recognized account windows, never raw app-server payloads.
+pub fn codex_usage(limits: &serde_json::Value) -> AgentUsage {
+    let buckets: Vec<_> = ["primary", "secondary"]
+        .into_iter()
+        .filter_map(|id| {
+            let value = &limits[id];
+            let window = match value["windowDurationMins"].as_u64()? {
+                300 => "5h",
+                10080 => "weekly",
+                _ => return None,
+            };
+            let used = value["usedPercent"].as_f64()?;
+            if !(0.0..=100.0).contains(&used) {
+                return None;
+            }
+            Some(UsageBucket {
+                id: id.into(),
+                name: window.into(),
+                window: window.into(),
+                remaining_percent: (100.0 - used).round() as u8,
+                reset_time: None,
+                description: None,
+            })
+        })
+        .collect();
+    let mut groups = Vec::new();
+    if !buckets.is_empty() {
+        groups.push(UsageGroup {
+            name: "Codex".into(),
+            description: None,
+            buckets,
+        });
+    }
+    AgentUsage {
+        agent: "codex",
+        description: None,
+        groups,
+    }
+}
+
 /// Parses the stdout of `agy usage --json`.
 pub fn parse_agy_usage(stdout: &str) -> Result<AgentUsage, String> {
     let line = stdout
@@ -1282,6 +1322,20 @@ mod tests {
             ..claude
         };
         assert!(!supports_remote_control(&other));
+    }
+
+    #[test]
+    fn codex_quota_is_remaining_not_used() {
+        let data = serde_json::json!({
+            "primary":{"usedPercent":73,"windowDurationMins":300},
+            "secondary":{"usedPercent":100,"windowDurationMins":10080}
+        });
+        let usage = codex_usage(&data);
+        assert_eq!(usage.agent, "codex");
+        let windows = &usage.groups[0].buckets;
+        assert_eq!(windows[0].remaining_percent, 27);
+        assert_eq!(windows[1].remaining_percent, 0);
+        assert!(codex_usage(&serde_json::Value::Null).groups.is_empty());
     }
 
     #[test]

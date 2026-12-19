@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { DEVICES_HREF, PROFILES_HREF, parseRoute, screenHref, sessionsHref, terminalHref } from "./routes"
-import { agentState, remoteControlState, runsLabel, sessionInfo, sessionsBlocker, suggestName } from "./sessions"
+import { quotaAgent, agentState, remoteControlState, runsLabel, sessionInfo, sessionsBlocker, suggestName } from "./sessions"
 import { capabilitiesJson, profileJson } from "./fixtures"
 import { parseCapabilities, parseProfile, type Machine, type TmuxSession } from "./api"
 
@@ -35,6 +35,16 @@ describe("sessions", () => {
     keep_awake: null,
     remote_control: null,
     ...extra,
+  })
+
+  it("only requests account percentages for the matching running profile", () => {
+    const profile = (program: string, id: number) => parseProfile(profileJson({ id, program, builtin: program, args: [] }))
+    const profiles = [profile("claude", 1), profile("agy", 2), profile("codex", 3)]
+    const agent = (id: number | null) => quotaAgent(session("cc-main", { profile: id }), profiles)
+    expect([agent(null), agent(1), agent(2), agent(3), agent(4)]).toEqual([null, null, "agy", "codex", null])
+    expect(quotaAgent(session("agy", { profile: 2, running: false }), profiles)).toBeNull()
+    profiles[2].env = { CODEX_HOME: "/another" }
+    expect(agent(3)).toBeNull()
   })
 
   it("suggest a free name", () => {
