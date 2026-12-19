@@ -195,53 +195,75 @@
       },
     }
   })()
-  const MIN_PANE_PX = 680
-  const PANE_GAP_PX = 12
-  let maxCols = 1
+  const BookSpine = await import("./BookSpine.html")
+  const { shelf, capacity } = await import("./books")
+  let slotWidth = 0
   let slotObserver = null
   let wideTabs = {}
+  let alongside = []
 
+  const currentMachine = () => active === MACHINES ? selectedId : tabFor(active)?.machine
+  const books = () => {
+    const id = currentMachine()
+    return id ? shelf(id, sessionsByMachine[id]?.sessions ?? [], tabs) : []
+  }
+  // Keep mounted terminals in other groups connected and hidden.
+  const bookTabs = () => [...books(), ...tabs.filter((t) => t.machine !== currentMachine())]
+  const maxCols = () => capacity(slotWidth - 6, books().length)
   const isWide = (key) => !!wideTabs[key]
-  const toggleWide = (key) => {
-    wideTabs = { ...wideTabs, [key]: !wideTabs[key] }
-    if (wideTabs[key] && active !== key) {
-      const tab = tabFor(key)
-      if (tab) focusPane(tab)
-    }
-  }
-
-  const updateCols = (width) => {
-    maxCols = Math.max(1, Math.floor((width + PANE_GAP_PX) / (MIN_PANE_PX + PANE_GAP_PX)))
-  }
-
   const visibleTabKeys = () => {
-    if (isPage(active)) return new Set()
-    const current = tabFor(active)
-    if (!current) return new Set()
-    if (wideTabs[current.key]) return new Set([current.key])
-    const same = tabs.filter((t) => t.machine === current.machine)
-    if (same.length <= maxCols) return new Set(same.map((t) => t.key))
-    const idx = same.findIndex((t) => t.key === current.key)
-    const start = Math.max(0, Math.min(idx, same.length - maxCols))
-    return new Set(same.slice(start, start + maxCols).map((t) => t.key))
+    if (!currentMachine()) return new Set()
+    const keys = new Set(books().map((book) => book.key))
+    const extra = alongside.filter((key) => key !== active && keys.has(key)).slice(0, maxCols() - 1)
+    return new Set([active, ...extra])
   }
-
-  const isTabVisible = (key) => visibleTabKeys().has(key)
   const visibleCount = () => visibleTabKeys().size
-
+  const isTabVisible = (key) => visibleTabKeys().has(key)
+  const canSplit = () => !isWide(active) && visibleCount() < maxCols()
+  const bookLabel = (tab) => tab.key === MACHINES ? machineName(tab.machine) : tabShortLabel(tab)
+  const bookIcon = (tab) => tab.key === MACHINES ? (machineById(tab.machine) ? osKind(machineById(tab.machine)) : "unknown") : tabServiceIcon(tab)
+  const isLeft = (key) => {
+    const list = books()
+    return list.findIndex((book) => book.key === key) < list.findIndex((book) => book.key === active)
+  }
   const focusPane = (tab) => {
     if (active === tab.key) return
+    const keys = visibleTabKeys()
+    alongside = [...keys].filter((key) => key !== tab.key)
     active = tab.key
+    selectedId = tab.machine
     retitle()
-    const href = tabHref(tab)
+    const href = tab.key === MACHINES ? sessionsHref(tab.machine) : tabHref(tab)
     if (window.location.hash !== href) window.history.replaceState(null, "", href)
+  }
+  const toggleWide = (key) => {
+    if (active !== key) focusPane(tabFor(key))
+    wideTabs = { ...wideTabs, [key]: !wideTabs[key] }
+    if (wideTabs[key]) alongside = []
+  }
+  const openBook = (tab, split = false) => {
+    const href = tab.key === MACHINES ? sessionsHref(tab.machine) : tabHref(tab)
+    if (!split) {
+      window.location.hash = href
+      return
+    }
+    if (!canSplit()) return
+    if (!tabFor(tab.key) && tab.key !== MACHINES) {
+      tabs = [...tabs, tab]
+      saveTabs(storage, tabs)
+    }
+    focusPane(tab)
+  }
+  const updateCols = (width) => {
+    slotWidth = width
+    alongside = alongside.slice(0, maxCols() - 1)
   }
 
   $: {
     const keys = visibleTabKeys()
     let added = null
     for (const key of keys) {
-      if (!started[key]) {
+      if (key !== MACHINES && !started[key]) {
         if (!added) added = { ...started }
         added[key] = true
       }
@@ -269,12 +291,18 @@
   })
 
   const bringForward = (key) => {
+    alongside = []
     active = key
+    if (tabFor(key)) selectedId = tabFor(key).machine
     if (!isPage(key) && !started[key]) started = { ...started, [key]: true }
     retitle()
     $tick().then(() => $self(".pill-tab.current")?.scrollIntoView({ block: "nearest", inline: "nearest" }))
   }
 
+  const revealBook = () => $self(".book.focused")?.scrollIntoView({ block: "nearest", inline: "nearest" })
+  $: if (active && slotWidth && currentMachine() && sessionsByMachine[currentMachine()]?.loaded) {
+    $tick().then(revealBook)
+  }
   const go = () => {
     const route = parseRoute(window.location.hash)
     if (route.page === "machines") {
@@ -363,6 +391,7 @@
   }
 
   const closeTab = (tab) => {
+    alongside = alongside.filter((key) => key !== tab.key)
     const next = close(tabs, tab.key, active)
     tabs = next.tabs
     saveTabs(storage, tabs)
@@ -707,11 +736,49 @@
     />
 
     <div class="stage-slot">
-      <main class="stage" :class.stage-terminal="!isPage(active)" :class.stage-multi="visibleCount() > 1">
+      <main class="stage" :class.stage-terminal="!!currentMachine()" :class.stage-multi="visibleCount() > 1">
       <div :if="active === HOST" class="stage-scroll">
         <HostPage :api />
       </div>
-      <div :elseif="active === MACHINES" class="stage-scroll">
+      <div :elseif="active === MACHINES && !selectedId" class="stage-scroll">
+        <MachinesPage :api :machines :loaded :loadError @add="openEditor('new')" @refresh="refreshMachines()" />
+      </div>
+      <div :elseif="active === PROFILES" class="stage-scroll pad">
+        <ProfilesPage :api @changed="refreshProfiles()" />
+      </div>
+      <div :elseif="active === DEVICES" class="stage-scroll pad">
+        <DevicesPage :api :skew @signedout="$emit('signedout')" />
+      </div>
+      <div :elseif="active === SETTINGS || active === TUNNEL" class="stage-scroll pad">
+        <SettingsPage
+          :api
+          :skew
+          :tunnel
+          :initialTab="active === TUNNEL ? 'tunnel' : 'general'"
+          @tunnel-changed="tunnelChanged($event.detail)"
+        />
+      </div>
+      <div
+        :each="tab in bookTabs()"
+        :key="tab.key"
+        class="book"
+        :class.front="isTabVisible(tab.key)"
+        :class.offstage="tab.machine !== currentMachine()"
+        :class.focused="tab.key === active"
+        :class.wide="isWide(tab.key)"
+        :class.left="isLeft(tab.key)"
+      >
+        <BookSpine
+          :if="tab.machine === currentMachine() && !isTabVisible(tab.key)"
+          :label="bookLabel(tab)"
+          :icon="bookIcon(tab)"
+          :machine="tab.key === MACHINES"
+          :running="!!sessionByTab(tab)?.running"
+          :canSplit="canSplit()"
+          @open="openBook(tab)"
+          @split="openBook(tab, true)"
+        />
+        <div :if="tab.key === MACHINES && isTabVisible(tab.key)" class="stage-scroll machine-book" @pointerdown="focusPane(tab)">
         <MachinesPage
           :api
           :machines
@@ -732,31 +799,9 @@
           @ssh="openEditor($event.detail, 'ssh')"
           @deleted="onMachineDeleted($event.detail)"
         />
-      </div>
-      <div :elseif="active === PROFILES" class="stage-scroll pad">
-        <ProfilesPage :api @changed="refreshProfiles()" />
-      </div>
-      <div :elseif="active === DEVICES" class="stage-scroll pad">
-        <DevicesPage :api :skew @signedout="$emit('signedout')" />
-      </div>
-      <div :elseif="active === SETTINGS || active === TUNNEL" class="stage-scroll pad">
-        <SettingsPage
-          :api
-          :skew
-          :tunnel
-          :initialTab="active === TUNNEL ? 'tunnel' : 'general'"
-          @tunnel-changed="tunnelChanged($event.detail)"
-        />
-      </div>
-      <div
-        :each="tab in tabs"
-        :key="tab.key"
-        class="pane"
-        :class.hidden="!isTabVisible(tab.key)"
-        :class.focused="tab.key === active"
-        :class.wide="isWide(tab.key)"
-        @pointerdown="focusPane(tab)"
-      >
+        </div>
+        <div :if="tab.key !== MACHINES && started[tab.key]" class="pane"
+          :class.hidden="!isTabVisible(tab.key)" @pointerdown="focusPane(tab)">
         <Screen
           :if="started[tab.key] && tab.kind === 'screen'"
           :api
@@ -789,6 +834,7 @@
           @toggle-wide="toggleWide(tab.key)"
           @close="closeTab(tab)"
         />
+        </div>
       </div>
       </main>
     </div>
@@ -1228,13 +1274,17 @@
   }
   .stage.stage-terminal {
     background: transparent;
-    border-color: transparent;
+    border: 0;
+    border-radius: 0;
     box-shadow: none;
-    overflow: visible;
+    overflow-x: auto;
     flex-direction: row;
-    justify-content: center;
-    gap: 0.75rem;
+    justify-content: safe center;
+    gap: 8px;
     max-width: 100%;
+    padding: 3px;
+    perspective: 1300px;
+    scrollbar-width: thin;
   }
   .stage-scroll {
     flex: 1;
@@ -1245,28 +1295,48 @@
     padding: 1.5rem;
     max-width: 58rem;
   }
+  .book {
+    display: flex;
+    flex: 0 0 40px;
+    min-width: 40px;
+    min-height: 0;
+    border-radius: .65rem;
+    overflow: hidden;
+    transform-origin: left center;
+    --angle: 65deg;
+  }
+  .book.left { transform-origin: right center; --angle: -65deg; }
+  .book.front {
+    flex-grow: 1;
+    max-width: 960px;
+    min-width: min(620px, 85%);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-sm);
+  }
+  .book.wide.front { max-width: 100%; }
+  .book.offstage, .pane.hidden { display: none; }
+  .machine-book { min-width: 0; background: var(--surface); }
   .pane {
     flex: 1;
     min-width: 0;
     min-height: 0;
-    max-width: 960px;
     display: flex;
     flex-direction: column;
     background: var(--term-bg);
-    border-radius: var(--radius-lg);
-    box-shadow: var(--shadow-md);
-    outline: 2px solid transparent;
     overflow: hidden;
-    transition: outline-color 0.14s ease;
   }
-  .pane.wide {
-    max-width: 100%;
+  .stage.stage-multi .book.focused { outline: 2px solid var(--indigo); }
+  @media (prefers-reduced-motion: no-preference) {
+    .book.front { animation: unfold .32s ease-out; }
+    .book:not(.front) { animation: fold .32s ease-out; }
   }
-  .stage.stage-multi .pane.focused {
-    outline-color: var(--indigo);
+  @keyframes unfold {
+    from { transform: rotateY(var(--angle)) scaleX(.24); opacity: .4; }
+    to { transform: rotateY(0); opacity: 1; }
   }
-  .pane.hidden {
-    display: none;
+  @keyframes fold {
+    from { transform: rotateY(var(--angle)) scaleX(3); opacity: .35; }
+    to { transform: rotateY(0); }
   }
   @media (prefers-reduced-motion: reduce) {
     .bar-left {
