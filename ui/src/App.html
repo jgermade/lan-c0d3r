@@ -298,9 +298,10 @@
     if (tabFor(key)) selectedId = tabFor(key).machine
     if (!isPage(key) && !started[key]) started = { ...started, [key]: true }
     retitle()
-    $tick().then(() => $self(".pill-tab.current")?.scrollIntoView({ block: "nearest", inline: "nearest" }))
+    $tick().then(revealTab)
   }
 
+  const revealTab = () => $self(".pill-tab.current")?.scrollIntoView({ block: "nearest", inline: "nearest" })
   const revealBook = () => $self(".book.focused")?.scrollIntoView({ block: "nearest", inline: "nearest" })
   $: if (active && slotWidth && currentMachine() && sessionsByMachine[currentMachine()]?.loaded) {
     $tick().then(revealBook)
@@ -596,8 +597,9 @@
             :aria-current="tab.key === active ? 'page' : null"
             :title="isSpine(tab) ? spineTitle(tab) : tabTitle(tab, group.name, toneFor(tab.key))"
             :aria-label="isSpine(tab) ? 'Open ' + spineTitle(tab) : null"
+            @transitionend="$event.propertyName === 'grid-template-columns' && tab.key === active && revealTab()"
           >
-            <svg :if="isSpine(tab)" class="spine-mark" viewBox="0 0 12 12" fill="none"
+            <svg class="spine-mark" viewBox="0 0 12 12" fill="none"
               stroke="currentColor" stroke-width="1.5" aria-hidden="true">
               <path :if="tabServiceIcon(tab) === 'shell'" d="M4 2l4 4-4 4" />
               <path :elseif="tabServiceIcon(tab) === 'agy'" fill="#67e8cb" stroke="none" d="M6 1 11 10H1Z" />
@@ -606,24 +608,27 @@
               <path :elseif="tabServiceIcon(tab) === 'screen'" d="M1 2h10v7H1zM4 11h4" />
               <circle :else cx="6" cy="6" r="3.5" />
             </svg>
-            <span :else class="tab-icon" aria-hidden="true">
-              <svg :if="tabServiceIcon(tab) === 'screen'" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-                <rect x="2.5" y="3.5" width="15" height="10.5" rx="2" />
-                <path d="M7 17h6M10 14v3" />
-              </svg>
-              <svg :elseif="tabServiceIcon(tab) === 'shell'" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M5 7l4 3-4 3M11 14h4" />
-              </svg>
-              <ToolIcon :else :name="tabServiceIcon(tab)" />
-              <span :if="tab.kind !== 'screen'" class="tab-sub-icon" title="tmux">
-                <ToolIcon name="tmux" />
+            <span class="tab-details">
+              <span class="tab-icon" aria-hidden="true">
+                <svg :if="tabServiceIcon(tab) === 'screen'" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="2.5" y="3.5" width="15" height="10.5" rx="2" />
+                  <path d="M7 17h6M10 14v3" />
+                </svg>
+                <svg :elseif="tabServiceIcon(tab) === 'shell'" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M5 7l4 3-4 3M11 14h4" />
+                </svg>
+                <ToolIcon :else :name="tabServiceIcon(tab)" />
+                <span :if="tab.kind !== 'screen'" class="tab-sub-icon" title="tmux">
+                  <ToolIcon name="tmux" />
+                </span>
               </span>
+              <span class="label">{{ tabShortLabel(tab) }}</span>
+              <span class="dot" :data-tone="toneFor(tab.key)"></span>
             </span>
-            <span class="label">{{ tabShortLabel(tab) }}</span>
-            <span class="dot" :data-tone="isSpine(tab) ? (sessionByTab(tab)?.running ? 'open' : 'idle') : toneFor(tab.key)"></span>
+            <span class="dot spine-dot" aria-hidden="true" :data-tone="sessionByTab(tab)?.running ? 'open' : 'idle'"></span>
           </a>
           <button
-            :if="!isSpine(tab)"
+            :disabled="isSpine(tab)"
             type="button"
             class="close"
             :aria-label="`Close ${tab.session}`"
@@ -1031,7 +1036,7 @@
     font-size: 0.8125rem;
     font-weight: 500;
     white-space: nowrap;
-    transition: background-color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+    position: relative;
   }
   .pill-tab:hover:not(.current) {
     background: var(--surface-subtle);
@@ -1047,27 +1052,31 @@
     box-shadow: var(--tab-active-shadow);
   }
   .pill-tab a {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.4375rem;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    min-width: .75rem;
+    height: 100%;
     color: inherit;
     text-decoration: none;
-    padding: 0 0.25rem 0 0.75rem;
-    height: 100%;
-    min-width: 0;
+    cursor: pointer;
   }
+  .tab-details {
+    display: flex;
+    align-items: center;
+    gap: .4375rem;
+    overflow: hidden;
+  }
+  .tab-details .tab-icon { margin-left: .75rem; }
+  .tab-details .dot { margin-right: .25rem; }
   .pill-tab .label {
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .pill-tab.tab-spine {
-    width: .75rem;
     height: 2rem;
     margin-inline: .0625rem;
     opacity: .65;
-    transition: opacity .14s ease, background-color .14s ease;
     border-radius: .225rem;
-    justify-content: center;
     background: #1b2537;
     color: #eef2ff;
     border: 0;
@@ -1076,17 +1085,39 @@
     opacity: 1;
     background: #354566;
   }
-  .tab-spine a {
-    flex: 0 0 1.25rem;
-    padding: .125rem 0 .25rem;
-    flex-direction: column;
-    justify-content: space-between;
-    gap: 0;
-    cursor: pointer;
+  /* Keep the same link as the intrinsic label width expands and collapses. */
+  .tab-spine a { grid-template-columns: minmax(0, 0fr); }
+  .tab-spine a::after { content: ""; position: absolute; inset: 0 -.25rem; }
+  .tab-spine .tab-details, .tab-spine .close { opacity: 0; }
+  .tab-spine .close {
+    width: 0;
+    margin-right: 0;
+    visibility: hidden;
+    overflow: hidden;
   }
-  .spine-mark { width: .625rem; height: .625rem; }
-  .tab-spine .label { display: none; }
-  .tab-spine .dot { width: .25rem; height: .25rem; }
+  .spine-mark, .spine-dot {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    opacity: 0;
+    pointer-events: none;
+  }
+  .spine-mark { top: .125rem; width: .625rem; height: .625rem; }
+  .dot.spine-dot { bottom: .25rem; width: .25rem; height: .25rem; }
+  .tab-spine .spine-mark, .tab-spine .spine-dot { opacity: 1; }
+  @media (prefers-reduced-motion: no-preference) {
+    .pill-tab {
+      --morph: .24s cubic-bezier(.4, 0, .2, 1);
+      transition: height var(--morph), border-radius var(--morph), opacity .14s,
+        background-color .14s, border-color .14s, box-shadow .14s;
+    }
+    .pill-tab a { transition: grid-template-columns var(--morph); }
+    .pill-tab .close { transition: width var(--morph), margin-right var(--morph), opacity .1s .1s; }
+    .tab-details, .spine-mark, .spine-dot { transition: opacity .14s; }
+    .pill-tab:not(.tab-spine) .tab-details, .tab-spine .spine-mark, .tab-spine .spine-dot {
+      transition-delay: .06s;
+    }
+  }
   .dot {
     width: 0.4375rem;
     height: 0.4375rem;
@@ -1100,6 +1131,7 @@
   .pill-tab.current .dot[data-tone="open"] { background: #4ade80; }
   .close {
     display: grid;
+    overflow: hidden;
     place-items: center;
     width: 1.5rem;
     height: 1.5rem;
