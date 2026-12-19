@@ -1061,14 +1061,18 @@
     text-overflow: ellipsis;
   }
   .pill-tab.tab-spine {
-    width: .875rem;
+    width: .75rem;
+    margin-inline: .0625rem;
+    opacity: .65;
+    transition: opacity .14s ease, background-color .14s ease, border-color .14s ease;
     border-radius: .225rem;
     justify-content: center;
     background: #1b2537;
     color: #eef2ff;
     border-color: #111827;
   }
-  .pill-tab.tab-spine:hover, .tab-spine:focus-within {
+  .pill-tab.tab-spine:is(:hover, :focus-within) {
+    opacity: 1;
     background: #354566;
     border-color: var(--indigo);
   }
