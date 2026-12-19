@@ -1,6 +1,6 @@
 [package]
 name = "lan-c0d3r"
-version = "0.0.4"
+version = "0.0.5"
 description = "Manage the coding-agent machines of a LAN from one small gateway"
 edition.workspace = true
 rust-version.workspace = true
