@@ -180,7 +180,6 @@
               </svg>
             </span>
             <span class="choice-title">Shell</span>
-            <span class="choice-sub">Login shell</span>
           </label>
           <label
             :each="profile in profiles"
@@ -203,7 +202,6 @@
             </span>
             <span class="choice-title">{{ profile.name }}</span>
             <span :if="missingProgram(profile, capabilities())" class="choice-badge">not installed</span>
-            <span :else class="choice-sub mono">{{ profile.program }}</span>
           </label>
         </div>
       </fieldset>
@@ -431,15 +429,6 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .choice-sub {
-    font-size: 0.6875rem;
-    color: var(--ink-3);
-    line-height: 1.2;
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
   .environment-grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -516,9 +505,6 @@
     }
     .choice-title {
       font-size: 0.75rem;
-    }
-    .choice-sub {
-      font-size: 0.625rem;
     }
   }
   small {
