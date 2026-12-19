@@ -470,7 +470,7 @@
 <div class="shell">
   <header class="topbar">
     <div class="bar-left">
-      <a class="brand" href="#/" aria-label="lan-c0d3r" title="Host overview">
+      <a class="brand" href="#/" aria-label="lan-c0d3r" title="Host overview" :aria-current="active === HOST ? 'page' : null">
         <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
           <rect width="32" height="32" rx="8" fill="#131924" />
           <path d="M8.5 11l6 5-6 5M16.5 22h7" fill="none" stroke="#a3e635" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
@@ -811,6 +811,11 @@
     width: 2rem;
     height: 2rem;
     flex: none;
+  }
+  .brand[aria-current="page"] .logo {
+    border-radius: 0.5rem;
+    outline: 2px solid var(--indigo);
+    outline-offset: 2px;
   }
   .term-tabs {
     flex: 0 1 auto;
