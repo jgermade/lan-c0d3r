@@ -1,5 +1,12 @@
 import { expect, it } from "vitest"
-import { capacity, leftOfPanels, shelf } from "./books"
+import { capacity, leftOfPanels, shelf, shelfTabs } from "./books"
+
+it("mirrors the spine order beside open tabs without duplicating the machine button", () => {
+  const books = shelf(1, ["a", "b", "c", "d"].map(name => ({ name })), [])
+  const visible = new Set(["1/d", "1/a"])
+  expect(shelfTabs(books, visible, false).map(t => t.session)).toEqual(["a", "b", "c", "d"])
+  expect(shelfTabs(books, visible, true).map(t => t.session)).toEqual(["b", "a", "d", "c"])
+})
 
 it("keeps the open panels together and the outer spines in order", () => {
   const books = shelf(1, ["a", "b", "c", "d", "e"].map(name => ({ name })), [])

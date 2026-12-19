@@ -31,6 +31,19 @@ export function shelf(machine: number, sessions: Pick<TmuxSession, "name">[], ta
   return [...books.values()]
 }
 
+/** The machine already has its own button. Mirror the remaining books in visual order. */
+export function shelfTabs(books: Tab[], visible: Set<string>, edges: boolean) {
+  const tabs = books.filter(tab => tab.key !== MACHINES)
+  if (!edges || visible.size < 2) return tabs
+  const left: Tab[] = [], front: Tab[] = [], right: Tab[] = []
+  for (const tab of tabs) {
+    if (visible.has(tab.key)) front.push(tab)
+    else if (leftOfPanels(books, visible, tab.key)) left.push(tab)
+    else right.push(tab)
+  }
+  return [...left, ...front, ...right]
+}
+
 /** Reserve the width of every closed spine before allowing another open book. */
 export function capacity(width: number, count: number) {
   const gap = 8

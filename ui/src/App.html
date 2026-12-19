@@ -196,7 +196,7 @@
     }
   })()
   const BookSpine = await import("./BookSpine.html")
-  const { shelf, capacity, edgeSpines, leftOfPanels } = await import("./books")
+  const { shelf, shelfTabs, capacity, edgeSpines, leftOfPanels } = await import("./books")
   let atEdges = edgeSpines()
   let slotWidth = 0
   let slotObserver = null
@@ -513,7 +513,16 @@
       }
       group.tabs.push(tab)
     }
+    const current = byMachine.get(currentMachine())
+    if (current) current.tabs = shelfTabs(books(), visibleTabKeys(), atEdges)
     return groups
+  }
+
+  const isSpine = (tab) => tab.machine === currentMachine() && !isTabVisible(tab.key)
+  const spineTitle = (tab) => {
+    const session = sessionByTab(tab)
+    const status = session ? (session.running ? "Running" : "Standby") : ""
+    return tabLabel(tab) + (status ? " · " + status : "")
   }
 
   const tabShortLabel = (tab) => (tab.kind === "screen" ? "screen" : tab.session)
@@ -578,13 +587,15 @@
           :each="tab in group.tabs"
           :key="tab.key"
           class="pill-tab"
+          :class.tab-spine="isSpine(tab)"
           :class.current="tab.key === active"
           :class.visible="tab.key !== active && isTabVisible(tab.key)"
         >
           <a
             :href="tabHref(tab)"
             :aria-current="tab.key === active ? 'page' : null"
-            :title="tabTitle(tab, group.name, toneFor(tab.key))"
+            :title="isSpine(tab) ? spineTitle(tab) : tabTitle(tab, group.name, toneFor(tab.key))"
+            :aria-label="isSpine(tab) ? 'Open ' + spineTitle(tab) : null"
           >
             <span class="tab-icon" aria-hidden="true">
               <svg :if="tabServiceIcon(tab) === 'screen'" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
@@ -600,9 +611,10 @@
               </span>
             </span>
             <span class="label">{{ tabShortLabel(tab) }}</span>
-            <span class="dot" :data-tone="toneFor(tab.key)"></span>
+            <span class="dot" :data-tone="isSpine(tab) ? (sessionByTab(tab)?.running ? 'open' : 'idle') : toneFor(tab.key)"></span>
           </a>
           <button
+            :if="!isSpine(tab)"
             type="button"
             class="close"
             :aria-label="`Close ${tab.session}`"
@@ -1039,6 +1051,27 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  .pill-tab.tab-spine {
+    width: 1.5rem;
+    border-radius: .4rem;
+    background: #1b2537;
+    color: #eef2ff;
+    border-color: #111827;
+  }
+  .pill-tab.tab-spine:hover, .tab-spine:focus-within {
+    background: #354566;
+    border-color: var(--indigo);
+  }
+  .tab-spine a {
+    width: 100%;
+    padding: 0;
+    flex-direction: column;
+    justify-content: center;
+    gap: .1875rem;
+    cursor: pointer;
+  }
+  .tab-spine .label, .tab-spine .tab-sub-icon { display: none; }
+  .tab-spine .dot { width: .3125rem; height: .3125rem; }
   .dot {
     width: 0.4375rem;
     height: 0.4375rem;
