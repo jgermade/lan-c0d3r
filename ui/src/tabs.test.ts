@@ -66,6 +66,12 @@ describe("tabs", () => {
     expect(close([tab(1, "a")], "1/a", "1/a")).toEqual({ tabs: [], active: MACHINES })
   })
 
+  it("keeps a visible neighbor when another machine has the next tab", () => {
+    const tabs = [tab(1, "a"), tab(1, "b"), tab(2, "c")]
+    expect(close(tabs, "1/b", "1/b", ["1/a"]).active).toBe("1/a")
+    expect(close(tabs, "1/b", "1/b", [MACHINES]).active).toBe(MACHINES)
+  })
+
   it("leave the front alone when another tab closes", () => {
     const tabs = [tab(1, "a"), tab(1, "b")]
     expect(close(tabs, "1/a", "1/b")).toEqual({ tabs: [tab(1, "b")], active: "1/b" })

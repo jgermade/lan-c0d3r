@@ -35,8 +35,6 @@
     }
   }
 
-  const titleLabel = () => (machineName ? `${machineName}@${session}` : session)
-
   await $mounted()
 
   let gone = false
@@ -81,7 +79,7 @@
           <ToolIcon name="tmux" />
         </span>
       </span>
-      <span class="title">{{ titleLabel() }}</span>
+      <span class="title">{{ session }}<span :if="machineName" class="host">@{{ machineName }}</span></span>
       <span :if="platform" class="platform">— {{ platform }}</span>
       <span class="sep" aria-hidden="true">·</span>
       <span class="conn-pill" :data-tone="badge(state).tone">
@@ -203,9 +201,12 @@
   }
   .title {
     color: #f1f5f9;
+    overflow: hidden;
+    text-overflow: ellipsis;
     font-weight: 500;
     white-space: nowrap;
   }
+  .host { color: #94a3b8; font-weight: 400; }
   .platform {
     color: #94a3b8;
     white-space: nowrap;
