@@ -22,9 +22,18 @@ import {
   sshView,
   tmuxCommand,
   toolSummary,
+  toolGroups,
   toolViews,
   versionNumber,
 } from "./machines"
+
+it("keeps unavailable runners with the other runners in a stable order", () => {
+  const groups = toolGroups(parseCapabilities(capabilitiesJson())!)
+  expect(groups.map((group) => group.tools.map((tool) => tool.name))).toEqual([
+    ["shell", "agy", "claude", "codex"],
+    ["tmux", "colima", "docker", "kiri"],
+  ])
+})
 
 const jsonResponse = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })

@@ -4,9 +4,13 @@
   const ToolIcon = await import("./ToolIcon.html")
   const { copyText } = await import("./clipboard")
   const { afterDialogClose, wireLightDismiss } = await import("./dialog")
-  const { canInstallTmux, platformLabel, tmuxCommand, toolViews } = await import("./machines")
+  const { canInstallTmux, platformLabel, tmuxCommand, toolGroups } = await import("./machines")
 
   const DESCRIPTIONS = {
+    shell: {
+      role: "Session runner",
+      summary: "Start an interactive login shell in a persistent tmux session.",
+    },
     tmux: {
       role: "Required for sessions",
       required: true,
@@ -51,8 +55,8 @@
   let copied = ""
 
   const cap = () => machine?.ssh?.capabilities ?? null
-  const view = () => (cap() ? toolViews(cap()).find((t) => t.name === toolName) ?? null : null)
-  const raw = () => cap()?.tools?.[toolName] ?? null
+  const view = () => (cap() ? toolGroups(cap()).flatMap((group) => group.tools).find((t) => t.name === toolName) ?? null : null)
+  const raw = () => toolName === "shell" ? { path: cap()?.shell } : cap()?.tools?.[toolName] ?? null
   const meta = () =>
     DESCRIPTIONS[toolName] ?? { role: "Tool", required: false, summary: "Detected over SSH on this machine." }
 
@@ -128,7 +132,7 @@
 
   const startTarget = () => {
     if (!view()?.found || !canStart) return null
-    if (toolName === "tmux") {
+    if (toolName === "shell") {
       return { profile: null, folder: "~/c0d3r", label: "sh:~/c0d3r" }
     }
     if (toolName === "claude" || toolName === "agy" || toolName === "codex") {
@@ -137,7 +141,7 @@
         profiles.find((p) => p.program === toolName) ??
         null
       if (!profile) return null
-      const prefix = toolName === "claude" ? "cc" : toolName === "agy" ? "ag" : "co"
+      const prefix = toolName === "claude" ? "cc" : toolName === "agy" ? "ag" : "cx"
       const folder = profile.folder || "~/c0d3r"
       return { profile, folder, label: `${prefix}:${folder}` }
     }
@@ -191,11 +195,11 @@
         <dt>Machine</dt>
         <dd>{{ machine.name }} <span class="muted">· {{ platformLabel(cap()) }}</span></dd>
       </div>
-      <div class="fact-row">
+      <div :if="toolName !== 'shell'" class="fact-row">
         <dt>Requirement</dt>
         <dd>{{ meta().required ? "Required — sessions need tmux" : "Optional" }}</dd>
       </div>
-      <div :if="view().found" class="fact-row">
+      <div :if="view().found && toolName !== 'shell'" class="fact-row">
         <dt>Version</dt>
         <dd class="mono">{{ raw()?.version || view().detail || "Unknown" }}</dd>
       </div>

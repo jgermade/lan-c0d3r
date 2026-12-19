@@ -16,13 +16,12 @@
     macHint,
     machineColor,
     platformLabel,
-    sleepBlocker,
     sshTarget,
     sshView,
     statusDetail,
     statusView,
     tmuxCommand,
-    toolViews,
+    toolGroups,
     wakeBlocker,
   } = await import("./machines")
 
@@ -33,24 +32,16 @@
   let logHidden = {}
 
   let lastSelectedId = selectedId
-  let lastRequestedTool = null
   $: if (selectedId !== lastSelectedId) {
     lastSelectedId = selectedId
     selectedTool = null
   }
-  $: if (requestedTool && requestedTool !== lastRequestedTool) {
-    lastRequestedTool = requestedTool
-    if (requestedTool.machineId === selectedId) selectedTool = requestedTool.name
+  $: if (requestedTool && requestedTool.machineId === selectedId) {
+    selectedTool = requestedTool.name
+    $emit("tool-consumed")
   }
 
   const selected = () => machines.find((m) => m.id === selectedId) ?? machines[0] ?? null
-
-  const sortedTools = (machine) => {
-    const cap = machine.ssh.capabilities
-    if (!cap) return []
-    const all = toolViews(cap)
-    return [...all.filter((t) => t.found), ...all.filter((t) => !t.found)]
-  }
 
   // Auto-open log panel while a tmux install is running (e.g. after reload),
   // unless the user explicitly hid it.
@@ -112,20 +103,6 @@
       $emit("replace", updated)
       say(`${machine.name}: MAC address set to ${mac}.`)
     })
-
-  const sleep = async (machine) => {
-    const ok = await confirmDialog({
-      title: `Put ${machine.name} to sleep?`,
-      message: "What runs on it pauses until it wakes.",
-      confirmLabel: "Sleep",
-    })
-    if (!ok) return
-    return track(machine, "sleep", async () => {
-      await api.sleepMachine(machine.id)
-      say(`${machine.name} is going to sleep.`)
-      $emit("refresh")
-    })
-  }
 
   const missingTmux = (machine) =>
     machine.ssh.state === "ready" && !!machine.ssh.capabilities && !machine.ssh.capabilities.tools.tmux
@@ -238,6 +215,18 @@
         <div class="identity">
           <h1 class="name">{{ selected().name }}</h1>
           <code class="target">{{ sshTarget(selected()) }}</code>
+          <a
+            :if="selected().ssh.state === 'ready' && selected().status.state === 'online'"
+            class="btn btn-sm"
+            :href="screenHref(selected().id)"
+            title="Open the machine's desktop (noVNC over SSH)"
+          >
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="2.5" y="3.5" width="15" height="10.5" rx="2" />
+              <path d="M7 17h6M10 14v3" />
+            </svg>
+            Screen
+          </a>
         </div>
 
         <div class="facts">
@@ -264,22 +253,6 @@
             </svg>
             {{ statusDetail(selected().status, now) }}
           </span>
-        </div>
-
-        <div :if="selected().ssh.capabilities" class="tools">
-          <button
-            :each="tool in sortedTools(selected())"
-            :key="tool.name"
-            type="button"
-            class="tool"
-            :class="tool.found ? 'found' : 'missing'"
-            :title="tool.found ? `${tool.label}${tool.detail ? ' ' + tool.detail : ''} (${tool.title})` : `${tool.label} — not installed`"
-            @click="selectedTool = tool.name"
-          >
-            <ToolIcon :name="tool.name" :muted="!tool.found" />
-            <span>{{ tool.label }}</span>
-            <span :if="tool.found && tool.detail" class="tool-ver">{{ tool.detail }}</span>
-          </button>
         </div>
       </div>
 
@@ -317,18 +290,6 @@
             </svg>
             Set up SSH
           </button>
-          <a
-            :elseif="selected().status.state === 'online'"
-            class="btn btn-sm"
-            :href="screenHref(selected().id)"
-            title="Open the machine's desktop (noVNC over SSH)"
-          >
-            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="2.5" y="3.5" width="15" height="10.5" rx="2" />
-              <path d="M7 17h6M10 14v3" />
-            </svg>
-            Screen
-          </a>
           <button
             type="button"
             class="btn btn-sm"
@@ -344,18 +305,6 @@
           <button
             type="button"
             class="btn btn-sm"
-            :disabled="cardBusy(selected()) || !!sleepBlocker(selected())"
-            :title="sleepBlocker(selected()) || 'Put the machine to sleep over SSH'"
-            @click="sleep(selected())"
-          >
-            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M15.5 11.8A6 6 0 018.2 4.5a6 6 0 107.3 7.3z" />
-            </svg>
-            {{ busy[selected().id] === "sleep" ? "Sleeping…" : "Sleep" }}
-          </button>
-          <button
-            type="button"
-            class="btn btn-sm"
             :disabled="cardBusy(selected())"
             :title="selected().ssh.state === 'ready' ? 'Check that it answers, and what it has installed' : 'Check that it answers'"
             @click="check(selected())"
@@ -367,6 +316,24 @@
           </button>
         </div>
       </div>
+    </div>
+
+    <div :if="selected().ssh.capabilities" class="tool-groups">
+        <div :each="group in toolGroups(selected().ssh.capabilities)" :key="group.label" role="group" :aria-label="group.label" class="tools">
+          <button
+            :each="tool in group.tools"
+            :key="tool.name"
+            type="button"
+            class="tool"
+            :class="tool.found ? 'found' : 'missing'"
+            :title="tool.found ? `${tool.label}${tool.detail ? ' ' + tool.detail : ''} (${tool.title})` : `${tool.label} — not installed`"
+            @click="selectedTool = tool.name"
+          >
+            <ToolIcon :name="tool.name" :muted="!tool.found" />
+            <span>{{ tool.label }}</span>
+            <span :if="tool.found && tool.detail" class="tool-ver">{{ tool.detail }}</span>
+          </button>
+        </div>
     </div>
 
     <div :if="missingTmux(selected())" class="callout warn">
@@ -485,7 +452,7 @@
   }
   .identity {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     flex-wrap: wrap;
     gap: 0.375rem 0.625rem;
   }
@@ -532,11 +499,15 @@
   .fact.warn-text svg { color: var(--warn-dot); }
   .fact.probe { color: var(--ink-3); }
   .sep { opacity: 0.5; }
+  .tool-groups {
+    display: grid;
+    gap: .5rem;
+    margin-top: .875rem;
+  }
   .tools {
     display: flex;
     flex-wrap: wrap;
     gap: 0.375rem;
-    margin-top: 0.875rem;
   }
   .tool {
     display: inline-flex;
@@ -550,7 +521,7 @@
     cursor: pointer;
     transition: background-color 0.14s ease, border-color 0.14s ease, transform 0.08s ease;
   }
-  .tool:hover {
+  .tools .tool:hover, .tools .tool:focus-visible {
     background: var(--surface-hover);
     border-color: var(--indigo-border);
   }
