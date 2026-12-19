@@ -1,7 +1,8 @@
 //! Agent profiles: how to start an agent in a tmux session.
 //!
 //! Profiles are data, not code (the agents' flags change faster than
-//! releases), with built-in ones for Claude Code and the Antigravity CLI.
+//! releases), with built-in ones for Claude Code, the Antigravity CLI and
+//! Codex CLI.
 //! Every field is checked before it is stored, and reaches the machine only
 //! as a quoted argument (STACK.md, security invariant 11): the agent's
 //! command is an argument list that tmux runs without a shell.
@@ -19,12 +20,12 @@ use crate::machines::FieldError;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Profile {
     pub id: i64,
-    /// `claude` or `agy` for a built-in profile, which can be reset but not
-    /// deleted.
+    /// `claude`, `agy` or `codex` for a built-in profile, which can be reset
+    /// but not deleted.
     pub builtin: Option<String>,
     pub name: String,
     /// An absolute path, or a command name the login shell finds. `claude`
-    /// and `agy` run the path detection found.
+    /// `agy` and `codex` run the path detection found.
     pub program: String,
     /// `{session}` and `{machine}` stand for the session's and the machine's
     /// names.
@@ -73,7 +74,7 @@ const MAX_VALUE: usize = 1000;
 const MAX_HINT: usize = 1000;
 const PLACEHOLDERS: [&str; 2] = ["{session}", "{machine}"];
 /// Tools detection finds by name: a profile naming one runs its path.
-const DETECTED: [&str; 2] = ["claude", "agy"];
+const DETECTED: [&str; 3] = ["claude", "agy", "codex"];
 /// Login shells that read `-l -c SCRIPT PROGRAM ARGS…` the POSIX way; any
 /// other shell is replaced by `/bin/sh`.
 const POSIX_SHELLS: [&str; 6] = ["sh", "bash", "zsh", "ksh", "dash", "mksh"];
@@ -233,7 +234,7 @@ fn unknown_placeholder(arg: &str) -> Option<String> {
 }
 
 /// The built-in profiles, by key.
-pub const BUILTINS: [&str; 2] = ["claude", "agy"];
+pub const BUILTINS: [&str; 3] = ["claude", "agy", "codex"];
 
 pub fn builtin(key: &str) -> Option<ProfileFields> {
     let fields = match key {
@@ -268,6 +269,21 @@ pub fn builtin(key: &str) -> Option<ProfileFields> {
                 .into(),
             remote_hint: "agy prints a link to this conversation when Remote Control is on: \
                           open it from Links, or find the machine in the Antigravity app."
+                .into(),
+        },
+        "codex" => ProfileFields {
+            name: "Codex CLI".into(),
+            program: "codex".into(),
+            args: vec![],
+            folder: DEFAULT_FOLDER.into(),
+            env: BTreeMap::new(),
+            keep_awake: true,
+            login_hint: "The first time, Codex CLI asks you to sign in. Complete the browser \
+                         flow it opens (its link is in Links), or run `codex login` in the \
+                         terminal. lan-c0d3r never receives or stores its credentials."
+                .into(),
+            remote_hint: "Codex CLI stays in this tmux session: reconnect from this browser \
+                          terminal to continue the same conversation."
                 .into(),
         },
         _ => return None,
@@ -521,7 +537,7 @@ impl Awake {
 /// Why an agent cannot start on a machine.
 #[derive(Debug, PartialEq, Eq)]
 pub enum LaunchError {
-    /// The profile runs `claude` or `agy`, and detection did not find it.
+    /// The profile runs `claude`, `agy` or `codex`, and detection did not find it.
     NotFound(String),
 }
 
@@ -725,7 +741,9 @@ pub fn launch(
     } else if DETECTED.contains(&profile.program.as_str()) {
         let tool = match profile.program.as_str() {
             "claude" => capabilities.tools.claude.as_ref(),
-            _ => capabilities.tools.agy.as_ref(),
+            "agy" => capabilities.tools.agy.as_ref(),
+            "codex" => capabilities.tools.codex.as_ref(),
+            _ => unreachable!("only detected programs reach this branch"),
         };
         tool.map(|tool| tool.path.clone())
             .ok_or_else(|| LaunchError::NotFound(profile.program.clone()))?
@@ -1021,6 +1039,10 @@ mod tests {
                     path: "/Users/coder/.local/bin/claude".into(),
                     version: None,
                 }),
+                codex: Some(Tool {
+                    path: "/Users/coder/.local/bin/codex".into(),
+                    version: None,
+                }),
                 ..Default::default()
             },
             ..Default::default()
@@ -1088,8 +1110,13 @@ mod tests {
 
         let launched = launch(&profile("codex"), "mini", "w", &mac()).unwrap();
         assert_eq!(
-            launched.argv[6], "codex",
-            "a plain name is for the login shell to find"
+            launched.argv[6], "/Users/coder/.local/bin/codex",
+            "a detected agent uses the path detection found"
+        );
+        let launched = launch(&profile("custom-agent"), "mini", "w", &mac()).unwrap();
+        assert_eq!(
+            launched.argv[6], "custom-agent",
+            "a custom plain name is for the login shell to find"
         );
         let launched = launch(&profile("/opt/x/agent"), "mini", "w", &mac()).unwrap();
         assert_eq!(launched.argv[6], "/opt/x/agent");
@@ -1123,7 +1150,7 @@ mod tests {
         let profiles = db.list_profiles().await.unwrap();
         assert_eq!(
             profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
-            ["Antigravity CLI", "Claude Code"]
+            ["Antigravity CLI", "Claude Code", "Codex CLI"]
         );
         let claude = profiles.iter().find(|p| p.program == "claude").unwrap();
         assert_eq!(db.delete_profile(claude.id).await.unwrap(), Some(false));
@@ -1154,7 +1181,7 @@ mod tests {
         db.call(|connection| add_missing_builtins(connection))
             .await
             .unwrap();
-        assert_eq!(db.list_profiles().await.unwrap().len(), 2);
+        assert_eq!(db.list_profiles().await.unwrap().len(), 3);
     }
 
     #[tokio::test]
@@ -1181,7 +1208,12 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            ["Antigravity CLI (2)", "Claude Code", "Antigravity CLI"]
+            [
+                "Antigravity CLI (2)",
+                "Claude Code",
+                "Codex CLI",
+                "Antigravity CLI"
+            ]
         );
     }
 

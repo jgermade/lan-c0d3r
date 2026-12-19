@@ -24,6 +24,11 @@
       summary:
         "Lightweight container runtime for macOS and Linux. Provides the Docker-compatible engine used for containerized sessions.",
     },
+    kiri: {
+      role: "Container runtime",
+      required: false,
+      summary: "Kiri provides a Docker-compatible container runtime for isolated coding-agent environments.",
+    },
     claude: {
       role: "Coding agent",
       required: false,
@@ -33,6 +38,11 @@
       role: "Coding agent",
       required: false,
       summary: "Google's Antigravity CLI (agy). Launch interactive coding-agent sessions using the Antigravity profile.",
+    },
+    codex: {
+      role: "Coding agent",
+      required: false,
+      summary: "OpenAI's Codex CLI. Launch interactive coding-agent sessions using the Codex CLI profile.",
     },
   }
 
@@ -77,8 +87,11 @@
     if (toolName === "colima" && view()?.found && c.colima_running === false) {
       return "Colima is installed but currently stopped. Start it with colima start on the machine."
     }
-    if (toolName === "agy" && !installCommand()) {
-      return "Install Antigravity CLI on the machine and make sure agy is on the login shell PATH, then re-run detection."
+    if ((toolName === "agy" || toolName === "codex") && !installCommand()) {
+      return `Install ${toolName === "agy" ? "Antigravity CLI" : "Codex CLI"} on the machine and make sure ${toolName} is on the login shell PATH, then re-run detection.`
+    }
+    if (toolName === "kiri" && !installCommand()) {
+      return "Install Kiri using its official instructions as the machine's user, then make sure kiri is on the login shell PATH and detect again."
     }
     if ((toolName === "docker" || toolName === "colima") && !installCommand()) {
       return "Install it using your distribution's package manager or official release, then re-run detection."
@@ -118,13 +131,13 @@
     if (toolName === "tmux") {
       return { profile: null, folder: "~/c0d3r", label: "sh:~/c0d3r" }
     }
-    if (toolName === "claude" || toolName === "agy") {
+    if (toolName === "claude" || toolName === "agy" || toolName === "codex") {
       const profile =
         profiles.find((p) => p.builtin === toolName) ??
         profiles.find((p) => p.program === toolName) ??
         null
       if (!profile) return null
-      const prefix = toolName === "claude" ? "cc" : "ag"
+      const prefix = toolName === "claude" ? "cc" : toolName === "agy" ? "ag" : "co"
       const folder = profile.folder || "~/c0d3r"
       return { profile, folder, label: `${prefix}:${folder}` }
     }

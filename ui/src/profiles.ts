@@ -123,7 +123,7 @@ export function inputFromProfileForm(form: ProfileForm): ProfileFormResult {
 }
 
 /** The tools detection looks for: a profile naming one runs the path it found. */
-const DETECTED = ["claude", "agy"] as const
+const DETECTED = ["claude", "agy", "codex"] as const
 
 /** The detected tool `profile` runs when the machine lacks it, else null. */
 export function missingProgram(profile: Profile, capabilities: Capabilities | null): string | null {

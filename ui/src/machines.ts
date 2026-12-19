@@ -259,9 +259,11 @@ export interface ToolView {
 const TOOL_LABELS: [ToolName, string][] = [
   ["tmux", "tmux"],
   ["colima", "Colima"],
+  ["kiri", "Kiri"],
   ["docker", "Docker"],
   ["claude", "Claude Code"],
   ["agy", "Antigravity CLI"],
+  ["codex", "Codex CLI"],
 ]
 
 export function toolViews(capabilities: Capabilities): ToolView[] {

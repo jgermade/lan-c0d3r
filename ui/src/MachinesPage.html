@@ -1,4 +1,4 @@
-<script :setup="{ api, machines = [], selectedId = null, loaded = false, loadError = '', now = Date.now() / 1000, openSessionsFor = null, sessionsByMachine = {}, profiles = [] }">
+<script :setup="{ api, machines = [], selectedId = null, loaded = false, loadError = '', now = Date.now() / 1000, openSessionsFor = null, sessionsByMachine = {}, profiles = [], requestedTool = null }">
   // Right-pane workspace view for the machine selected in the sidebar.
   const SessionsPanel = await import("./SessionsPanel.html")
   const InstallLogPanel = await import("./InstallLogPanel.html")
@@ -33,9 +33,14 @@
   let logHidden = {}
 
   let lastSelectedId = selectedId
+  let lastRequestedTool = null
   $: if (selectedId !== lastSelectedId) {
     lastSelectedId = selectedId
     selectedTool = null
+  }
+  $: if (requestedTool && requestedTool !== lastRequestedTool) {
+    lastRequestedTool = requestedTool
+    if (requestedTool.machineId === selectedId) selectedTool = requestedTool.name
   }
 
   const selected = () => machines.find((m) => m.id === selectedId) ?? machines[0] ?? null

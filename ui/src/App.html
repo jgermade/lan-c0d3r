@@ -322,6 +322,12 @@
     if (active !== MACHINES) bringForward(MACHINES)
   }
 
+  let requestedTool = null
+  const openMachineTool = ({ machine, tool }) => {
+    requestedTool = { machineId: machine.id, name: tool }
+    selectMachine(machine)
+  }
+
   const openEditor = async (target, tab = "general") => {
     editing = null
     editingTab = target === "new" ? "general" : tab
@@ -693,6 +699,7 @@
       :loaded
       :collapsed="!sidebarOpen"
       @select="selectMachine($event.detail)"
+      @tool="openMachineTool($event.detail)"
       @add="openEditor('new')"
       @toggle="toggleSidebar"
     />
@@ -710,6 +717,7 @@
           :openSessionsFor
           :sessionsByMachine
           :profiles
+          :requestedTool
           @refresh="refreshMachines()"
           @refresh-sessions="refreshSessions($event.detail.id, { background: !!$event.detail.background })"
           @replace="replaceMachine($event.detail)"

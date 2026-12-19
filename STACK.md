@@ -10,8 +10,8 @@ Zero 2 W) and serves a web UI to:
 
 - register LAN machines (macOS on Apple silicon, Linux on Intel N100) for SSH access;
 - power them on with Wake-on-LAN;
-- start, list, attach to and stop coding-agent sessions (Claude Code, Antigravity CLI)
-  in tmux, inside containers (the default) or directly on the host;
+- start, list, attach to and stop coding-agent sessions (Claude Code, Antigravity CLI,
+  Codex CLI) in tmux, inside containers (the default) or directly on the host;
 - reach all of the above from the LAN, or from anywhere through a sish-compatible SSH
   tunnel such as [intergate](https://github.com/jgermade/intergate).
 

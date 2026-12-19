@@ -41,6 +41,10 @@ async fn built_in_profiles_can_be_edited_and_reset_not_deleted() {
         named(&all, "Antigravity CLI")["args"],
         json!(["--remote-control"])
     );
+    let codex = named(&all, "Codex CLI");
+    assert_eq!(codex["builtin"], "codex");
+    assert_eq!(codex["program"], "codex");
+    assert_eq!(codex["args"], json!([]));
     let id = claude["id"].as_i64().unwrap();
 
     let (status, edited) = app
@@ -122,7 +126,7 @@ async fn custom_profiles_are_checked_stored_and_deleted() {
     assert_eq!(created["builtin"], Value::Null);
     assert_eq!(created["folder"], "~/c0d3r");
     let id = created["id"].as_i64().unwrap();
-    assert_eq!(profiles(&app).await.len(), 3);
+    assert_eq!(profiles(&app).await.len(), 4);
     let (status, body) = app
         .json(Method::POST, &format!("/api/profiles/{id}/reset"), None)
         .await;
@@ -318,7 +322,11 @@ async fn agent_sessions_are_checked_before_they_start() {
         .json(Method::GET, &format!("/api/machines/{id}/ssh"), None)
         .await;
     let all = profiles(&app).await;
-    for (tool, name) in [("agy", "Antigravity CLI"), ("claude", "Claude Code")] {
+    for (tool, name) in [
+        ("agy", "Antigravity CLI"),
+        ("claude", "Claude Code"),
+        ("codex", "Codex CLI"),
+    ] {
         if ssh["capabilities"]["tools"][tool].is_null() {
             let profile = named(&all, name)["id"].clone();
             cases.push((

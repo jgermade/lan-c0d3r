@@ -53,6 +53,14 @@
   />
 </svg>
 
+<img
+  :elseif="name === 'codex'"
+  class="tool-icon"
+  :class.muted="muted"
+  src="/codex.svg"
+  alt=""
+/>
+
 <svg
   :elseif="name === 'docker'"
   class="tool-icon"
@@ -83,6 +91,18 @@
   <rect x="2.5" y="3.5" width="19" height="17" rx="4" fill="#0f172a" />
   <path d="M5.5 17l4.2-6.5 2.6 3.5 2-2.8L18.5 17H5.5z" fill="#38bdf8" />
   <circle cx="15.5" cy="8" r="1.4" fill="#f8fafc" />
+</svg>
+
+<svg
+  :elseif="name === 'kiri'"
+  class="tool-icon"
+  :class.muted="muted"
+  viewBox="0 0 24 24"
+  fill="none"
+  aria-hidden="true"
+>
+  <path d="M4 7.3L12 3l8 4.3v9.4L12 21l-8-4.3V7.3z" fill="#7c3aed" fill-opacity="0.16" stroke="#7c3aed" stroke-width="1.8" stroke-linejoin="round" />
+  <path d="M4.4 7.5L12 12l7.6-4.5M12 12v8.2" stroke="#7c3aed" stroke-width="1.8" stroke-linejoin="round" />
 </svg>
 
 <svg

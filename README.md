@@ -3,8 +3,8 @@
 Manage the coding-agent machines of your LAN from one small gateway.
 
 A single Rust binary on a Raspberry Pi Zero 2 W serves a web UI to register machines
-(Mac mini, Linux mini PCs), wake them with Wake-on-LAN, and run Claude Code and
-Antigravity CLI sessions in tmux, isolated in containers, from the LAN or from anywhere
+(Mac mini, Linux mini PCs), wake them with Wake-on-LAN, and run Claude Code, Antigravity CLI
+and Codex CLI sessions in tmux, isolated in containers, from the LAN or from anywhere
 through a sish-compatible tunnel such as [intergate](https://github.com/jgermade/intergate).
 
 **Status:** early development: milestone M6 (the one-line installer below, and
@@ -12,8 +12,9 @@ releases built by GitHub Actions), on top of M5 (access control: HTTPS on the LA
 authenticator app's codes set up from a single-use link, signed-in devices that can be
 signed out, and the tunnel to intergate or another sish server, set up from the web UI,
 with codes over it unless the tunnel server keeps strangers out), M4 (agent profiles:
-Claude Code and Antigravity CLI sessions with Remote Control, usable from the browser
-terminal too, keeping the machine awake while they run), M3 (tmux sessions in a browser
+Claude Code and Antigravity CLI sessions with Remote Control, plus Codex CLI sessions,
+usable from the browser terminal too, keeping the machine awake while they run), M3 (tmux
+sessions in a browser
 terminal that survives closing the page), M2 (SSH access with a key per machine and
 pinned host keys, capability detection, sleep) and M1 (machine registry, Wake-on-LAN,
 status checks). Each is tested in a sandbox; tests on the real hardware are pending.

@@ -97,9 +97,11 @@ tool() {
 }
 tool tmux -V
 tool colima version
+tool kiri --version
 tool docker --version
 tool claude --version
 tool agy --version
+tool codex --version
 tool brew --version
 
 if colima=$(found colima); then
@@ -305,9 +307,11 @@ pub struct Tool {
 pub struct Tools {
     pub tmux: Option<Tool>,
     pub colima: Option<Tool>,
+    pub kiri: Option<Tool>,
     pub docker: Option<Tool>,
     pub claude: Option<Tool>,
     pub agy: Option<Tool>,
+    pub codex: Option<Tool>,
     pub brew: Option<Tool>,
 }
 
@@ -546,9 +550,11 @@ pub fn parse(output: &str) -> Result<Capabilities, ParseError> {
         tools: Tools {
             tmux: tool("tmux"),
             colima: tool("colima"),
+            kiri: tool("kiri"),
             docker: tool("docker"),
             claude: tool("claude"),
             agy: tool("agy"),
+            codex: tool("codex"),
             brew: tool("brew"),
         },
         colima_running: get("colima.running").map(|value| value == "yes"),
@@ -648,6 +654,8 @@ tool.docker.path=/opt/homebrew/bin/docker
 tool.docker.version=Docker version 28.3.0, build 38b7060
 tool.claude.path=/Users/coder/.local/bin/claude
 tool.claude.version=2.0.31 (Claude Code)
+tool.codex.path=/Users/coder/.local/bin/codex
+tool.codex.version=codex-cli 0.80.0
 colima.running=no
 docker.context=colima
 docker.contexts=colima default
@@ -673,6 +681,13 @@ done=yes
             })
         );
         assert_eq!(capabilities.tools.agy, None);
+        assert_eq!(
+            capabilities.tools.codex,
+            Some(Tool {
+                path: "/Users/coder/.local/bin/codex".into(),
+                version: Some("codex-cli 0.80.0".into())
+            })
+        );
         assert_eq!(capabilities.colima_running, Some(false));
         assert_eq!(capabilities.docker_contexts, ["colima", "default"]);
         assert_eq!(
