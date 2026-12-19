@@ -1,5 +1,5 @@
-<script :setup="{ api, machine, session, agent }">
-  const label = agent === "codex" ? "Codex" : "Antigravity"
+<script :setup="{ api, machine, session, agent, sample = null }">
+  const label = agent === "claude" ? "Claude" : agent === "codex" ? "Codex" : "Antigravity"
   const REFRESH_MS = 10 * 60 * 1000
   const popId = `usage-pop-${machine}-${session}`
   let busy = false
@@ -9,7 +9,14 @@
   let gone = false
   let timer = null
 
+  // Claude reports quota through tmux's existing session polling.
+  $: if (agent === "claude") usage = sample
+
   const load = async () => {
+    if (agent === "claude") {
+      $emit("refresh")
+      return
+    }
     if (busy || gone) return
     busy = true
     error = ""
@@ -35,6 +42,7 @@
 
   $attached(() => {
     gone = false
+    if (agent === "claude") return
     if (!usage) load()
     timer = setInterval(() => {
       if (!document.hidden) load()

@@ -93,6 +93,8 @@
     <div class="chrome-right">
       <UsageMenu :if="api && provider() === 'agy' && tools?.agy" :api :machine :session agent="agy" />
       <UsageMenu :elseif="api && provider() === 'codex' && tools?.codex" :api :machine :session agent="codex" />
+      <UsageMenu :elseif="provider() === 'claude'" :api :machine :session agent="claude"
+        :sample="sessionData.claude_usage" @refresh="$emit('refresh-sessions')" />
       <LinksMenu :if="api" :api :machine :session />
       <button
         type="button"
