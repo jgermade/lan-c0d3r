@@ -1,7 +1,7 @@
 import { expect, it } from "vitest"
 import { parseHost, parseMachine } from "./api"
 import { machineJson } from "./fixtures"
-import { hostTarget, trace, traffic } from "./host"
+import { hostName, hostTarget, trace, traffic } from "./host"
 
 it("scales both directions to the same peak and preserves missing samples", () => {
   const link = traffic({
@@ -14,7 +14,7 @@ it("scales both directions to the same peak and preserves missing samples", () =
   expect(link.tx).toBeNull()
 })
 
-it("matches the local IP instead of a similarly named remote machine", () => {
+it("only opens host terminals through literal loopback addresses", () => {
   const host = parseHost({
     hostname: "gateway", os: "Linux", arch: "arm64", kernel: null, uptime: null, cores: 1,
     core_usage: [{ id: 0, usage: 0 }], cpu: 0, temperature: null, memory: null,
@@ -22,9 +22,20 @@ it("matches the local IP instead of a similarly named remote machine", () => {
   })
   expect(host.core_usage[0].usage).toBe(0)
   const other = parseMachine(machineJson({ name: "gateway" }))
-  const local = parseMachine(machineJson({ host: "192.0.2.3" }))
-  expect(hostTarget([other], host)).toBeNull()
-  expect(hostTarget([other, local], host)).toBe(local)
+  const lan = parseMachine(machineJson({ host: host.interfaces[0].addresses[0] }))
+  const dns = parseMachine(machineJson({ host: "localhost" }))
+  expect(hostTarget([other, lan, dns])).toBeNull()
+  for (const address of ["127.0.0.1", "::1"]) {
+    const local = parseMachine(machineJson({ host: address }))
+    expect(hostTarget([other, lan, local])).toBe(local)
+  }
+})
+
+it("suggests a valid, unused registration name for the gateway", () => {
+  expect(hostName("RPI02W.local", [])).toBe("rpi02w")
+  expect(hostName(null, [])).toBe("host")
+  expect(hostName("My_PI", [{ name: "my-pi" }])).toBe("my-pi-2")
+  expect(hostName("x".repeat(45), [{ name: "x".repeat(32) }])).toHaveLength(32)
 })
 
 it("leaves gaps in the history and renders zero usage", () => {

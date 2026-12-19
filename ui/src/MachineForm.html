@@ -1,11 +1,11 @@
-<script :setup="{ api, machine = null, initialTab = 'general', hostSetup = false }">
+<script :setup="{ api, machine = null, initialTab = 'general', hostSetup = '' }">
   const SshPanel = await import("./SshPanel.html")
   const { afterDialogClose, confirmDialog, wireLightDismiss } = await import("./dialog")
   const { MACHINE_COLORS, canRemoveLine, emptyForm, formFromMachine, inputFromForm } = await import("./machines")
 
   let tab = machine && initialTab === "ssh" ? "ssh" : "general"
   let form = machine ? formFromMachine(machine) : emptyForm()
-  if (hostSetup && !machine) form = { ...form, name: "Host", host: "127.0.0.1", power_method: "none" }
+  if (hostSetup && !machine) form = { ...form, name: hostSetup, host: "127.0.0.1", power_method: "none" }
   let errors = {}
   let formError = ""
   let saving = false
@@ -137,8 +137,9 @@
   <div class="machine-form">
     <div class="header" :class.with-tabs="!!machine">
       <div>
-        <h1 id="machine-form-title">{{ machine ? machine.name : "Add a machine" }}</h1>
+        <h1 id="machine-form-title">{{ machine ? machine.name : hostSetup ? "Set up host terminal" : "Add a machine" }}</h1>
         <p :if="machine" class="subtitle"><code class="inline-code">{{ machine.ssh_user }}@{{ machine.host }}</code></p>
+        <p :elseif="hostSetup" class="subtitle">Use your SSH account on the computer running lan-c0d3r. The terminal runs there in tmux.</p>
         <p :else class="subtitle">Connect over SSH first — OS, tools and MAC are detected automatically.</p>
       </div>
       <button type="button" class="btn btn-ghost btn-icon" aria-label="Close" :disabled="busy()" @click="dismiss">
@@ -212,12 +213,14 @@
           autocomplete="off"
           spellcheck="false"
           placeholder="192.168.1.20"
+          :readonly="!!hostSetup"
           :value="form.host"
           :class.invalid="errors.host"
           :aria-invalid="!!errors.host"
           @input="set('host')"
         />
         <small :if="errors.host" class="error">{{ errors.host }}</small>
+        <small :elseif="hostSetup">Local connection on the server.</small>
         <small :else>An IP address reserved in the router's DHCP.</small>
       </label>
 

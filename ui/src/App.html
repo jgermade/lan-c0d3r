@@ -33,7 +33,7 @@
   // null, "new", or the machine object being edited in the modal.
   let editing = null
   let editingTab = "general"
-  let hostSetup = false
+  let hostSetup = ""
   let openSessionsFor = null
 
   // Cached sessions per machine id and shared agent profiles, kept across
@@ -336,9 +336,9 @@
     if (active !== MACHINES) bringForward(MACHINES)
   }
 
-  const openEditor = async (target, tab = "general") => {
+  const openEditor = async (target, tab = "general", localName = "") => {
     editing = null
-    hostSetup = tab === "host"
+    hostSetup = localName
     editingTab = target === "new" ? "general" : tab
     await $tick()
     editing = target
@@ -354,6 +354,7 @@
     editing = null
     selectedId = machine.id
     refreshMachines()
+    if (isNew && hostSetup) return openEditor(machine, "ssh")
     if (isNew) {
       const href = sessionsHref(machine.id)
       if (window.location.hash !== href) window.location.hash = href
@@ -723,7 +724,7 @@
       <main class="stage" :class.edges="atEdges" :class.stage-terminal="!!currentMachine()" :class.stage-multi="visibleCount() > 1">
       <div :if="active === HOST" class="stage-scroll">
         <HostPage :api :machines :loaded
-          @setup="openEditor('new', 'host')"
+          @setup="openEditor('new', 'general', $event.detail)"
           @ssh="openEditor($event.detail, 'ssh')"
           @select="selectMachine($event.detail)" />
       </div>
