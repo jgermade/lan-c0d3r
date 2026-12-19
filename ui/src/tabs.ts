@@ -58,14 +58,16 @@ export function follow(tabs: Tab[], route: Route): { tabs: Tab[]; active: Active
 }
 
 /**
- * Closes a tab. If it was in front, the next one comes forward (the one to
- * its right, else the one to its left), or the machines page.
+ * Closes a tab. Prefer an already visible neighbor, then the tab to
+ * its right, else the one to its left, or the machines page.
  */
-export function close(tabs: Tab[], key: string, active: Active): { tabs: Tab[]; active: Active } {
+export function close(tabs: Tab[], key: string, active: Active, alongside: string[] = []): { tabs: Tab[]; active: Active } {
   const index = tabs.findIndex((tab) => tab.key === key)
   if (index < 0) return { tabs, active }
   const rest = tabs.filter((tab) => tab.key !== key)
   if (active !== key) return { tabs: rest, active }
+  const visible = alongside.find(other => other === MACHINES || rest.some(tab => tab.key === other))
+  if (visible) return { tabs: rest, active: visible }
   const next = rest[index] ?? rest[index - 1]
   return { tabs: rest, active: next ? next.key : MACHINES }
 }

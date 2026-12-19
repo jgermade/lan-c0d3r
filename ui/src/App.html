@@ -183,6 +183,7 @@
   let slotObserver = null
   let wideTabs = {}
   let alongside = []
+  const savedFronts = $raw(new Map())
 
   const currentMachine = () => active === MACHINES ? selectedId : tabFor(active)?.machine
   const books = () => {
@@ -202,6 +203,7 @@
   const visibleCount = () => visibleTabKeys().size
   const isTabVisible = (key) => visibleTabKeys().has(key)
   const canSplit = () => !isWide(active) && visibleCount() < maxCols()
+  const bookId = (tab) => tab.key.replace(/[/:]/, "-")
   const bookLabel = (tab) => tab.key === MACHINES ? machineName(tab.machine) : tabShortLabel(tab)
   const bookIcon = (tab) => tab.key === MACHINES ? (machineById(tab.machine) ? osKind(machineById(tab.machine)) : "unknown") : tabServiceIcon(tab)
   const isLeft = (key) => {
@@ -219,11 +221,16 @@
     const href = tab.key === MACHINES ? sessionsHref(tab.machine) : tabHref(tab)
     if (window.location.hash !== href) window.history.replaceState(null, "", href)
   }
-  const toggleWide = (key) => {
+  const { turnBooks } = await import("./bookTurn")
+  const turn = (update) => turnBooks($self(".stage"), async () => {
+    update()
+    await $tick()
+  })
+  const toggleWide = (key) => turn(() => {
     if (active !== key) focusPane(tabFor(key))
     wideTabs = { ...wideTabs, [key]: !wideTabs[key] }
     if (wideTabs[key]) alongside = []
-  }
+  })
   const openBook = (tab, split = false) => {
     const href = tab.key === MACHINES ? sessionsHref(tab.machine) : tabHref(tab)
     if (!split) {
@@ -235,7 +242,7 @@
       tabs = [...tabs, tab]
       saveTabs(storage, tabs)
     }
-    focusPane(tab)
+    turn(() => focusPane(tab))
   }
   const updateCols = (width) => {
     slotWidth = width
@@ -244,6 +251,7 @@
 
   $: {
     const keys = visibleTabKeys()
+    if (currentMachine()) savedFronts.set(currentMachine(), keys)
     let added = null
     for (const key of keys) {
       if (key !== MACHINES && !started[key]) {
@@ -274,7 +282,8 @@
   })
 
   const bringForward = (key) => {
-    alongside = []
+    const saved = savedFronts.get(tabFor(key)?.machine)
+    alongside = saved?.has(key) ? [...saved].filter((other) => other !== key) : []
     active = key
     if (tabFor(key)) selectedId = tabFor(key).machine
     if (!isPage(key) && !started[key]) started = { ...started, [key]: true }
@@ -304,8 +313,15 @@
     bringForward(next.active)
   }
   go()
-  window.addEventListener("hashchange", go)
-  $destroyed(() => window.removeEventListener("hashchange", go))
+  const navigate = () => {
+    const route = parseRoute(window.location.hash)
+    const machine = route.page === "machines" ? route.sessionsFor : route.machine
+    if (machine && machine === currentMachine() && follow(tabs, route).active !== active) {
+      turn(go)
+    } else go()
+  }
+  window.addEventListener("hashchange", navigate)
+  $destroyed(() => window.removeEventListener("hashchange", navigate))
 
   const closeNavMenu = () => {
     const menu = $self("#main-nav-menu")
@@ -329,9 +345,14 @@
   }
 
   const selectMachine = (machine) => {
+    const href = sessionsHref(machine.id)
+    if (machine.id === currentMachine() && active !== MACHINES) {
+      window.location.hash = href
+      return
+    }
+    alongside = []
     selectedId = machine.id
     openSessionsFor = null
-    const href = sessionsHref(machine.id)
     if (window.location.hash !== href) window.location.hash = href
     if (active !== MACHINES) bringForward(MACHINES)
   }
@@ -363,15 +384,17 @@
   }
 
   const onMachineDeleted = (machine) => {
+    savedFronts.delete(machine.id)
     if (selectedId === machine.id) selectedId = null
     const { [machine.id]: _, ...rest } = sessionsByMachine
     sessionsByMachine = rest
     refreshMachines()
   }
 
-  const closeTab = (tab) => {
+  const closeTab = (tab) => turn(() => {
+    savedFronts.get(tab.machine)?.delete(tab.key)
     alongside = alongside.filter((key) => key !== tab.key)
-    const next = close(tabs, tab.key, active)
+    const next = close(tabs, tab.key, active, alongside)
     tabs = next.tabs
     saveTabs(storage, tabs)
     if (tabs.length === 0) closeMobileTabsMenu()
@@ -384,7 +407,7 @@
     const shown = tabFor(next.active)
     bringForward(next.active)
     window.location.replace(shown ? tabHref(shown) : sessionsHref(tab.machine))
-  }
+  })
 
   const setTone = (key, state) => {
     if (tabFor(key)) tones = { ...tones, [key]: toneOf(state) }
@@ -490,12 +513,20 @@
       }
       group.tabs.push(tab)
     }
-    const current = byMachine.get(currentMachine())
-    if (current) current.tabs = shelfTabs(books(), visibleTabKeys(), atEdges)
+    for (const group of groups) {
+      const id = group.machineId
+      const fronts = id === currentMachine() ? visibleTabKeys() : savedFronts.get(id)
+      if (!fronts) continue
+      const list = shelf(id, sessionsByMachine[id]?.sessions ?? [], group.tabs)
+      group.tabs = shelfTabs(list, fronts, atEdges)
+    }
     return groups
   }
 
-  const isSpine = (tab) => tab.machine === currentMachine() && !isTabVisible(tab.key)
+  const isSpine = (tab) => {
+    const fronts = tab.machine === currentMachine() ? visibleTabKeys() : savedFronts.get(tab.machine)
+    return fronts ? !fronts.has(tab.key) : false
+  }
   const spineTitle = (tab) => {
     const session = sessionByTab(tab)
     const status = session ? (session.running ? "Running" : "Standby") : ""
@@ -566,6 +597,7 @@
           :each="tab in group.tabs"
           :key="tab.key"
           class="pill-tab"
+          :style="`--label-width: ${tabShortLabel(tab).length}ch`"
           :class.tab-spine="isSpine(tab)"
           :class.current="tab.key === active"
           :class.visible="tab.key !== active && isTabVisible(tab.key)"
@@ -752,6 +784,7 @@
         :each="tab in bookTabs()"
         :key="tab.key"
         class="book"
+        :style="`view-transition-name: book-${bookId(tab)}`"
         :class.front="isTabVisible(tab.key)"
         :class.offstage="tab.machine !== currentMachine()"
         :class.focused="tab.key === active"
@@ -984,7 +1017,10 @@
     display: inline-flex;
     align-items: center;
     flex: none;
-    max-width: 16rem;
+    /* Equal-length labels exchange exactly the same space with a spine. */
+    font-family: var(--font-mono);
+    box-sizing: border-box;
+    width: min(16rem, 5.5rem + var(--label-width));
     height: 2.125rem;
     border-radius: var(--radius-md);
     border: 1px solid var(--border-strong);
@@ -1010,8 +1046,9 @@
   }
   .pill-tab a {
     display: grid;
+    flex: 1;
     grid-template-columns: minmax(0, 1fr);
-    min-width: .75rem;
+    min-width: 0;
     height: 100%;
     color: inherit;
     text-decoration: none;
@@ -1030,20 +1067,18 @@
     text-overflow: ellipsis;
   }
   .pill-tab.tab-spine {
-    height: 2rem;
-    margin-inline: .0625rem;
+    width: .875rem;
+    background-clip: padding-box;
     opacity: .65;
     border-radius: .225rem;
-    background: #1b2537;
+    background-color: #1b2537;
     color: #eef2ff;
-    border: 0;
+    border-color: transparent;
   }
   .pill-tab.tab-spine:is(:hover, :focus-within) {
     opacity: 1;
-    background: #354566;
+    background-color: #354566;
   }
-  /* Keep the same link as the intrinsic label width expands and collapses. */
-  .tab-spine a { grid-template-columns: minmax(0, 0fr); }
   .tab-spine a::after { content: ""; position: absolute; inset: 0 -.25rem; }
   .tab-spine .tab-details, .tab-spine .close { opacity: 0; }
   .tab-spine .close {
@@ -1065,10 +1100,9 @@
   @media (prefers-reduced-motion: no-preference) {
     .pill-tab {
       --morph: .24s cubic-bezier(.4, 0, .2, 1);
-      transition: height var(--morph), border-radius var(--morph), opacity .14s,
+      transition: width var(--morph), border-radius var(--morph), opacity .14s,
         background-color .14s, border-color .14s, box-shadow .14s;
     }
-    .pill-tab a { transition: grid-template-columns var(--morph); }
     .pill-tab .close { transition: width var(--morph), margin-right var(--morph), opacity .1s .1s; }
     .tab-details, .spine-mark, .spine-dot { transition: opacity .14s; }
     .pill-tab:not(.tab-spine) .tab-details, .tab-spine .spine-mark, .tab-spine .spine-dot {
@@ -1379,6 +1413,9 @@
   @media (prefers-reduced-motion: no-preference) {
     .book.front { animation: unfold .32s ease-out; }
     .book:not(.front) { animation: fold .32s ease-out; }
+  }
+  @supports (view-transition-name: book) and selector(:active-view-transition-type(books)) {
+    .book.front, .book:not(.front) { animation: none; }
   }
   @keyframes unfold {
     from { transform: rotateY(var(--angle)) scaleX(.24); opacity: .4; }
