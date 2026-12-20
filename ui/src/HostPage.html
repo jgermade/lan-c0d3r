@@ -204,6 +204,11 @@
   .state::before { content: ""; display: inline-block; margin-right: .4rem; width: .5rem; height: .5rem; border-radius: 50%; background: var(--ink-3); }
   .state[data-state="up"]::before { background: #16a34a; }
   .state[data-state="down"]::before { background: var(--bad); }
+  @media (min-width: 52rem) and (max-height: 60rem) {
+    .overview { padding-block: 1rem; }
+    .identity, .reading { padding-block: .75rem; }
+    .toolbar, .identity, .metrics { margin-bottom: .75rem; }
+  }
   @media (max-width: 45rem) {
     .toolbar { gap: .5rem; }
     .toolbar .state { display: none; }
