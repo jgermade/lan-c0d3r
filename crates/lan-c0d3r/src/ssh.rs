@@ -274,6 +274,17 @@ pub async fn connect(
 }
 
 impl Session {
+    pub async fn sftp(&self) -> Result<russh_sftp::client::RawSftpSession, SshError> {
+        let channel = self.handle.channel_open_session().await?;
+        channel.request_subsystem(true, "sftp").await?;
+        let client = russh_sftp::client::RawSftpSession::new(channel.into_stream());
+        client
+            .init()
+            .await
+            .map_err(|_| SshError::Protocol("SFTP is unavailable on this machine".into()))?;
+        Ok(client)
+    }
+
     /// Runs `command`, feeding it `stdin` if given, for at most `timeout`.
     pub async fn exec(
         &self,

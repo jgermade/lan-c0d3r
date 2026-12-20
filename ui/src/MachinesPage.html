@@ -1,4 +1,5 @@
 <script :setup="{ api, machines = [], selectedId = null, loaded = false, loadError = '', now = Date.now() / 1000, openSessionsFor = null, sessionsByMachine = {}, profiles = [] }">
+  const FilesButton = await import("./FilesButton.html")
   // Details for the machine selected in the top bar.
   const SessionsPanel = await import("./SessionsPanel.html")
   const InstallLogPanel = await import("./InstallLogPanel.html")
@@ -223,6 +224,8 @@
             </svg>
             Screen
           </a>
+          <FilesButton :if="selected().ssh.state === 'ready' && selected().status.state === 'online'"
+            :api :machine="selected().id" :machineName="selected().name" />
         </div>
 
         <div class="facts">

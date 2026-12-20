@@ -109,6 +109,7 @@ pub fn router(state: AppState) -> Router {
             "/machines/{id}",
             get(get_machine).put(update_machine).delete(delete_machine),
         )
+        .route("/machines/{id}/files", post(super::files::handle))
         .route("/machines/{id}/wake", post(wake_machine))
         .route("/machines/{id}/check", post(check_machine))
         .route("/machines/{id}/sleep", post(sleep_machine))

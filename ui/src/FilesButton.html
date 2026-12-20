@@ -1,0 +1,19 @@
+<script :setup="{ api, machine, machineName, session = null }">
+  const FilesDialog = await import("./FilesDialog.html")
+  let open = false
+  const label = () => session ? "Open session folder in editor" : "Browse machine files"
+</script>
+<button type="button" class="btn btn-sm" :class.code="!!session" :title="label()" :aria-label="label()"
+  @pointerdown="$event.stopPropagation()" @click.stop="open = true">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+    <path :if="session" d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16" />
+    <path :else d="M2 6a2 2 0 0 1 2-2h6l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z"/>
+  </svg>
+  <span :if="!session">Files</span>
+</button>
+<FilesDialog :if="open" :api :machine :machineName :session @close="open = false" />
+<style scoped>
+  button.code { background: transparent; color: #e2e8f0; border-color: #ffffff30; box-shadow: none; padding: 0; width: 2rem; height: 1.8rem; }
+  button.code:hover { background: #ffffff16; }
+  button svg { width: 1rem; height: 1rem; }
+</style>

@@ -26,10 +26,11 @@ decisions behind it are in `RECORD/2026-12-16.project-design`.
 | --- | --- |
 | Server | Rust (stable, edition 2024), async on tokio |
 | HTTP and WebSocket | axum |
-| SSH (machines and tunnel client) | russh; one ed25519 key pair per machine and one per tunnel |
+| SSH (machines and tunnel client) | russh with russh-sftp; one ed25519 key pair per machine and one per tunnel |
 | Storage | SQLite |
 | UI | Vite + TypeScript + [jq79](https://github.com/jgermade/jq79) (`jq79/vite` with `safeEval`) |
 | Web terminal | xterm.js |
+| Session editor | Monaco Editor, loaded on demand from the embedded UI |
 | Static assets | UI build embedded in the binary; ETags and `.br`/`.gz` variants made at build time |
 | Access control | TOTP (RFC 6238), then a signed device cookie |
 | TLS on the LAN listener | rustls, with a self-signed ECDSA certificate made at install |
@@ -206,6 +207,11 @@ binary.
     with `sudo` to the user;
   - the user systemd unit `~/.config/systemd/user/wayvnc.service` (mode `0600`, refusing
     symlinks, no `sudo`) when the user explicitly clicks to enable `wayvnc` on Wayland;
+  - existing UTF-8 files up to 256 KiB inside the active tmux pane's working
+    directory, only on explicit save through the session editor. Use the verified
+    SSH connection and SFTP, refuse symlinks, compare the directory and content
+    revision, and never request file creation. Machine browsing is read-only
+    (approved 2026-12-20, record `2026-12-20.remote-files`);
   - the default session folder `~/c0d3r` on demand when starting a session in it if it
     does not exist yet.
 - **Installing tools: only tmux, only with the machine's Homebrew.** When the user asks

@@ -220,7 +220,7 @@ impl Access {
         }
     }
 
-    async fn lock(&self, machine_id: i64) -> tokio::sync::OwnedMutexGuard<()> {
+    pub(crate) async fn lock(&self, machine_id: i64) -> tokio::sync::OwnedMutexGuard<()> {
         let lock = Arc::clone(
             self.locks
                 .lock()

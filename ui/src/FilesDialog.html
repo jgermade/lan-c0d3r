@@ -1,0 +1,152 @@
+<script :setup="{ api, machine, machineName, session }">
+  const { openEditor } = await import("./editor")
+  const { confirmDialog } = await import("./dialog")
+  let root = null
+  let folder = ""
+  let entries = []
+  let file = ""
+  let revision = ""
+  let busy = false
+  let dirty = false
+  let error = ""
+  let editor = null
+  let gone = false
+  let browse = true
+  const child = (name) => folder ? folder + "/" + name : name
+  const discard = () => !dirty || confirmDialog({
+    title: "Discard unsaved changes?", message: file, confirmLabel: "Discard", danger: true
+  })
+  const close = async () => {
+    if (!busy && await discard()) $self("dialog").close()
+  }
+  const save = async () => {
+    if (!session || busy || !dirty || !editor) return
+    busy = true
+    error = ""
+    editor.lock(true)
+    try {
+      const result = await api.files(machine, {session, root, path: file, save: {revision, text: editor.value()}})
+      revision = result.revision
+      editor.saved()
+    } catch (failure) {
+      error = failure.message
+    } finally {
+      if (!gone) editor.lock(false)
+      busy = false
+    }
+  }
+  const load = async (path, directory) => {
+    if (busy) return
+    if (!directory && path === file) { browse = false; return }
+    if (!directory && !(await discard())) return
+    busy = true
+    error = ""
+    editor?.lock(true)
+    try {
+      const result = await api.files(machine, {session, root, path})
+      if (gone) return
+      root = result.root
+      if (result.entries) {
+        entries = result.entries
+        folder = path
+      } else {
+        editor?.dispose()
+        editor = null
+        dirty = false
+        file = path
+        revision = result.revision
+        browse = false
+        await $tick()
+        editor = $raw(await openEditor($self(".buffer"), path, result.text, !session, (value) => { dirty = value }, save))
+        if (gone) editor.dispose()
+      }
+    } catch (failure) {
+      error = failure.message
+      if (!editor) { file = ""; browse = true }
+    } finally {
+      busy = false
+      if (!gone) editor?.lock(false)
+    }
+  }
+  $destroyed(() => { gone = true; editor?.dispose() })
+  await $mounted()
+  $self("dialog").showModal()
+  load("", true)
+</script>
+<dialog class="files" aria-label="Remote files" @cancel.prevent="close()" @close="$emit('close')" @pointerdown="$event.stopPropagation()" @keydown="$event.stopPropagation()">
+  <div class="workspace" :class.browse="browse" :class.editing="!browse">
+    <div class="toolbar">
+      <button class="toggle" type="button" :disabled="!file" @click="browse = !browse">{{ browse ? "Editor" : "Files" }}</button>
+      <strong>{{ machineName }}</strong>
+      <span class="path">{{ session || "Home" }}</span>
+      <span class="mode">{{ busy ? "Working…" : !session ? "Read only" : dirty ? "Unsaved" : "SFTP" }}</span>
+      <button :if="session" class="btn btn-primary btn-sm" :disabled="busy || !dirty" title="Save (Ctrl/⌘ S)" @click="save()">Save</button>
+      <button class="exit" type="button" :disabled="busy" aria-label="Close files" @click="close()">×</button>
+    </div>
+    <div :if="error" role="alert">{{ error }}</div>
+    <div class="panes">
+      <aside>
+        <div class="heading">Explorer
+          <button type="button" title="Refresh folder" aria-label="Refresh folder" :disabled="busy" @click="load(folder, true)">↻</button>
+        </div>
+        <div class="directory" :title="root">{{ root }}{{ folder ? "/" + folder : "" }}</div>
+        <div class="listing">
+          <button :if="folder" :disabled="busy" @click="load(folder.split('/').slice(0, -1).join('/'), true)">↑ &nbsp; ..</button>
+          <button :each="entry in entries" :key="entry.name" :disabled="busy" :title="entry.name"
+            :class.selected="file === child(entry.name)" @click="load(child(entry.name), entry.directory)">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true">
+              <path :if="entry.directory" stroke="#d6982b" d="M2 4h6l2 2h8v10H2Z"/>
+              <path :else d="M5 2h6l4 4v12H5ZM11 2v5h4"/>
+            </svg>
+            <span>{{ entry.name }}</span>
+          </button>
+          <p :if="!busy && !error && !entries.length">No supported entries</p>
+        </div>
+      </aside>
+      <div class="edit">
+        <div :if="file" class="filename">{{ dirty ? "● " : "" }}{{ file }}</div>
+        <div :if="!file" class="empty">
+          <strong>{{ session ? "Session editor" : "File preview" }}</strong>
+          <span>Choose a UTF-8 text file up to 256 KiB.</span>
+          <span :if="!session">Open a session folder to edit files.</span>
+        </div>
+        <div class="buffer" :class.hidden="!file"></div>
+      </div>
+    </div>
+  </div>
+</dialog>
+<style scoped>
+  .files { width: min(94vw, 94rem); height: 90dvh; max-width: none; max-height: none; margin: auto; padding: 0; background: var(--surface); color: var(--ink); border: 1px solid var(--border); border-radius: 1rem; overflow: hidden; box-shadow: var(--shadow-lg); }
+  .files::backdrop { background: #070e218c; backdrop-filter: blur(4px); }
+  .workspace, aside, .edit { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+  .workspace { height: 100%; font: .85rem var(--font-sans, sans-serif); }
+  .toolbar, .heading, .listing button { display: flex; align-items: center; gap: .55rem; }
+  .toolbar, .filename { padding: .6rem 1rem; border-bottom: 1px solid var(--border); }
+  button:not(.btn) { border: 0; color: inherit; background: transparent; font: inherit; cursor: pointer; padding: .35rem .55rem; }
+  button:disabled { opacity: .6; cursor: default; }
+  button:not(.btn):hover, button.selected { background: color-mix(in srgb, var(--indigo) 14%, transparent); }
+  .toolbar .exit, .heading button { font-size: 1.2rem; }
+  .mode { margin-left: auto; font-size: .75rem; white-space: nowrap; }
+  .path, .listing span, .toolbar strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .panes { display: grid; grid-template-columns: clamp(14rem, 23%, 22rem) 1fr; min-height: 0; flex: 1; }
+  aside { border-right: 1px solid var(--border); background: color-mix(in srgb, var(--ink) 4%, var(--surface)); }
+  .heading { padding: .5rem .65rem .25rem 1rem; justify-content: space-between; font-size: .7rem; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; }
+  .directory, .filename { overflow-wrap: anywhere; max-height: 5rem; overflow: auto; font: .8rem var(--font-mono); }
+  .directory, .listing p { padding: .5rem 1rem; opacity: .8; }
+  .listing { overflow: auto; }
+  .listing button { width: 100%; padding: .45rem 1rem; }
+  .listing svg { width: 1rem; flex: none; }
+  .empty { margin: auto; display: grid; gap: .5rem; text-align: center; }
+  .empty strong { font-size: 1.15rem; }
+  .buffer { flex: 1; min-height: 0; overflow: hidden; }
+  .hidden, .toggle { display: none; }
+  [role=alert] { padding: .65rem 1rem; color: #991b1b; background: #fee2e2; }
+  @media(max-width: 832px) {
+    .files { width: 100vw; height: 100dvh; border-radius: 0; }
+    .toolbar { padding: .4rem; gap: .25rem; }
+    .toggle { display: block; }
+    .panes { grid-template-columns: 1fr; }
+    .browse .edit, .editing aside { display: none; }
+    .listing button { min-height: 2.6rem; }
+  }
+</style>

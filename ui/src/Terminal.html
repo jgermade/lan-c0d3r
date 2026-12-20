@@ -1,4 +1,5 @@
 <script :setup="{ api = null, machine, session, direct = false, machineName = '', platform = '', active = true, tools = null, sessionData = null, profiles = [], wide = false }">
+  const FilesButton = await import("./FilesButton.html")
   // A direct shell or a terminal attached to tmux session `session` on machine `machine` (its
   // id), with a compact dark header showing connection state, Remote Control
   // toggle, quota usage for the running agent, and screen links.
@@ -93,6 +94,7 @@
       <UsageMenu :elseif="api && provider() === 'codex' && tools?.codex" :api :machine :session agent="codex" />
       <UsageMenu :elseif="provider() === 'claude'" :api :machine :session agent="claude"
         :sample="sessionData.claude_usage" @refresh="$emit('refresh-sessions')" />
+      <FilesButton :if="api && !direct" :api :machine :machineName :session />
       <LinksMenu :if="api && !direct" :api :machine :session />
       <button
         type="button"

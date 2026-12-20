@@ -310,6 +310,25 @@ impl server::Handler for Connection {
         self.exec_request(channel, b"sh", session).await
     }
 
+    async fn subsystem_request(
+        &mut self,
+        channel: ChannelId,
+        name: &str,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if name == "sftp" && Path::new("/usr/lib/openssh/sftp-server").exists() {
+            return self
+                .exec_request(
+                    channel,
+                    br#"exec /usr/lib/openssh/sftp-server -d "$HOME""#,
+                    session,
+                )
+                .await;
+        }
+        session.channel_failure(channel)?;
+        Ok(())
+    }
+
     async fn exec_request(
         &mut self,
         channel: ChannelId,

@@ -23,6 +23,20 @@ lan-c0d3r runs no daemon on the machines it manages and installs nothing on them
 tmux, with the machine's own Homebrew, when you ask; everything else it needs there is
 listed, with the commands to run, in [`docs/machine-setup.md`](docs/machine-setup.md).
 
+## Remote files
+
+Choose **Files** on an online machine with verified SSH to browse its home
+directory in read-only mode. In a tmux session, choose `</>` to open the
+active pane's working directory in the bundled Monaco editor. The target needs
+the SFTP subsystem enabled. Nothing is installed there.
+
+Open existing UTF-8 text files up to 256 KiB. Use **Save** or **Ctrl/Cmd+S**
+to write changes. The editor checks the folder and file revision first. If
+another client changed the file, copy your edits before reopening it. Saves
+write in place, so check the remote file after an interrupted transfer.
+Links, special files, common credential paths and folders with over 2,000
+visible entries are excluded.
+
 ## Install
 
 On the gateway (Linux with systemd on ARM32 hard-float, ARM64 or x86-64):

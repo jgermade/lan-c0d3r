@@ -266,6 +266,30 @@ pub fn respawn_command(tmux: &str, name: &str) -> Result<RemoteCommand, QuoteErr
         .arg(&current(name))
 }
 
+/// Resolve the active pane on every request, including saves.
+pub async fn working_directory(
+    session: &Session,
+    tmux: &str,
+    name: &str,
+) -> Result<String, TmuxError> {
+    let command = RemoteCommand::found_program(tmux)?
+        .flag("display-message")
+        .flag("-p")
+        .flag("-t")
+        .arg(&current(name))?
+        .arg("#{pane_current_path}")?;
+    let output = session.exec(&command, None, TIMEOUT).await?;
+    if !output.success() || output.truncated {
+        return Err(TmuxError::NotFound);
+    }
+    let path = String::from_utf8(output.stdout).map_err(|_| TmuxError::NotFound)?;
+    Ok(path
+        .strip_suffix('\n')
+        .filter(|p| p.starts_with('/') && !p.contains(char::is_control))
+        .ok_or(TmuxError::NotFound)?
+        .to_owned())
+}
+
 /// The session's width, then its recent output with wrapped lines joined.
 pub fn capture_command(tmux: &str, name: &str) -> Result<RemoteCommand, QuoteError> {
     RemoteCommand::found_program(tmux)?
