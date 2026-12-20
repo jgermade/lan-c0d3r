@@ -869,7 +869,7 @@
     color: #f1f5f9;
   }
   .clip-pop {
-    width: min(22rem, calc(100vw - 1.5rem));
+    --panel-width: 22rem;
   }
   .screen-wrap:has(.viewport:focus-within) .kbd-btn {
     color: #86efac;
@@ -877,11 +877,11 @@
     border-color: rgba(74, 222, 128, .5);
   }
   .keys-pop[popover] {
-    width: min(25rem, calc(100vw - 1.5rem));
+    --panel-width: 25rem;
     max-height: min(32rem, 75dvh);
     white-space: normal;
   }
-  @supports (position-anchor: --x) {
+  @media (min-width: 52.01rem) {
     .keys-pop[popover] {
       right: clamp(.75rem, anchor(right), 100vw - 25.75rem);
     }

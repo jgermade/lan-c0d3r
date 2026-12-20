@@ -1065,7 +1065,7 @@ dialog.lc-modal[open]::backdrop {
   inset: auto;
   top: 3.125rem;
   right: 0.75rem;
-  width: min(30rem, calc(100vw - 1.5rem));
+  width: min(var(--panel-width, 30rem), calc(100vw - 1.5rem));
   max-height: min(24rem, 70dvh);
   overflow-x: hidden;
   overflow-y: auto;
@@ -1151,6 +1151,19 @@ dialog.lc-modal[open]::backdrop {
   @starting-style {
     opacity: 0;
     transform: translateY(-4px) scale(0.97);
+  }
+}
+
+/* Keep the trigger's vertical anchor, but align both edges with the mobile shell. */
+@media (max-width: 52rem) {
+  .lc-popover[popover],
+  .lc-nav-popover[popover] {
+    inset-inline: 0.5rem;
+    width: auto;
+    max-height: 70dvh;
+    overflow-y: auto;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 }
 
