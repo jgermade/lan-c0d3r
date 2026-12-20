@@ -107,7 +107,7 @@
     if (fiveHour === null && weekly === null) return label + " quota usage"
     const a = fiveHour !== null ? `${fiveHour}%` : "—"
     const b = weekly !== null ? `${weekly}%` : "—"
-    return `${label} quota — 5h: ${a} · Weekly: ${b}`
+    return `${label} quota remaining — 5h: ${a} · Weekly: ${b}`
   }
 </script>
 
@@ -118,13 +118,19 @@
     :style="`anchor-name: --usage-trigger-${machine}-${session}`"
     :popovertarget="popId"
     :title="triggerTitle()"
-    :aria-label="label + ' quota remaining'"
+    :aria-label="triggerTitle()"
   >
     <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <path d="M4 14.5A7 7 0 1116 14.5" />
       <path d="M10 11l3-3.5" />
       <circle cx="10" cy="11.5" r="1.25" fill="currentColor" stroke="none" />
     </svg>
+    <span :if="summary().fiveHour !== null" class="bar edge five-hour" aria-hidden="true">
+      <span class="fill" :data-tone="tone(summary().fiveHour)" :style="`width: ${summary().fiveHour}%`"></span>
+    </span>
+    <span :if="summary().weekly !== null" class="bar edge weekly" aria-hidden="true">
+      <span class="fill" :data-tone="tone(summary().weekly)" :style="`width: ${summary().weekly}%`"></span>
+    </span>
     <span class="pct-pair">
       <span :if="summary().fiveHour !== null" class="pct-chip" :data-tone="tone(summary().fiveHour)">{{ summary().fiveHour }}%</span>
       <span :if="summary().fiveHour !== null && summary().weekly !== null" class="pct-sep" aria-hidden="true">/</span>
@@ -311,6 +317,28 @@
   .fill[data-tone="ok"] { background: #22c55e; }
   .fill[data-tone="warn"] { background: #f59e0b; }
   .fill[data-tone="bad"] { background: #ef4444; }
+  .edge {
+    display: none;
+  }
+  @media (max-width: 52rem) {
+    .toggle {
+      position: relative;
+      padding-inline: 0.875rem;
+    }
+    .pct-pair {
+      display: none;
+    }
+    .edge {
+      display: block;
+      position: absolute;
+      inset-inline: 0.25rem;
+      height: 3px;
+      background: #475569;
+    }
+    .edge .fill { display: block; }
+    .five-hour { top: -1px; }
+    .weekly { bottom: -1px; }
+  }
   @media (max-width: 36rem) {
     .label {
       display: none;
