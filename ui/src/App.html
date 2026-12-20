@@ -356,6 +356,11 @@
     if (menu?.matches(":popover-open")) menu.hidePopover()
   }
 
+  const addFromMenu = () => {
+    closeNavMenu()
+    openEditor("new")
+  }
+
   const closeMobileTabsMenu = () => {
     const menu = $self("#mobile-tabs-menu")
     if (menu?.matches(":popover-open")) menu.hidePopover()
@@ -766,6 +771,12 @@
           </svg>
           Machines
         </a>
+        <button type="button" class="nav-item mobile-add" @click="addFromMenu">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+            <path d="M10 3v14M3 10h14" />
+          </svg>
+          Add machine
+        </button>
         <a class="nav-item" :class.current="active === DEVICES" :href="DEVICES_HREF" @click="closeNavMenu">
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="6" y="2.5" width="8" height="15" rx="1.5" />
@@ -1292,6 +1303,7 @@
     color: var(--indigo);
     font-weight: 600;
   }
+  .mobile-add,
   .mobile-machines,
   .mobile-tabs-btn {
     display: none;
@@ -1497,6 +1509,7 @@
       overflow: visible;
     }
     .tab-group.host-group { padding: 0; border: 0; }
+    .sq-btn.add-machine,
     .brand span,
     .version:not(.down),
     .theme-btn,
@@ -1504,6 +1517,13 @@
     .tab-group:not(.host-group),
     .host-group .pill-tab {
       display: none;
+    }
+    .mobile-add {
+      display: flex;
+      width: 100%;
+      background: transparent;
+      border: 0;
+      cursor: pointer;
     }
     .mobile-tabs-btn {
       display: grid;
