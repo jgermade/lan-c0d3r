@@ -4,13 +4,16 @@
   const currentOrigin = window.location.origin
   const problem = browserProblem()
   let loading = true
+  let signedIn = false
   let origin = null
   let error = ""
   let editing = false
   let email = ""
   const load = async () => {
     try {
-      origin = (await api.passkeyStatus()).origin
+      const status = await api.passkeyStatus()
+      origin = status.origin
+      signedIn = status.signedIn
     } catch (failure) {
       error = failure.message
     } finally {
@@ -41,9 +44,10 @@
   <p :elseif="error" role="alert">{{ error }}</p>
   <div :else>
     <p :if="origin">Registered for <strong>{{ origin }}</strong>. Removing this passkey requires your authenticator code and the passkey.</p>
-    <p :else>Register one passkey for this gateway. Keep a backup through your passkey provider.</p>
+    <p :else>After registration, open the host terminal from <strong>{{ currentOrigin }}</strong>. Keep a backup through your passkey provider.</p>
     <p :if="origin && origin !== currentOrigin">Open {{ origin }} to manage the passkey.</p>
     <p :elseif="problem">{{ problem }}</p>
+    <p :elseif="!signedIn">Sign in with a device to manage passkeys. If needed, enable TOTP for this tunnel first.</p>
     <div :elseif="editing">
       <label :if="!origin" class="field">
         <span class="label">Email for the passkey label</span>

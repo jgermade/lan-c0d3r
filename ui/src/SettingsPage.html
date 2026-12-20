@@ -3,7 +3,7 @@
   const Passkeys = await import("./Passkeys.html")
   const ThemeIcon = await import("./ThemeIcon.html")
   const TunnelPage = await import("./TunnelPage.html")
-  const { SETTINGS_HREF, TUNNEL_HREF, UPDATES_HREF } = await import("./routes")
+  const { SETTINGS_HREF, SECURITY_HREF, TUNNEL_HREF, UPDATES_HREF } = await import("./routes")
   const { showToast } = await import("./toast")
   const { isExposed } = await import("./tunnel")
 
@@ -35,13 +35,13 @@
     }
   }
 
-  $: if (initialTab === "tunnel" || initialTab === "general" || initialTab === "updates") {
+  $: if (initialTab === "security" || initialTab === "tunnel" || initialTab === "general" || initialTab === "updates") {
     tab = initialTab
   }
 
   const pickTab = (next) => {
     tab = next
-    const href = next === "updates" ? UPDATES_HREF : next === "tunnel" ? TUNNEL_HREF : SETTINGS_HREF
+    const href = next === "security" ? SECURITY_HREF : next === "updates" ? UPDATES_HREF : next === "tunnel" ? TUNNEL_HREF : SETTINGS_HREF
     if (window.location.hash !== href) window.location.hash = href
   }
 

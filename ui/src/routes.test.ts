@@ -5,6 +5,10 @@ import { capabilitiesJson, profileJson } from "./fixtures"
 import { parseCapabilities, parseProfile, type Machine, type TmuxSession } from "./api"
 
 describe("routes", () => {
+  it("opens the passkey settings directly", () => {
+    expect(parseRoute("#/security")).toEqual({ page: "security" })
+  })
+
   it("read terminals and machines from the hash", () => {
     expect(parseRoute("#/m/3/s/work")).toEqual({ page: "terminal", machine: 3, session: "work" })
     expect(parseRoute(terminalHref(12, "a-b_1"))).toEqual({ page: "terminal", machine: 12, session: "a-b_1" })

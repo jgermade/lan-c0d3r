@@ -894,7 +894,7 @@ export interface Api {
   stageScreenSetupScript(id: number): Promise<ScreenSetupScript>
   /** Creates and enables `~/.config/systemd/user/wayvnc.service` (no `sudo`). */
   enableWayvncService(id: number): Promise<{ path: string }>
-  passkeyStatus(): Promise<{ origin: string | null }>
+  passkeyStatus(): Promise<{ origin: string | null; signedIn: boolean }>
   beginPasskey(code: string): Promise<{ publicKey: PublicKeyCredentialCreationOptionsJSON }>
   finishPasskey(credential: ReturnType<PublicKeyCredential["toJSON"]>): Promise<void>
   beginRemoval(code: string): Promise<{ publicKey: PublicKeyCredentialRequestOptionsJSON }>
@@ -1008,7 +1008,7 @@ export function createApi(rawFetch: Fetch = browserFetch): Api {
     getScreenSetupScript: (id) => call("GET", `${machine(id)}/screen/setup-script`, parseScreenSetupScript),
     stageScreenSetupScript: (id) => call("POST", `${machine(id)}/screen/setup-script`, parseScreenSetupScript),
     enableWayvncService: (id) => call("POST", `${machine(id)}/screen/wayvnc-service`, parseWayvncService),
-    passkeyStatus: () => call("GET", "/api/passkey", value => value as { origin: string | null }),
+    passkeyStatus: () => call("GET", "/api/passkey", value => value as { origin: string | null; signedIn: boolean }),
     beginPasskey: code => call("POST", "/api/passkey/register", value =>
       value as { publicKey: PublicKeyCredentialCreationOptionsJSON }, { code }),
     finishPasskey: credential => call("POST", "/api/passkey/register/finish", nothing, credential),

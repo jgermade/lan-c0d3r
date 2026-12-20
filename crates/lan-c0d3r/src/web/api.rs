@@ -32,6 +32,7 @@ use crate::ssh::SshError;
 /// What the handlers share.
 #[derive(Clone)]
 pub struct AppState {
+    pub(super) passkeys: Arc<super::passkeys::Challenges>,
     pub(super) updates: Arc<super::updates::Cache>,
     pub db: Db,
     /// Access control: the TOTP secret and the devices.
@@ -48,6 +49,7 @@ pub struct AppState {
 impl AppState {
     pub fn new(db: Db, status: StatusBoard, wol: WolSender, auth: crate::auth::Auth) -> Self {
         AppState {
+            passkeys: Arc::default(),
             updates: Arc::default(),
             access: Access::new(db.clone()),
             tunnel: crate::tunnel::Tunnel::new(
@@ -66,6 +68,7 @@ impl AppState {
 
 pub fn router(state: AppState) -> Router {
     Router::new()
+        .merge(super::passkeys::routes())
         .route("/health", get(health))
         .route("/host", get(super::host::overview))
         .route(

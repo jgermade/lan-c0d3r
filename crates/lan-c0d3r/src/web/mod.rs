@@ -8,6 +8,7 @@ pub mod auth;
 mod files;
 pub mod guard;
 mod host;
+mod passkeys;
 pub mod profiles;
 pub mod screen;
 pub mod sessions;

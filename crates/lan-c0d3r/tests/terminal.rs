@@ -367,3 +367,17 @@ async fn direct_gateway_shell_uses_a_pty_without_tmux() {
     ws.type_in("exit\r");
     assert_eq!(ws.json()["ended"], true);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn corrupt_passkey_record_denies_host_shell_before_ssh() {
+    let app = start().await;
+    let sshd = TestSshd::start("passkey-denied").await;
+    let id = ready_machine(&app, &sshd).await;
+    app.db
+        .set_setting("host_passkey", "{}".into())
+        .await
+        .unwrap();
+    let path = format!("/api/machines/{id}/host-shell?cols=100&rows=30");
+    let mut ws = connect_with(&app, &path, Some(&app.origin())).unwrap();
+    assert_eq!(ws.json()["type"], "error");
+}
