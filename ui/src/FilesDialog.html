@@ -1,8 +1,7 @@
 <script :setup="{ api, machine, machineName, session }">
-  const { openEditor } = await import("./editor")
+  const { openEditor, folderRows } = await import("./editor")
   const { confirmDialog } = await import("./dialog")
   let root = null
-  let folder = ""
   let entries = []
   let file = ""
   let tabs = []
@@ -16,7 +15,10 @@
   let editor = null
   let gone = false
   let browse = true
-  const child = (name) => folder ? folder + "/" + name : name
+  const toggle = (entry) => {
+    if (entry.expanded) entries = folderRows(entries, entry.path)
+    else load(entry.path, entry.directory)
+  }
   const discard = (items) => {
     const names = items.filter(item => item.dirty).map(item => item.path)
     return !names.length || confirmDialog({
@@ -70,8 +72,7 @@
       if (gone) return
       root = result.root
       if (result.entries) {
-        entries = result.entries
-        folder = path
+        entries = folderRows(entries, path, result.entries)
       } else {
         if (!editor) editor = $raw(await openEditor($self(".buffer"), !session, changed, save))
         if (gone) { editor.dispose(); return }
@@ -105,13 +106,17 @@
     <div class="panes">
       <aside>
         <div class="heading">Explorer
-          <button type="button" title="Refresh folder" aria-label="Refresh folder" :disabled="busy" @click="load(folder, true)">↻</button>
+          <button type="button" title="Refresh folder" aria-label="Refresh folder" :disabled="busy" @click="load('', true)">↻</button>
         </div>
-        <div class="directory" :title="root">{{ root }}{{ folder ? "/" + folder : "" }}</div>
+        <div class="directory" :title="root">{{ root }}</div>
         <div class="listing">
-          <button :if="folder" :disabled="busy" @click="load(folder.split('/').slice(0, -1).join('/'), true)">↑ &nbsp; ..</button>
-          <button :each="entry in entries" :key="entry.name" :disabled="busy" :title="entry.name"
-            :class.selected="file === child(entry.name)" @click="load(child(entry.name), entry.directory)">
+          <button :each="entry in entries" :key="entry.path" :disabled="busy" :title="entry.path"
+            :style="`padding-left: ${.5 + entry.depth * .9}rem`"
+            :aria-expanded="entry.directory ? String(entry.expanded) : null"
+            :class.selected="file === entry.path" @click="toggle(entry)">
+            <svg class="caret" :class.down="entry.expanded" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <path :if="entry.directory" d="m6 4 4 4-4 4"/>
+            </svg>
             <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true">
               <path :if="entry.directory" stroke="#d6982b" d="M2 4h6l2 2h8v10H2Z"/>
               <path :else d="M5 2h6l4 4v12H5ZM11 2v5h4"/>
@@ -164,6 +169,8 @@
   .directory, .listing p { padding: .5rem 1rem; opacity: .8; }
   .listing { overflow: auto; }
   .listing button { width: 100%; padding: .45rem 1rem; }
+  .listing .caret { width: .8rem; transition: transform .12s; }
+  .listing .caret.down { transform: rotate(90deg); }
   .listing svg { width: 1rem; flex: none; }
   .empty { margin: auto; display: grid; gap: .5rem; text-align: center; }
   .empty strong { font-size: 1.15rem; }

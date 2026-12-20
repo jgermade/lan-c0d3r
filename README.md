@@ -30,6 +30,7 @@ directory in read-only mode. In a tmux session, choose `</>` to open the
 active pane's working directory in the bundled Monaco editor. The target needs
 the SFTP subsystem enabled. Nothing is installed there.
 
+Expand folders in place and switch between tabs without losing edits.
 Open existing UTF-8 text files up to 256 KiB. Use **Save** or **Ctrl/Cmd+S**
 to write changes. The editor checks the folder and file revision first. If
 another client changed the file, copy your edits before reopening it. Saving requires directory write access and OpenSSH POSIX rename.
