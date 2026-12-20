@@ -844,7 +844,30 @@ async function send<T>(
 
 const nothing = (): void => undefined
 
+export interface FileRequest {
+  session: string | null
+  root: string | null
+  path: string
+  save?: { text: string; revision: string }
+}
+
+export function parseFiles(value: unknown) {
+  if (!isObject(value) || !isString(value.root)) fail("invalid working directory")
+  const root = value.root
+  if (Array.isArray(value.entries)) {
+    const entries = value.entries.map((entry: unknown) => {
+      if (!isObject(entry) || !isString(entry.name) || !isBoolean(entry.directory)) fail("invalid file entry")
+      return { name: entry.name, directory: entry.directory }
+    })
+    entries.sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name))
+    return { root, entries }
+  }
+  if (!isString(value.text) || !isString(value.revision)) fail("invalid file content")
+  return { root, text: value.text, revision: value.revision }
+}
+
 export interface Api {
+  files(id: number, input: FileRequest): Promise<ReturnType<typeof parseFiles>>
   host(): Promise<ReturnType<typeof parseHost>>
   updates(): Promise<ReturnType<typeof parseUpdates>>
   checkUpdates(): Promise<ReturnType<typeof parseUpdates>>
@@ -986,6 +1009,7 @@ export function createApi(rawFetch: Fetch = browserFetch): Api {
     getTmuxInstall: (id) => call("GET", `${machine(id)}/ssh/install-tmux`, parseOptionalTmuxInstall),
     rotateKey: (id) => call("POST", `${machine(id)}/ssh/rotate`, parseRotation),
     resetKey: (id) => call("POST", `${machine(id)}/ssh/reset`, parseEnrollment),
+    files: (id, input) => call("POST", `${machine(id)}/files`, parseFiles, input),
     listSessions: (id) => call("GET", `${machine(id)}/sessions`, parseSessions),
     createSession: (id, { name, profile = null, folder = null, remote_control }) =>
       call(

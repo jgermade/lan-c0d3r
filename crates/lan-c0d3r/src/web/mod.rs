@@ -5,6 +5,7 @@ pub mod api;
 pub mod asset_meta;
 pub mod assets;
 pub mod auth;
+mod files;
 pub mod guard;
 mod host;
 pub mod profiles;

@@ -156,3 +156,46 @@ async fn sessions_need_tmux_and_a_detected_machine() {
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn session_files_over_sftp() {
+    use std::{fs, os::unix::fs::symlink};
+    if !have_tmux() || !std::path::Path::new("/usr/lib/openssh/sftp-server").exists() {
+        return;
+    }
+    let app = start().await;
+    let sshd = TestSshd::start("sftp").await;
+    let id = ready_machine(&app, &sshd).await;
+    assert_eq!(create(&app, id, "sh-main").await.0, StatusCode::CREATED);
+    let dir = sshd.home.join("c0d3r");
+    fs::write(dir.join("test.rs"), "original").unwrap();
+    fs::write(dir.join("binary"), [0, 1]).unwrap();
+    symlink("test.rs", dir.join("link")).unwrap();
+    let files = |body| post(&app, id, "files", Some(body));
+    let (status, home) = files(json!({"path":""})).await;
+    assert_eq!(status, StatusCode::OK, "{home}");
+    assert_eq!(home["root"], sshd.home.to_str().unwrap());
+    let open = |path: &str| files(json!({"session":"sh-main","path":path}));
+    let (status, listing) = open("").await;
+    assert_eq!(status, StatusCode::OK, "{listing}");
+    assert_eq!(listing["root"], dir.to_str().unwrap());
+    assert_eq!(listing["entries"].as_array().unwrap().len(), 2);
+    for name in ["binary", "link", "../test.rs", "missing"] {
+        assert!(!open(name).await.0.is_success());
+    }
+    let (status, file) = open("test.rs").await;
+    assert_eq!(status, StatusCode::OK, "{file}");
+    assert_eq!(file["text"], "original");
+    let mut save = json!({"session":"sh-main","root":file["root"],"path":"test.rs","save":{"text":"new","revision":file["revision"]}});
+    let (status, result) = files(save.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(files(save.clone()).await.0, StatusCode::CONFLICT);
+    save["save"]["revision"] = result["revision"].clone();
+    save["root"] = home["root"].clone();
+    assert_eq!(files(save.clone()).await.0, StatusCode::CONFLICT);
+    save["session"] = Value::Null;
+    save["path"] = json!("c0d3r/test.rs");
+    assert_eq!(files(save).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(fs::read_to_string(dir.join("test.rs")).unwrap(), "new");
+}

@@ -24,6 +24,7 @@ pub fn content_type(path: &str) -> &'static str {
         "webp" => "image/webp",
         "avif" => "image/avif",
         "ico" => "image/x-icon",
+        "ttf" => "font/ttf",
         "woff" => "font/woff",
         "woff2" => "font/woff2",
         "wasm" => "application/wasm",
@@ -64,6 +65,7 @@ mod tests {
             "text/css; charset=utf-8"
         );
         assert_eq!(content_type("/favicon.svg"), "image/svg+xml");
+        assert_eq!(content_type("/codicon.ttf"), "font/ttf");
         assert_eq!(content_type("/font.woff2"), "font/woff2");
         assert_eq!(content_type("/LICENSE"), "application/octet-stream");
         assert_eq!(

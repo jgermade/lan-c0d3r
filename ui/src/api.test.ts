@@ -130,3 +130,15 @@ describe("gateway updates", () => {
     await expect(createApi(fetchFn).updates()).rejects.toThrow()
   })
 })
+
+it("browses directories first and submits edits with their original revision", async () => {
+  const { seen, fetchFn } = recorder(() => jsonResponse({ root: "/work", entries: [
+    { name: "main.rs", directory: false }, { name: "src", directory: true },
+  ] }))
+  const api = createApi(fetchFn)
+  const directory = await api.files(3, { session: "sh-main", root: null, path: "" })
+  expect(directory.entries?.map(entry => entry.name)).toEqual(["src", "main.rs"])
+  const update = { session: "sh-main", root: "/work", path: "main.rs", save: { revision: "abc", text: "new" } }
+  await api.files(3, update)
+  expect(seen[1]).toMatchObject({ input: "/api/machines/3/files", method: "POST", body: update })
+})

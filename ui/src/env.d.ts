@@ -7,3 +7,4 @@ declare module "*.html" {
 
 // Stylesheets imported for their side effect (xterm.js's), bundled by Vite.
 declare module "*.css"
+declare module "*?worker" { const WorkerConstructor: new () => Worker; export default WorkerConstructor }
