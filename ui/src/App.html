@@ -583,6 +583,11 @@
 
   const tabShortLabel = (tab) => (tab.kind === "screen" ? "screen" : tab.session)
 
+  const mobileSessionName = (key) => {
+    const tab = tabFor(key)
+    return tab ? tabShortLabel(tab) : "Sessions"
+  }
+
   const tabLabel = (tab) => {
     const name = machineName(tab.machine)
     if (tab.kind === "screen") return name ? `${name} screen` : "Screen"
@@ -710,11 +715,15 @@
         class="sq-btn mobile-tabs-btn"
         :class.current="!isPage(active)"
         popovertarget="mobile-tabs-menu"
-        :aria-label="`Open terminals (${tabs.length})`"
-        title="Open terminals"
+        :aria-label="`${mobileSessionName(active)} · Open terminals (${tabs.length})`"
+        :title="mobileSessionName(active)"
       >
         <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M4.5 7l4 3-4 3M10.5 14h5" />
+        </svg>
+        <span class="session-name">{{ mobileSessionName(active) }}</span>
+        <svg class="caret" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
+          <path d="M1 4h10L6 9z" />
         </svg>
         <span class="tabs-count" aria-hidden="true">{{ tabs.length }}</span>
       </button>
@@ -1526,7 +1535,25 @@
       cursor: pointer;
     }
     .mobile-tabs-btn {
-      display: grid;
+      display: flex;
+      width: auto;
+      max-width: min(40vw, 14rem);
+      padding: 0 .5rem;
+      gap: .3rem;
+      font-size: .8125rem;
+      font-weight: 600;
+    }
+    .mobile-tabs-btn svg {
+      flex: none;
+    }
+    .mobile-tabs-btn .caret {
+      width: .75rem;
+      height: .75rem;
+    }
+    .session-name {
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
     }
     .mobile-machines {
       display: flex;
