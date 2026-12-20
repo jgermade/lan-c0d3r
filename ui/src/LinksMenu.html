@@ -52,12 +52,12 @@
     type="button"
     class="toggle"
     :popovertarget="popId"
+    aria-label="Links"
     title="Links on this terminal's screen"
   >
     <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <path d="M8.5 11.5l3-3M7 8.5L5.5 10a3.18 3.18 0 004.5 4.5L11.5 13M13 11.5l1.5-1.5A3.18 3.18 0 0010 5.5L8.5 7" />
     </svg>
-    Links
   </button>
 
   <div :id="popId" class="lc-popover" popover="auto" aria-label="Links on the screen" @toggle="onToggle">
@@ -92,10 +92,6 @@
     anchor-name: --links-trigger;
     display: inline-flex;
     align-items: center;
-    gap: 0.375rem;
-    font: inherit;
-    font-size: 0.75rem;
-    font-weight: 500;
     padding: 0.3125rem 0.625rem;
     border: 1px solid rgba(255, 255, 255, 0.14);
     border-radius: var(--radius-sm);
