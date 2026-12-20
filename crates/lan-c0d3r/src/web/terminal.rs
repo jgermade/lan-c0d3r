@@ -97,10 +97,11 @@ pub async fn attach(
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> ApiResult<Response> {
     let (machine, name) = sessions::named(&state, path).await?;
-    start(state, caller, machine, Some(name), size, upgrade).await
+    start(state, caller, machine, Target::Session(name), size, upgrade).await
 }
 
 pub async fn host_shell(
+    headers: axum::http::HeaderMap,
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
     id: Result<Path<i64>, PathRejection>,
@@ -111,14 +112,19 @@ pub async fn host_shell(
     if !matches!(machine.host.as_str(), "127.0.0.1" | "::1") {
         return Err(ApiError::NotFound);
     }
-    start(state, caller, machine, None, size, upgrade).await
+    start(state, caller, machine, Target::Host(headers), size, upgrade).await
+}
+
+enum Target {
+    Session(String),
+    Host(axum::http::HeaderMap),
 }
 
 async fn start(
     state: AppState,
     caller: Caller,
     machine: Machine,
-    name: Option<String>,
+    target: Target,
     size: Result<Query<Size>, QueryRejection>,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> ApiResult<Response> {
@@ -133,9 +139,9 @@ async fn start(
         status: rejection.status(),
         message: rejection.body_text(),
     })?;
-    let (tmux, name) = match name {
-        Some(name) => (Some(state.access.tmux_path(&machine).await?), name),
-        None => (None, "host shell".to_owned()),
+    let (tmux, name, headers) = match target {
+        Target::Session(name) => (Some(state.access.tmux_path(&machine).await?), name, None),
+        Target::Host(headers) => (None, "host shell".to_owned(), Some(headers)),
     };
     let permit = Arc::clone(&state.terminals)
         .try_acquire_owned()
@@ -152,8 +158,21 @@ async fn start(
     Ok(upgrade
         .max_message_size(MAX_MESSAGE)
         .max_frame_size(MAX_MESSAGE)
-        .on_upgrade(move |socket| async move {
+        .on_upgrade(move |mut socket| async move {
             let _permit = permit;
+            if let Some(headers) = headers {
+                let check = super::passkeys::authorize(&state, &headers, &mut socket).await;
+                if let Err(error) = check {
+                    let (_, body) = error.parts();
+                    finish(&mut socket, with_type(body, "error"), close_code::POLICY).await;
+                    return;
+                }
+                if let Some(watch) = &watch
+                    && !matches!(watch.auth.is_device(watch.device).await, Ok(true))
+                {
+                    return;
+                }
+            }
             run(socket, access, watch, machine, tmux, name, size).await;
         }))
 }

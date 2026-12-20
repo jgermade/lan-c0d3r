@@ -14,7 +14,7 @@
   const { machineColor, platformLabel, statusView } = await import("./machines")
   const { DEVICES_HREF, SETTINGS_HREF, TUNNEL_HREF, UPDATES_HREF, directHref, parseRoute, screenHref, sessionsHref, terminalHref } = await import("./routes")
   const { inRunnerOrder, sessionsBlocker } = await import("./sessions")
-  const { DEVICES, HOST, MACHINES, PROFILES, SETTINGS, TUNNEL, UPDATES, close, follow, isPage, loadTabs, pageStorage, saveTabs, tabTitle, toneOf } =
+  const { DEVICES, HOST, MACHINES, PROFILES, SETTINGS, TUNNEL, SECURITY, UPDATES, close, follow, isPage, loadTabs, pageStorage, saveTabs, tabTitle, toneOf } =
     await import("./tabs")
   const { isExposed } = await import("./tunnel")
 
@@ -113,6 +113,7 @@
     else if (active === PROFILES) document.title = "Profiles · lan-c0d3r"
     else if (active === DEVICES) document.title = "Devices · lan-c0d3r"
     else if (active === SETTINGS) document.title = "Settings · lan-c0d3r"
+    else if (active === SECURITY) document.title = "Security · Settings · lan-c0d3r"
     else if (active === UPDATES) document.title = "Updates · Settings · lan-c0d3r"
     else if (active === TUNNEL) document.title = "Tunnel · Settings · lan-c0d3r"
     else document.title = "lan-c0d3r"
@@ -814,7 +815,7 @@
           </svg>
           Devices
         </a>
-        <a class="nav-item" :class.current="active === SETTINGS || active === TUNNEL || active === UPDATES" :href="SETTINGS_HREF" @click="closeNavMenu">
+        <a class="nav-item" :class.current="active === SETTINGS || active === TUNNEL || active === SECURITY || active === UPDATES" :href="SETTINGS_HREF" @click="closeNavMenu">
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="10" cy="10" r="2.75" />
             <path d="M10 3.2v1.6M10 15.2v1.6M3.2 10h1.6M15.2 10h1.6M5.2 5.2l1.1 1.1M13.7 13.7l1.1 1.1M14.8 5.2l-1.1 1.1M6.3 13.7l-1.1 1.1" />
@@ -844,7 +845,7 @@
       <div :elseif="active === DEVICES" class="stage-scroll pad">
         <DevicesPage :api :skew @signedout="$emit('signedout')" />
       </div>
-      <div :elseif="active === SETTINGS || active === TUNNEL || active === UPDATES" class="stage-scroll pad">
+      <div :elseif="active === SETTINGS || active === TUNNEL || active === SECURITY || active === UPDATES" class="stage-scroll pad">
         <SettingsPage
           :theme
           @cycle-theme="cycleTheme"
@@ -852,7 +853,7 @@
           :skew
           :tunnel
           @updates-changed="updateAvailable = $event.detail"
-          :initialTab="active === UPDATES ? 'updates' : active === TUNNEL ? 'tunnel' : 'general'"
+          :initialTab="active === SECURITY ? 'security' : active === UPDATES ? 'updates' : active === TUNNEL ? 'tunnel' : 'general'"
           @spines="atEdges = $event.detail"
           @turns="alwaysRight = $event.detail"
           @tunnel-changed="tunnelChanged($event.detail)"

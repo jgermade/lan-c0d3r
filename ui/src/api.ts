@@ -894,6 +894,11 @@ export interface Api {
   stageScreenSetupScript(id: number): Promise<ScreenSetupScript>
   /** Creates and enables `~/.config/systemd/user/wayvnc.service` (no `sudo`). */
   enableWayvncService(id: number): Promise<{ path: string }>
+  passkeyStatus(): Promise<{ origin: string | null; signedIn: boolean }>
+  beginPasskey(code: string): Promise<{ publicKey: PublicKeyCredentialCreationOptionsJSON }>
+  finishPasskey(credential: ReturnType<PublicKeyCredential["toJSON"]>): Promise<void>
+  beginRemoval(code: string): Promise<{ publicKey: PublicKeyCredentialRequestOptionsJSON }>
+  finishRemoval(credential: ReturnType<PublicKeyCredential["toJSON"]>): Promise<void>
   getSettings(): Promise<AppSettings>
   updateSettings(input: Partial<AppSettings>): Promise<AppSettings>
   /** Starts installing tmux with the machine's Homebrew; returns the live status and log. */
@@ -1003,6 +1008,13 @@ export function createApi(rawFetch: Fetch = browserFetch): Api {
     getScreenSetupScript: (id) => call("GET", `${machine(id)}/screen/setup-script`, parseScreenSetupScript),
     stageScreenSetupScript: (id) => call("POST", `${machine(id)}/screen/setup-script`, parseScreenSetupScript),
     enableWayvncService: (id) => call("POST", `${machine(id)}/screen/wayvnc-service`, parseWayvncService),
+    passkeyStatus: () => call("GET", "/api/passkey", value => value as { origin: string | null; signedIn: boolean }),
+    beginPasskey: code => call("POST", "/api/passkey/register", value =>
+      value as { publicKey: PublicKeyCredentialCreationOptionsJSON }, { code }),
+    finishPasskey: credential => call("POST", "/api/passkey/register/finish", nothing, credential),
+    beginRemoval: code => call("POST", "/api/passkey/remove", value =>
+      value as { publicKey: PublicKeyCredentialRequestOptionsJSON }, { code }),
+    finishRemoval: credential => call("POST", "/api/passkey/remove/finish", nothing, credential),
     getSettings: () => call("GET", "/api/settings", parseAppSettings),
     updateSettings: (input) => call("PUT", "/api/settings", parseAppSettings, input),
     installTmux: (id) => call("POST", `${machine(id)}/ssh/install-tmux`, parseTmuxInstall),

@@ -3,6 +3,7 @@
 // does not carry them. (Imports written in a component's script are bundled
 // with it: this one has to live in a module.)
 
+import { assertPasskey } from "./passkeys"
 import { copyText } from "./clipboard"
 import { binaryStringBytes, TerminalConnection, type TerminalState } from "./terminal"
 import { showToast } from "./toast"
@@ -61,7 +62,7 @@ export async function openScreen(
   fitShown()
 
   const connection = new TerminalConnection({
-    url, reconnect,
+    url, reconnect, verify: reconnect ? undefined : assertPasskey,
     onOutput: (data) => term.write(data),
     onState: (state) => {
       onState(state)

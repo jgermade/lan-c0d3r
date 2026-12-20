@@ -1,8 +1,9 @@
 <script :setup="{ api, theme, skew = 0, tunnel = null, initialTab = 'general' }">
   const Updates = await import("./Updates.html")
+  const Passkeys = await import("./Passkeys.html")
   const ThemeIcon = await import("./ThemeIcon.html")
   const TunnelPage = await import("./TunnelPage.html")
-  const { SETTINGS_HREF, TUNNEL_HREF, UPDATES_HREF } = await import("./routes")
+  const { SETTINGS_HREF, SECURITY_HREF, TUNNEL_HREF, UPDATES_HREF } = await import("./routes")
   const { showToast } = await import("./toast")
   const { isExposed } = await import("./tunnel")
 
@@ -34,13 +35,13 @@
     }
   }
 
-  $: if (initialTab === "tunnel" || initialTab === "general" || initialTab === "updates") {
+  $: if (initialTab === "security" || initialTab === "tunnel" || initialTab === "general" || initialTab === "updates") {
     tab = initialTab
   }
 
   const pickTab = (next) => {
     tab = next
-    const href = next === "updates" ? UPDATES_HREF : next === "tunnel" ? TUNNEL_HREF : SETTINGS_HREF
+    const href = next === "security" ? SECURITY_HREF : next === "updates" ? UPDATES_HREF : next === "tunnel" ? TUNNEL_HREF : SETTINGS_HREF
     if (window.location.hash !== href) window.location.hash = href
   }
 
@@ -100,6 +101,8 @@
     >
       General
     </button>
+    <button type="button" role="tab" class="tab" :class.active="tab === 'security'"
+      :aria-selected="tab === 'security' ? 'true' : 'false'" @click="pickTab('security')">Security</button>
     <button
       type="button"
       role="tab"
@@ -204,6 +207,9 @@
   <div :elseif="tab === 'updates'" class="panel" role="tabpanel">
     <Updates :api :skew @changed="$emit('updates-changed', $event.detail)" />
   </div>
+  <div :elseif="tab === 'security'" class="panel" role="tabpanel">
+    <Passkeys :api :skew />
+  </div>
   <div :else class="panel" role="tabpanel">
     <TunnelPage :api :skew @changed="$emit('tunnel-changed', $event.detail)" />
   </div>
@@ -242,6 +248,7 @@
     color: var(--ink-3);
   }
   .tabs {
+    overflow-x: auto;
     display: flex;
     gap: 0.25rem;
     border-bottom: 1px solid var(--border);

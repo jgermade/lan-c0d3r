@@ -6,6 +6,7 @@
 // JSON: `resize` from here; `ready`, `exit` and `error` from the server.
 
 export type ServerMessage =
+  | { type: "passkey"; publicKey: PublicKeyCredentialRequestOptionsJSON }
   | { type: "ready" }
   /** `ended`: the session is gone; otherwise it was only detached. */
   | { type: "exit"; ended: boolean; status: number | null }
@@ -22,6 +23,9 @@ export function parseServerMessage(text: string): ServerMessage | null {
   if (typeof value !== "object" || value === null) return null
   const message = value as Record<string, unknown>
   switch (message.type) {
+    case "passkey":
+      if (!message.publicKey || typeof message.publicKey !== "object") return null
+      return { type: "passkey", publicKey: message.publicKey as PublicKeyCredentialRequestOptionsJSON }
     case "ready":
       return { type: "ready" }
     case "exit":
@@ -104,6 +108,7 @@ export interface SocketLike {
 
 export interface ConnectionOptions {
   reconnect?: boolean
+  verify?(options: PublicKeyCredentialRequestOptionsJSON, signal: AbortSignal): Promise<unknown>
   /** The address to attach with, for the terminal's size at that moment. */
   url(cols: number, rows: number): string
   onOutput(data: Uint8Array): void
@@ -129,6 +134,7 @@ export class TerminalConnection {
   private cols = 80
   private rows = 24
   private ready = false
+  private verification?: AbortController
   /** Set by a message that says how this socket ends. */
   private outcome: TerminalState | null = null
   /** A retryable error the server sent before closing. */
@@ -191,7 +197,13 @@ export class TerminalConnection {
     }
   }
 
+  private cancelVerification(): void {
+    this.verification?.abort()
+    this.verification = undefined
+  }
+
   private drop(): void {
+    this.cancelVerification()
     const socket = this.socket
     this.socket = null
     this.ready = false
@@ -226,7 +238,23 @@ export class TerminalConnection {
     const message = parseServerMessage(text)
     if (!message) return
     switch (message.type) {
+      case "passkey": {
+        const socket = this.socket
+        if (!socket || !this.options.verify || this.ready || this.verification) return
+        const controller = new AbortController()
+        this.verification = controller
+        this.options.verify(message.publicKey, controller.signal).then(result => {
+          if (!controller.signal.aborted && socket === this.socket && !this.ready)
+            socket.send(JSON.stringify(result))
+        }).catch(() => {
+          if (controller.signal.aborted || socket !== this.socket) return
+          this.outcome = { kind: "failed", code: "passkey", message: "Passkey verification cancelled or unavailable." }
+          socket.close(1000)
+        })
+        break
+      }
       case "ready":
+        this.cancelVerification()
         this.ready = true
         this.attempt = 0
         this.setState({ kind: "open" })
@@ -249,6 +277,7 @@ export class TerminalConnection {
   }
 
   private onClose(): void {
+    this.cancelVerification()
     this.socket = null
     this.ready = false
     if (this.closed) return

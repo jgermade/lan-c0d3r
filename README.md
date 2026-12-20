@@ -23,6 +23,24 @@ lan-c0d3r runs no daemon on the machines it manages and installs nothing on them
 tmux, with the machine's own Homebrew, when you ask; everything else it needs there is
 listed, with the commands to run, in [`docs/machine-setup.md`](docs/machine-setup.md).
 
+## Host terminal passkey
+
+Open **Settings → Security** from a signed-in device on the stable HTTPS
+address you use for the gateway. A fixed intergate hostname works. Use a
+trusted certificate and a DNS name. Enter a label email and a fresh TOTP
+code, then follow the browser prompt. The passkey manager shows
+`c0d3r:<email>`. The gateway stores the public credential and origin.
+
+Registration is optional. Once enabled, each new direct host terminal
+requires user verification on the registered origin (same scheme, host
+and port). The SSH key and host pin are still required. Other features,
+including ordinary tmux sessions, are outside this check.
+
+Keep a backup with your passkey provider. Only one passkey is supported.
+Before changing the gateway URL, remove the passkey on its original origin
+using both the passkey and a fresh TOTP code. Resetting TOTP does not
+remove it.
+
 ## Remote files
 
 Choose **Files** on an online machine with verified SSH to browse its home
