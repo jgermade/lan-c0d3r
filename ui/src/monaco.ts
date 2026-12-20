@@ -22,24 +22,55 @@ import "monaco-editor/esm/vs/basic-languages/dockerfile/dockerfile.contribution.
 
 Object.assign(globalThis, { MonacoEnvironment: { getWorker: () => new EditorWorker() } })
 
-export function mount(container: HTMLElement, path: string, text: string, readOnly: boolean,
-  change: (dirty: boolean) => void, save: () => void) {
+export function mount(container: HTMLElement, readOnly: boolean,
+  change: (path: string, dirty: boolean) => void, save: () => void) {
   const theme = getComputedStyle(container).colorScheme
   const dark = theme === "dark" || (theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches)
-  const model = editor.createModel(text, undefined, Uri.from({ scheme: "sftp", path: "/" + path }))
   const view = editor.create(container, {
-    model, readOnly, theme: dark ? "vs-dark" : "vs", automaticLayout: true,
+    model: null, readOnly, theme: dark ? "vs-dark" : "vs", automaticLayout: true,
     minimap: { enabled: false }, fontSize: 14, scrollBeyondLastLine: false,
-    links: false, contextmenu: false, padding: { top: 12 }, ariaLabel: path,
+    links: false, contextmenu: false, padding: { top: 12 },
   })
-  let saved = model.getAlternativeVersionId()
-  model.onDidChangeContent(() => change(saved !== model.getAlternativeVersionId()))
+  const buffers = new Map<string, {
+    model: editor.ITextModel
+    saved: number
+    position: editor.ICodeEditorViewState | null
+  }>()
+  let active = ""
   view.addCommand(KeyMod.CtrlCmd | KeyCode.KeyS, save)
-  view.focus()
   return {
-    value: () => model.getValue(undefined, true),
+    show(path: string, text?: string) {
+      const current = buffers.get(active)
+      if (current) current.position = view.saveViewState()
+      if (!buffers.has(path) && text !== undefined) {
+        const model = editor.createModel(text, undefined, Uri.from({ scheme: "sftp", path: "/" + path }))
+        const buffer = { model, saved: model.getAlternativeVersionId(), position: null }
+        model.onDidChangeContent(() => change(path, buffer.saved !== model.getAlternativeVersionId()))
+        buffers.set(path, buffer)
+      }
+      const next = buffers.get(path)!
+      active = path
+      view.setModel(next.model)
+      view.updateOptions({ ariaLabel: path })
+      if (next.position) view.restoreViewState(next.position)
+      view.focus()
+    },
+    close(path: string) {
+      if (path === active) { view.setModel(null); active = "" }
+      buffers.get(path)?.model.dispose()
+      buffers.delete(path)
+    },
+    value: () => buffers.get(active)!.model.getValue(undefined, true),
     lock: (busy: boolean) => view.updateOptions({ readOnly: readOnly || busy }),
-    saved: () => { saved = model.getAlternativeVersionId(); change(false) },
-    dispose: () => { view.dispose(); model.dispose() },
+    saved() {
+      const buffer = buffers.get(active)!
+      buffer.saved = buffer.model.getAlternativeVersionId()
+      change(active, false)
+    },
+    dispose() {
+      view.dispose()
+      for (const buffer of buffers.values()) buffer.model.dispose()
+      buffers.clear()
+    },
   }
 }
