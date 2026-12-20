@@ -95,10 +95,11 @@ jobs:
           merge-multiple: true
 
       - name: Checksums
+        env:
+          SIGNING_KEY: ${{ secrets.LAN_C0D3R_RELEASE_KEY }}
         working-directory: target/dist
         run: |
-          cp ../../setup.sh .
-          sha256sum lan-c0d3r-*.tar.gz setup.sh > SHA256SUMS
+          sh ../../scripts/sign-release.sh ../..
           cat SHA256SUMS
 
       - uses: actions/attest-build-provenance@v4
@@ -113,6 +114,7 @@ jobs:
           PRERELEASE: ${{ inputs.prerelease }}
         run: |
           set -- target/dist/lan-c0d3r-*.tar.gz target/dist/setup.sh target/dist/SHA256SUMS
+          if [ -f target/dist/SHA256SUMS.sig ]; then set -- "$@" target/dist/SHA256SUMS.sig; fi
           if [ "$PRERELEASE" = "true" ]; then set -- "$@" --prerelease; fi
           gh release create "v$VERSION" "$@" \
             --repo "$GITHUB_REPOSITORY" --title "v$VERSION" --generate-notes --verify-tag
@@ -142,9 +144,11 @@ jobs:
           persist-credentials: false
 
       - name: The site
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           mkdir _site
-          cp setup.sh _site/setup.sh
+          gh release download "v$VERSION" --pattern setup.sh --dir _site --repo "$GITHUB_REPOSITORY"
           cat > _site/index.html <<HTML
           <!doctype html>
           <html lang="en">

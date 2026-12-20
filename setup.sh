@@ -350,6 +350,60 @@ EOF
 # The unit, written on every install and update, so that its hardening
 # reaches gateways installed before. Type=notify: `systemctl start` returns
 # once lan-c0d3r listens, and fails if it exits first.
+# The release build embeds the public key and the matching helper.
+RELEASE_KEY=""
+write_updater() {
+	[ -n "$RELEASE_KEY" ] || return 0
+	for tool in ssh-keygen curl sha256sum runuser timeout; do
+		need "$tool" || { say "Missing $tool. Skipping in-app updates."; return 0; }
+	done
+	cat >"$TMP/updater" <<'UPDATER'
+# UPDATE_HELPER
+UPDATER
+	printf 'lan-c0d3r %s\n' "$RELEASE_KEY" > "$TMP/signers"
+	cat >"$TMP/socket" <<'SOCKET'
+[Unit]
+Description=lan-c0d3r update requests
+[Socket]
+ListenStream=/run/lan-c0d3r-update.sock
+Accept=yes
+MaxConnections=1
+SocketGroup=lan-c0d3r
+SocketMode=0660
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target
+SOCKET
+	cat >"$TMP/helper-unit" <<'SERVICE'
+[Unit]
+Description=Install a signed lan-c0d3r release
+[Service]
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+ExecStart=/bin/sh /usr/local/lib/lan-c0d3r-update
+RuntimeMaxSec=9min
+TimeoutStopSec=150
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/run /usr/local/bin /var/lib/lan-c0d3r /var/lib/lan-c0d3r-update
+StateDirectory=lan-c0d3r-update
+StateDirectoryMode=0700
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SERVICE
+	as_root install -D -m 0700 "$TMP/updater" /usr/local/lib/lan-c0d3r-update
+	as_root install -m 0644 "$TMP/signers" /etc/lan-c0d3r-update.signers
+	as_root install -m 0644 "$TMP/socket" /etc/systemd/system/lan-c0d3r-update.socket
+	as_root install -m 0644 "$TMP/helper-unit" /etc/systemd/system/lan-c0d3r-update@.service
+	as_root systemctl daemon-reload
+	as_root systemctl enable --now lan-c0d3r-update.socket
+}
+
 write_unit() {
 	cat >"$TMP/unit" <<EOF
 # Written by lan-c0d3r' setup.sh: an update replaces it. For changes of
@@ -406,6 +460,7 @@ SystemCallErrorNumber=EPERM
 WantedBy=multi-user.target
 EOF
 	as_root install -m 0644 "$TMP/unit" "$UNIT"
+	write_updater
 	as_root systemctl daemon-reload
 }
 
@@ -552,12 +607,17 @@ uninstall_lan_c0d3r() {
 
 	if installed; then
 		as_root systemctl disable --quiet lan-c0d3r || true
+		if [ -f /etc/systemd/system/lan-c0d3r-update.socket ]; then
+			as_root systemctl disable --now lan-c0d3r-update.socket
+			as_root rm -f /etc/systemd/system/lan-c0d3r-update.socket /etc/systemd/system/lan-c0d3r-update@.service \
+				/usr/local/lib/lan-c0d3r-update /etc/lan-c0d3r-update.signers /run/lan-c0d3r-update.status
+		fi
 		as_root rm -f "$UNIT"
 		as_root systemctl daemon-reload
 	fi
 	as_root rm -f "$BIN"
 	if [ "$PURGE" = 1 ]; then
-		as_root rm -rf "$DATA_DIR"
+		as_root rm -rf "$DATA_DIR" /var/lib/lan-c0d3r-update
 		as_root rm -f "$OPTIONS_FILE"
 		if id -u "$SERVICE_USER" >/dev/null 2>&1; then as_root userdel "$SERVICE_USER" || true; fi
 		say "Uninstalled lan-c0d3r, and deleted its data, its options and its user."
