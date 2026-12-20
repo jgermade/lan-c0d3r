@@ -89,7 +89,7 @@
       const updated = await api.checkMachine(machine.id)
       $emit("replace", updated)
       if (!sessionsBlocker(updated) && updated.status.state === "online") {
-        $emit("refresh-sessions", { id: updated.id, background: true })
+        $emit("refresh-sessions", { id: updated.id, background: false })
       }
     })
 
@@ -272,64 +272,51 @@
             Edit
           </button>
         </div>
-
-        <div class="actions-main">
-          <button
-            :if="selected().ssh.state !== 'ready'"
-            type="button"
-            class="btn btn-sm btn-primary"
-            @click="openSsh(selected())"
-          >
-            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="7" cy="10" r="3" />
-              <path d="M10 10h7M14 10v2.5M17 10v2" />
-            </svg>
-            Set up SSH
-          </button>
-          <button
-            type="button"
-            class="btn btn-sm"
-            :disabled="cardBusy(selected()) || !!wakeBlocker(selected())"
-            :title="wakeBlocker(selected()) || 'Send a Wake-on-LAN magic packet'"
-            @click="wake(selected())"
-          >
-            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M11 2L4 11h6l-1 7 7-9h-6l1-7z" />
-            </svg>
-            {{ busy[selected().id] === "wake" ? "Waking…" : "Wake" }}
-          </button>
-          <button
-            type="button"
-            class="btn btn-sm"
-            :disabled="cardBusy(selected())"
-            :title="selected().ssh.state === 'ready' ? 'Check that it answers, and what it has installed' : 'Check that it answers'"
-            @click="check(selected())"
-          >
-            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M16 10a6 6 0 11-1.76-4.24M16 4v3.5h-3.5" />
-            </svg>
-            {{ busy[selected().id] === "check" ? "Checking…" : "Check now" }}
-          </button>
-        </div>
       </div>
     </div>
 
-    <div :if="selected().ssh.capabilities" class="tool-groups">
-        <div :each="group in toolGroups(selected().ssh.capabilities)" :key="group.label" role="group" :aria-label="group.label" class="tools">
-          <button
-            :each="tool in group.tools"
-            :key="tool.name"
-            type="button"
-            class="tool"
-            :class="tool.found ? 'found' : 'missing'"
-            :title="tool.found ? `${tool.label}${tool.detail ? ' ' + tool.detail : ''} (${tool.title})` : `${tool.label} — not installed`"
-            @click="selectedTool = tool.name"
-          >
-            <span class="tool-symbol"><ToolIcon :name="tool.name" :muted="!tool.found" /></span>
-            <span>{{ tool.label }}</span>
-            <span :if="tool.found && tool.detail" class="tool-ver">{{ tool.detail }}</span>
-          </button>
-        </div>
+    <div class="tool-groups">
+      <div :if="selected().ssh.capabilities" role="group" aria-label="Environment tools" class="tools">
+        <button
+          :each="tool in toolGroups(selected().ssh.capabilities)[1].tools"
+          :key="tool.name"
+          type="button"
+          class="tool"
+          :class="tool.found ? 'found' : 'missing'"
+          :title="tool.found ? `${tool.label}${tool.detail ? ' ' + tool.detail : ''} (${tool.title})` : `${tool.label} — not installed`"
+          @click="selectedTool = tool.name"
+        >
+          <span class="tool-symbol"><ToolIcon :name="tool.name" :muted="!tool.found" /></span>
+          <span>{{ tool.label }}</span>
+          <span :if="tool.found && tool.detail" class="tool-ver">{{ tool.detail }}</span>
+        </button>
+      </div>
+      <div class="actions-main">
+        <button
+          :if="selected().ssh.state !== 'ready'"
+          type="button"
+          class="btn btn-sm btn-primary"
+          @click="openSsh(selected())"
+        >
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="7" cy="10" r="3" />
+            <path d="M10 10h7M14 10v2.5M17 10v2" />
+          </svg>
+          Set up SSH
+        </button>
+        <button
+          type="button"
+          class="btn btn-sm"
+          :disabled="cardBusy(selected()) || !!wakeBlocker(selected())"
+          :title="wakeBlocker(selected()) || 'Send a Wake-on-LAN magic packet'"
+          @click="wake(selected())"
+        >
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M11 2L4 11h6l-1 7 7-9h-6l1-7z" />
+          </svg>
+          {{ busy[selected().id] === "wake" ? "Waking…" : "Wake" }}
+        </button>
+      </div>
     </div>
 
     <div :if="missingTmux(selected())" class="callout warn">
@@ -394,6 +381,21 @@
       @close="closeLog(selected())"
     />
 
+    <div class="sessions-heading">
+      <h2>Sessions</h2>
+      <button
+        type="button"
+        class="btn btn-sm btn-ghost"
+        :disabled="cardBusy(selected()) || !!sessionsByMachine[selected().id]?.loading"
+        :title="selected().ssh.state === 'ready' ? 'Check that it answers, and what it has installed' : 'Check that it answers'"
+        @click="check(selected())"
+      >
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M16 10a6 6 0 11-1.76-4.24M16 4v3.5h-3.5" />
+        </svg>
+        {{ busy[selected().id] === "check" || sessionsByMachine[selected().id]?.loading ? "Checking…" : "Check now" }}
+      </button>
+    </div>
     <SessionsPanel
       :if="!sessionsBlocker(selected())"
       :api
@@ -401,6 +403,7 @@
       :state="sessionsByMachine[selected().id] ?? null"
       :profiles
       :now
+      @tool="selectedTool = $event.detail"
       @refresh="$emit('refresh-sessions', $event.detail)"
     />
     <div :elseif="selected().ssh.state !== 'ready'" class="setup-cta">
@@ -495,8 +498,19 @@
   .fact.warn-text svg { color: var(--warn-dot); }
   .fact.probe { color: var(--ink-3); }
   .sep { opacity: 0.5; }
+  .sessions-heading, .tool-groups {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .sessions-heading {
+    border-top: 2px solid var(--machine-color, var(--border));
+    margin: 1.25rem 0 .75rem;
+    padding-top: 1rem;
+  }
+  .sessions-heading h2 { font-size: 1rem; margin: 0; }
   .tool-groups {
-    display: grid;
     gap: .5rem;
     margin-top: .875rem;
   }
@@ -549,8 +563,7 @@
     flex-wrap: wrap;
     justify-content: flex-end;
     gap: 0.375rem;
-    margin-top: auto;
-    padding-top: 0.5rem;
+    margin-left: auto;
   }
   .actions-side {
     display: flex;
@@ -558,9 +571,7 @@
     gap: 0.25rem;
   }
   .setup-cta {
-    margin-top: 1.5rem;
-    padding: 1.25rem;
-    border-top: 2px solid var(--machine-color, var(--border));
+    padding: .5rem 0;
     display: flex;
     flex-wrap: wrap;
     align-items: center;

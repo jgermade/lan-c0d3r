@@ -1,6 +1,7 @@
 // Display helpers for a machine's tmux sessions.
 
-import type { Awake, Machine, Profile, TmuxSession } from "./api"
+import { toolGroups } from "./machines"
+import type { Capabilities, Awake, Machine, Profile, TmuxSession } from "./api"
 
 /** A name for a new session, starting with `base`, that none of `sessions` has. */
 export function suggestName(sessions: TmuxSession[], base = "main"): string {
@@ -75,4 +76,28 @@ export function sessionsBlocker(machine: Machine): string | null {
   if (!capabilities) return "test the connection first, so lan-c0d3r finds tmux"
   if (!capabilities.tools.tmux) return "tmux was not found on it: install it, then test again"
   return null
+}
+
+const prefixes: Record<string, string> = { shell: "sh-", agy: "ag-", claude: "cc-", codex: "cx-" }
+
+/** Profiles determine the runner. Session names are arbitrary and only affect display. */
+export function sessionCards(cap: Capabilities, sessions: TmuxSession[], profiles: Profile[]) {
+  const runners = toolGroups(cap)[0].tools
+  const byId = new Map(profiles.map(profile => [profile.id, profile]))
+  const names = new Set(sessions.map(session => session.name))
+  const rows = sessions.map(session => {
+    const profile = session.profile === null ? null : byId.get(session.profile)
+    const program = profile?.builtin || profile?.program.split("/").pop()
+    const runner = runners.find(tool => tool.name === program)?.name ?? "shell"
+    const prefix = prefixes[runner]
+    const short = session.name.startsWith(prefix) ? session.name.slice(prefix.length) : ""
+    const label = short && !names.has(short) ? short : session.name
+    const custom = session.profile !== null && !profile?.builtin ? runsLabel(session, profiles) : ""
+    return { session, runner, label, custom, remote: remoteControlState(session, profiles), state: agentState(session) }
+  })
+  return runners.map(tool => ({
+    ...tool,
+    profile: profiles.find(profile => profile.builtin === tool.name) ?? null,
+    rows: rows.filter(row => row.runner === tool.name),
+  }))
 }

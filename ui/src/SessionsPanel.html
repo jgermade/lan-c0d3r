@@ -7,11 +7,11 @@
   const { confirmDialog } = await import("./dialog")
   const { ago } = await import("./machines")
   const { terminalHref } = await import("./routes")
-  const { agentState, remoteControlState, runsLabel, sessionInfo } = await import("./sessions")
+  const { sessionCards, sessionInfo } = await import("./sessions")
 
   let actionError = ""
   let busy = ""
-  let creating = false
+  let creating = null
   let lastMachineId = null
 
   const sessions = () => state?.sessions ?? []
@@ -20,10 +20,14 @@
   const error = () => actionError || state?.error || ""
   const clock = () => Math.max(now, state?.updatedAt ?? 0)
 
-  const sessionIcon = (session) => {
-    if (session.profile === null) return "shell"
-    const profile = profiles.find((p) => p.id === session.profile)
-    return profile ? profile.builtin || profile.program : ""
+  const cards = () => sessionCards(machine.ssh.capabilities, sessions(), profiles)
+  const offline = () => machine.status.state === "offline"
+  const disabled = () => offline() || !!busy || loading()
+  const canCreate = (card) => card.found && (card.name === "shell" || !!card.profile)
+  const menuId = (row) => `actions-${machine.id}-${row.session.name}`
+  const act = (event, action, session) => {
+    event.currentTarget.closest("[popover]").hidePopover()
+    action(session)
   }
 
   const refresh = (background = false) => {
@@ -34,7 +38,7 @@
   $: if (machine?.id && machine.id !== lastMachineId) {
     lastMachineId = machine.id
     actionError = ""
-    creating = false
+    creating = null
     if (!state?.loaded && !state?.loading) {
       refresh(false)
     }
@@ -92,281 +96,205 @@
 </script>
 
 <section class="sessions" aria-label="tmux sessions">
-  <div class="top">
-    <h2>Sessions</h2>
-    <button type="button" class="btn btn-ghost btn-sm" :disabled="!!busy || loading()" @click="refresh(false)">
-      {{ loading() ? "Loading…" : "Refresh" }}
-    </button>
-  </div>
-
-  <p :if="error()" class="notice error" role="alert">{{ error() }}</p>
-  <p :if="loaded() && !sessions().length" class="empty">No active tmux sessions on this machine.</p>
-
-  <ul :if="sessions().length" class="list">
-    <li :each="session in sessions()" :key="session.name" class="session-row">
-      <span class="session-icon" aria-hidden="true">
-        <svg :if="session.profile === null" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M5 7l4 3-4 3M11 14h4" />
-        </svg>
-        <ToolIcon :else :name="sessionIcon(session)" />
-      </span>
-      <div class="about">
-        <div class="session-head">
-          <a class="open-session" :href="terminalHref(machine.id, session.name)" :aria-label="`Open ${session.name}`">
-            <code>{{ session.name }}</code>
-          </a>
-          <span class="profile">{{ runsLabel(session, profiles) }}</span>
-          <span
-            :if="agentState(session)"
-            class="pill state-pill"
-            :class="agentState(session).exited ? 'warn' : 'ok'"
-            :title="agentState(session).label"
-            :aria-label="agentState(session).label"
-          >
-            <span class="dot" aria-hidden="true"></span>
-            <span class="state-label">{{ agentState(session).label }}</span>
-          </span>
-        </div>
-        <div class="info">
-          <span class="info-extra">{{ sessionInfo(session) }} · </span>active {{ ago(session.activity_at, clock()) }}
-        </div>
-      </div>
-      <div class="row-actions">
-        <button
-          :if="remoteControlState(session, profiles)"
-          type="button"
-          class="action"
-          :class="remoteControlState(session, profiles).enabled ? 'remote-on' : 'muted'"
-          :disabled="!!busy"
-          :aria-label="remoteControlState(session, profiles).enabled ? 'Remote Control on — toggle off' : 'Remote Control off — toggle on'"
-          :title="remoteControlState(session, profiles).enabled ? 'Remote Control is on — click to turn off (restarts session)' : 'Remote Control is off — click to turn on (restarts session)'"
-          @click="toggleRemote(session, remoteControlState(session, profiles))"
-        >
-          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="10" cy="10" r="1.5" fill="currentColor" stroke="none" />
-            <path d="M6.8 6.8a4.5 4.5 0 000 6.4M13.2 6.8a4.5 4.5 0 010 6.4" />
-            <path :if="remoteControlState(session, profiles).enabled" d="M4.2 4.2a8.2 8.2 0 000 11.6M15.8 4.2a8.2 8.2 0 010 11.6" />
-          </svg>
-        </button>
-        <button
-          :if="agentState(session)?.exited"
-          type="button"
-          class="action"
-          :aria-label="`Restart ${session.name}`"
-          :disabled="!!busy"
-          title="Run the program again in this session"
-          @click="restart(session)"
-        >
-          <svg viewBox="0 0 20 20" aria-hidden="true">
-            <path d="M3 4v5h5M3 9a7 7 0 1 1 2 6" />
-          </svg>
-        </button>
-        <button type="button" class="action kill" :aria-label="`Kill ${session.name}`" title="Kill session" :disabled="!!busy" @click="kill(session)">
-          <svg viewBox="0 0 20 20" aria-hidden="true">
-            <path d="M3 5h14M8 5V3h4v2M5 5l1 12h8l1-12M8.5 8v6m3-6v6" />
-          </svg>
-        </button>
-      </div>
-    </li>
-  </ul>
-
-  <button type="button" class="add-session" :disabled="!!busy" @click="creating = true">
-    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-      <path d="M10 4.5v11M4.5 10h11" />
-    </svg>
-    New session
-  </button>
-
-  <p class="footnote">
-    Runs as <code class="inline-code">{{ machine.ssh_user }}</code>. Sessions survive closing the tab; press
-    <code class="inline-code">Ctrl-b d</code> to detach. Manage profiles in the menu.
+  <p :if="offline()" class="notice offline" role="status">
+    {{ loaded() ? "Machine offline. Showing the last known sessions." : "Machine offline. Wake it to load sessions." }}
   </p>
+  <p :elseif="error()" class="notice error" role="alert">{{ error() }}</p>
+  <div class="cards">
+    <article :each="card in cards()" :key="card.name" class="runner" :data-runner="card.name" :class.missing="!card.found">
+      <header>
+        <button class="details" type="button" :title="card.title" @click="$emit('tool', card.name)">
+          <span class="symbol"><ToolIcon :name="card.name" :muted="!card.found" /></span>
+          <strong>{{ card.label }}</strong>
+          <code :if="card.detail">{{ card.detail }}</code>
+        </button>
+        <span class="count" :if="loaded()">{{ card.rows.length }}</span>
+        <button :if="canCreate(card)" class="action add" type="button" :title="'New ' + card.label + ' session'"
+          :aria-label="'New ' + card.label + ' session'" :disabled="disabled()" @click="creating = card">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v14M3 10h14" /></svg>
+        </button>
+      </header>
+      <ul :if="card.rows.length" class="list">
+        <li :each="row in card.rows" :key="row.session.name" class="session-row">
+          <span class="lamp" :class.exited="row.state?.exited" :class.idle="offline() || (!row.state && !row.session.attached)"
+            :title="row.state?.label || sessionInfo(row.session)"></span>
+          <div class="summary">
+            <a class="open-session" :href="offline() ? null : terminalHref(machine.id, row.session.name)"
+              :aria-disabled="offline()" :aria-label="'Open ' + row.session.name"
+              :title="row.session.name + ' · ' + (row.state?.label || sessionInfo(row.session)) + ' · active ' + ago(row.session.activity_at, clock())">
+              <code>{{ row.label }}</code>
+              <small :if="row.custom">{{ row.custom }}</small>
+            </a>
+            <small :if="row.state?.exited" class="exited-text">Exited</small>
+            <small :else class="time">{{ ago(row.session.activity_at, clock()) }}</small>
+          </div>
+          <button
+            :if="row.remote"
+            type="button"
+            class="action"
+            :class="row.remote.enabled ? 'remote-on' : 'muted'"
+            :disabled="disabled()"
+            :aria-label="row.remote.enabled ? 'Remote Control on — toggle off' : 'Remote Control off — toggle on'"
+            :title="row.remote.enabled ? 'Remote Control is on — click to turn off (restarts session)' : 'Remote Control is off — click to turn on (restarts session)'"
+            @click="toggleRemote(row.session, row.remote)"
+          >
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="10" cy="10" r="1.5" fill="currentColor" stroke="none" />
+              <path d="M6.8 6.8a4.5 4.5 0 000 6.4M13.2 6.8a4.5 4.5 0 010 6.4" />
+              <path :if="row.remote.enabled" d="M4.2 4.2a8.2 8.2 0 000 11.6M15.8 4.2a8.2 8.2 0 010 11.6" />
+            </svg>
+          </button>
+          <button class="action more" type="button" :popovertarget="menuId(row)" :aria-label="'Actions for ' + row.session.name"
+            :disabled="disabled()" :style="'anchor-name: --' + menuId(row)">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v.1M10 10v.1M10 16v.1" stroke-width="3" /></svg>
+          </button>
+          <div class="menu" :id="menuId(row)" popover="auto" :style="'position-anchor: --' + menuId(row)">
+            <button type="button" :if="row.state?.exited" :disabled="disabled()" @click="act($event, restart, row.session)">Restart</button>
+            <button type="button" class="kill" :disabled="disabled()" @click="act($event, kill, row.session)">Kill session</button>
+          </div>
+        </li>
+      </ul>
+      <button :if="!card.found" class="empty" type="button" @click="$emit('tool', card.name)">Not installed · How to install</button>
+      <button :elseif="!card.rows.length && !offline() && loaded() && canCreate(card)" class="empty" type="button"
+        :disabled="disabled()" @click="creating = card">+ New session</button>
+      <span :elseif="!card.rows.length" class="empty">{{ loading() ? "Loading…" : offline() ? "Offline" : "Unavailable" }}</span>
+    </article>
+  </div>
 
   <NewSessionModal
     :if="creating"
     :api
+    :initialProfile="creating.profile"
     :machine
     :sessions="sessions()"
     :profiles
     @created="refresh(true)"
-    @close="creating = false"
+    @close="creating = null"
   />
 </section>
 
 <style scoped>
-  .sessions {
-    margin-top: 1.5rem;
-    padding-top: 1.25rem;
-    border-top: 2px solid var(--machine-color, var(--border));
+  .offline { background: var(--surface-subtle); border-color: var(--border); color: var(--ink-2); }
+  .sessions { container-type: inline-size; }
+  .cards {
+    display: grid;
+    align-items: start;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: .75rem;
   }
-  .top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.75rem;
-    margin-bottom: 0.75rem;
+  @container (width < 50rem) {
+    .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
-  h2 {
-    margin: 0;
-    font-size: 0.9375rem;
-    font-weight: 650;
-    letter-spacing: -0.01em;
-    color: var(--ink);
+  @container (width < 32rem) {
+    .cards { grid-template-columns: minmax(0, 1fr); }
   }
-  .empty {
-    margin: 0 0 0.75rem;
-    font-size: 0.8125rem;
-    color: var(--ink-3);
+  .runner {
+    container-type: inline-size;
+    --accent: var(--indigo);
+    --tint: color-mix(in srgb, var(--accent) 9%, var(--surface));
+    --line: color-mix(in srgb, var(--border) 60%, transparent);
+    min-width: 0;
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border);
+    box-shadow: 0 2px 4px #0f172a0b;
+    background: var(--surface);
+    overflow: hidden;
   }
-  .list {
-    list-style: none;
-    margin: 0 0 0.75rem;
-    padding: 0;
-  }
-  .session-row {
-    position: relative;
+  .runner[data-runner="agy"] { --accent: light-dark(#008669, #50d7bd); }
+  .runner[data-runner="claude"] { --accent: light-dark(#c45227, #ff9266); }
+  .runner[data-runner="codex"] { --accent: light-dark(#385beb, #94adff); }
+  header, .details, .session-row {
     display: flex;
     align-items: center;
     gap: .625rem;
-    padding: .5rem;
-    border-bottom: 1px solid var(--border);
-    transition: background-color .14s ease;
   }
-  .session-row:hover, .session-row:focus-within {
-    background: var(--surface-subtle);
+  header {
+    padding: .5rem .75rem .5rem 1rem;
+    background: color-mix(in srgb, var(--accent) 5%, var(--surface));
+    border-bottom: 1px solid var(--line);
   }
-  .session-icon {
+  button { border: 0; background: none; font: inherit; color: inherit; cursor: pointer; padding: 0; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  .details { min-width: 0; font-size: 1.25rem; }
+  .symbol { display: grid; place-items: center; }
+  .details strong { font-size: .9375rem; letter-spacing: -.015em; }
+  .details code, small, .count { color: var(--ink-3); font-size: .75rem; }
+  .details code, .open-session { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .details:hover, .empty:hover:not(:disabled) { color: var(--accent); }
+  .count {
     display: grid;
     place-items: center;
-    flex: none;
-    font-size: 1.125rem;
+    margin-left: auto;
+    min-width: 1.375rem;
+    height: 1.375rem;
+    padding: 0 .375rem;
+    background: var(--tint);
+    color: var(--accent);
+    border-radius: 2rem;
+    font-weight: 650;
   }
-  .session-icon svg, .action svg {
-    width: 1.125rem;
-    height: 1.125rem;
-  }
-  .about {
-    flex: 1;
-    min-width: 0;
-  }
-  .session-head, .row-actions {
-    display: flex;
-    align-items: center;
-  }
-  .session-head {
-    gap: .5rem;
-  }
-  .open-session, .profile, .info {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .open-session {
+  .action { position: relative; display: grid; place-items: center; flex: none; width: 2rem; height: 2rem; border-radius: var(--radius-sm); color: var(--ink-3); }
+  .action svg { width: 1.125rem; height: 1.125rem; stroke: currentColor; fill: none; stroke-linecap: round; stroke-width: 1.8; }
+  .action.add { color: var(--accent); }
+  .action.remote-on { color: var(--indigo); background: var(--indigo-soft); }
+  .action:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 16%, var(--surface)); color: var(--accent); }
+  .list { margin: 0; padding: 0; list-style: none; }
+  .session-row { position: relative; gap: .25rem; padding: .4375rem .75rem .4375rem 1rem; }
+  .session-row + .session-row { border-top: 1px solid var(--line); }
+  .session-row:has(a[href]):is(:hover,:focus-within) { background: var(--tint); }
+  .lamp { width: .5rem; height: .5rem; border-radius: 50%; background: var(--ok-dot); flex: none; margin-right: .4rem; }
+  .lamp.exited { background: var(--warn-dot); }
+  .lamp.idle { background: #94a3b8; }
+  .summary { flex: 1; min-width: 0; display: flex; align-items: center; }
+  .open-session { flex: 1; text-decoration: none; color: var(--ink); font-size: .875rem; font-weight: 600; }
+  .open-session small { margin-left: .5rem; font-weight: 400; }
+  .open-session[href]::after { content: ""; position: absolute; inset: 0; cursor: pointer; }
+  .open-session[aria-disabled="true"] { color: var(--ink-3); }
+  .time, .exited-text { padding-inline: .25rem; }
+  .exited-text { color: var(--warn); }
+  .empty { display: block; width: 100%; padding: 1rem; text-align: center; font-size: .8125rem; color: var(--ink-3); }
+  .missing header { background: var(--surface-subtle); color: var(--ink-3); min-height: 3.0625rem; }
+  .menu {
+    margin: auto;
+    padding: .25rem;
     color: var(--ink);
-    text-decoration: none;
-    font-weight: 600;
-    font-size: .875rem;
-  }
-  /* Stretch the link over the row. Only the individual buttons sit above it. */
-  .open-session::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    cursor: pointer;
-  }
-  .open-session:hover {
-    color: var(--indigo);
-  }
-  .open-session:focus-visible::after {
-    outline: 2px solid var(--indigo);
-    border-radius: var(--radius-sm);
-  }
-  .profile, .info {
-    color: var(--ink-3);
-    font-size: .75rem;
-  }
-  .info {
-    margin-top: .125rem;
-  }
-  .pill.state-pill {
-    padding: 0;
-    background: transparent;
-    border: none;
-    flex: none;
-  }
-  .action {
-    position: relative;
-    display: grid;
-    place-items: center;
-    width: 2.25rem;
-    height: 2.25rem;
-    color: var(--ink-3);
-    background: transparent;
-    border: none;
-    border-radius: var(--radius-sm);
-    cursor: pointer;
-  }
-  .action svg {
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.6;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
-  .action.remote-on, .action:hover:not(:disabled) {
-    background: var(--indigo-soft);
-    color: var(--indigo);
-  }
-  .action.kill:hover:not(:disabled) {
-    color: var(--bad);
-    background: var(--bad-soft);
-  }
-  .action:disabled {
-    opacity: .5;
-    cursor: wait;
-  }
-  .add-session {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.375rem;
-    width: 100%;
-    padding: 0.625rem 0.875rem;
-    font: inherit;
-    font-size: 0.8125rem;
-    font-weight: 500;
-    color: var(--ink-2);
-    background: transparent;
-    border: 1.5px dashed var(--border-strong);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-sm);
     border-radius: var(--radius-md);
-    cursor: pointer;
-    transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
   }
-  .add-session:hover:not(:disabled) {
-    background: var(--indigo-soft);
-    border-color: var(--indigo-border);
-    color: var(--indigo);
+  @supports (top: anchor(bottom)) {
+    .menu { inset: auto; margin: 0; top: anchor(bottom); right: anchor(right); position-try-fallbacks: flip-block; }
   }
-  .add-session:disabled {
-    opacity: 0.45;
-    cursor: not-allowed;
+  .menu button { display: block; width: 100%; border-radius: var(--radius-sm); padding: .5rem .75rem; font-size: .8125rem; text-align: left; }
+  .menu button:hover { background: var(--surface-subtle); }
+  .kill { color: var(--bad); }
+  @container (width < 18rem) {
+    header { padding: .5rem .375rem .5rem .625rem; gap: .25rem; min-height: 3.625rem; }
+    .details {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+      gap: .125rem .375rem;
+      text-align: left;
+    }
+    .symbol { grid-row: 1 / 3; }
+    .details strong { font-size: .875rem; }
+    .details code { grid-column: 2; font-size: .6875rem; }
+    .session-row { padding: .5rem .25rem .5rem .75rem; min-height: 3.5rem; }
+    .summary { display: grid; gap: .125rem; }
+    .time, .exited-text { padding: 0; font-size: .6875rem; }
+    .lamp { margin-right: .25rem; }
+    .action { width: 1.875rem; }
   }
-  .add-session svg {
-    width: 0.9375rem;
-    height: 0.9375rem;
-  }
-  .footnote {
-    margin: 0.75rem 0 0;
-    font-size: 0.75rem;
-    color: var(--ink-3);
+  @container (width < 13rem) {
+    header { gap: .125rem; padding-left: .5rem; }
+    .details { gap: .125rem .25rem; font-size: 1rem; }
+    .details strong { font-size: .8125rem; }
   }
   @media (max-width: 40rem) {
-    .session-row {
-      padding-inline: 0;
-      gap: .375rem;
-    }
-    .profile, .state-label, .info-extra {
-      display: none;
-    }
+    .cards { gap: .625rem; }
+    header, .session-row { padding-inline: .625rem; }
+    .details { gap: .375rem; }
+    .action { width: 2.25rem; height: 2.25rem; }
   }
 </style>

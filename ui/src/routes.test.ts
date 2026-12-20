@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { DEVICES_HREF, PROFILES_HREF, parseRoute, screenHref, sessionsHref, terminalHref } from "./routes"
-import { quotaAgent, agentState, remoteControlState, runsLabel, sessionInfo, sessionsBlocker, suggestName } from "./sessions"
+import { quotaAgent, agentState, remoteControlState, runsLabel, sessionCards, sessionInfo, sessionsBlocker, suggestName } from "./sessions"
 import { capabilitiesJson, profileJson } from "./fixtures"
 import { parseCapabilities, parseProfile, type Machine, type TmuxSession } from "./api"
 
@@ -35,6 +35,24 @@ describe("sessions", () => {
     keep_awake: null,
     remote_control: null,
     ...extra,
+  })
+
+  it("groups by runner, keeping custom profiles and the full session identity", () => {
+    const cap = parseCapabilities(capabilitiesJson())!
+    const profiles = [
+      parseProfile(profileJson({ id: 8, builtin: "codex", program: "codex" })),
+      parseProfile(profileJson({ id: 9, builtin: null, program: "/usr/bin/claude", name: "Review" })),
+    ]
+    const cards = sessionCards(cap, [
+      session("cx-web", { profile: 8 }), session("cc-main", { profile: 9 }),
+      session("sh-work"), session("work"), session("ag-script", { profile: 42 }),
+    ], profiles)
+    expect(cards.map(card => card.name)).toEqual(["shell", "agy", "claude", "codex"])
+    expect(cards[0].rows.map(row => row.label)).toEqual(["sh-work", "work", "ag-script"])
+    expect(cards[1]).toMatchObject({ found: false, rows: [] })
+    expect(cards[2].rows[0]).toMatchObject({ label: "main", custom: "Review" })
+    expect(cards[3].profile?.id).toBe(8)
+    expect(cards[3].rows[0]).toMatchObject({ label: "web", session: { name: "cx-web" } })
   })
 
   it("only requests account percentages for the matching running profile", () => {

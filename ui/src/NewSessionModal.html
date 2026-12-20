@@ -1,4 +1,4 @@
-<script :setup="{ api, machine, sessions = [], profiles = [] }">
+<script :setup="{ api, machine, sessions = [], profiles = [], initialProfile = null }">
   // Native modal dialog to start a shell or agent session. tmux is the only
   // executable environment today; container choices explain their state while
   // their runners are implemented.
@@ -9,8 +9,8 @@
   const { terminalHref } = await import("./routes")
   const { suggestName } = await import("./sessions")
 
-  let run = ""
-  let name = suggestName(sessions, nameBase(null, "~/c0d3r"))
+  let run = initialProfile ? String(initialProfile.id) : ""
+  let name = ""
   let nameTouched = false
   let nameError = ""
   let folder = ""
@@ -65,6 +65,9 @@
       profile.program === "agy")
   const hasRemoteArg = (profile) =>
     !!profile?.args?.some((arg) => arg === "--remote-control" || arg.startsWith("--remote-control="))
+
+  remoteControl = hasRemoteArg(chosen())
+  suggest()
 
   const pick = (event) => {
     run = event.target.value
@@ -171,7 +174,6 @@
               class="visually-hidden"
               value=""
               :checked="run === ''"
-              autofocus
               @change="pick"
             />
             <span class="choice-icon" aria-hidden="true">
@@ -233,6 +235,7 @@
           <span class="label">Name</span>
           <input
             name="name"
+            autofocus
             class="field-input mono"
             :value="name"
             maxlength="40"
