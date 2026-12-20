@@ -61,7 +61,8 @@ not listed still needs asking.
   tracing-subscriber, hmac, sha1 and sha2 (TOTP, cookie signing), getrandom, qrcode
   (TOTP enrollment QR, rendered as SVG on the server), rustls, tokio-rustls and rcgen
   (HTTPS on the LAN listener), reqwest with rustls and no default features (HTTPS
-  requests: intergate's `/client.json` and the tunnel self-check).
+  requests to intergate and GitHub), sigstore-verify (offline public release
+  attestations, with aws-lc-rs for verification only).
 - Rust build (`build.rs`): sha2, brotli, flate2.
 - Rust, optional: ts-rs (TypeScript types generated from the API types).
 - Rust, tests only: tokio-tungstenite (WebSocket client; M3, the version axum's `ws`
@@ -321,7 +322,7 @@ each one needs tests.
 - Small, focused commits, one task each.
 - Never commit `ui/dist/`, `target/` or anything in `.tmp/`.
 - Releases are built only by GitHub Actions: an archive per target, `setup.sh`,
-  `SHA256SUMS`, and a build provenance attestation. Never publish binaries built by
+  `VERSION`, `SHA256SUMS` and a Sigstore build provenance bundle. Never publish binaries built by
   hand.
 - To release: Actions → Release → Run workflow, from `main`, choosing `patch`, `minor`
   or `major` (and whether it is a pre-release). It runs `build.yml` at that commit as

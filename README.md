@@ -43,15 +43,15 @@ or opt into checks every six hours. Pre-releases are optional. A dot by the vers
 indicates a newer release. A check sends the gateway version and IP address to
 GitHub. It never installs anything.
 
-To enable installation on an existing gateway, run the signed release's installer
-once after the maintainer has configured signing.
+To enable in-app updates on an existing gateway, run the first Sigstore-enabled
+release's installer once.
 
 ```sh
 curl -fsSL https://jgermade.github.io/lan-c0d3r/setup.sh | sh -s -- reinstall
 ```
 
 This initial installer is the trust bootstrap. Use a trusted copy. It needs systemd,
-curl, sha256sum, runuser, timeout and OpenSSH with `ssh-keygen -Y verify`.
+curl, sha256sum, runuser and timeout.
 The web service stays unprivileged. A signed-in device and a fresh authenticator
 code are required to start installation from the browser. The independent systemd
 helper accepts a newer version number through a local socket. It downloads only
@@ -65,19 +65,32 @@ previous binary and SQLite files from the root-only backup in
 if the gateway stays offline. A power loss during replacement can require manual
 recovery. Installer or unit changes still require running setup.sh.
 
-### Release signing for maintainers
+### Release verification
 
-Create a dedicated Ed25519 key once on a trusted machine, outside the checkout.
-Keep a protected offline backup. Protect access to release workflows and secrets.
+GitHub Actions uses its short-lived OIDC identity to attest the Linux archives,
+installer and SHA256SUMS with Sigstore. The manifest includes the digest of
+`VERSION` (the numeric version followed by a newline). The workflow verifies
+the published bundle format before pushing a tag. It needs no signing secret.
+
+The installed Rust binary checks the bundle offline against embedded public
+Sigstore roots, the transparency log proof and the exact release workflow on
+`main`. It also checks the repository and owner IDs and requires a GitHub-hosted
+runner. Neither GitHub CLI nor a GitHub token is needed on the gateway.
+Keep the verifier dependency up to date for root rotations. If a gateway cannot
+trust a new signing root, use a freshly trusted installer to bootstrap it again.
+
+To check a downloaded release with a trusted, Sigstore-enabled binary, place
+`SHA256SUMS`, `SHA256SUMS.sigstore.json` and your archive in one directory.
+For example, for version 1.2.3 on ARM64, run the following there.
 
 ```sh
-ssh-keygen -t ed25519 -N '' -f lan-c0d3r-release
-gh secret set LAN_C0D3R_RELEASE_KEY --repo jgermade/lan-c0d3r < lan-c0d3r-release
+lan-c0d3r verify-release 1.2.3 &&
+  sha256sum --check --ignore-missing SHA256SUMS
 ```
 
-The Release workflow embeds only the public key in setup.sh and publishes
-`SHA256SUMS.sig`. Without the secret, releases support manual installation only.
-Changing the key requires bootstrapping existing gateways again.
+Check that the output explicitly includes your archive with a successful result.
+The initial installer and its first binary remain a separate trust decision.
+The installer checks downloaded files against checksums obtained over HTTPS.
 
 ## Development
 

@@ -77,6 +77,35 @@ jobs:
         with:
           ref: ${{ github.sha }}
 
+      - uses: actions/download-artifact@v8
+        with:
+          path: target/dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: target/dist
+        run: |
+          sh ../../scripts/package-release.sh ../..
+          cat SHA256SUMS
+
+      - uses: actions/attest-build-provenance@v4
+        id: provenance
+        with:
+          subject-path: |
+            target/dist/lan-c0d3r-*.tar.gz
+            target/dist/setup.sh
+            target/dist/SHA256SUMS
+
+      - name: Verify the offline bundle before publication
+        working-directory: target/dist
+        env:
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+        run: |
+          cp "$BUNDLE" SHA256SUMS.sigstore.json
+          sha256sum --check SHA256SUMS
+          tar -xzf lan-c0d3r-linux-amd64.tar.gz lan-c0d3r
+          ./lan-c0d3r verify-release "$VERSION"
+
       # The same change build.yml built with, committed and tagged. The push is
       # atomic: if main moved since the run started, neither the commit nor the
       # tag is pushed, and the run fails before releasing anything.
@@ -89,32 +118,13 @@ jobs:
           git tag --annotate "v$VERSION" --message "v$VERSION"
           git push --atomic origin "HEAD:refs/heads/main" "refs/tags/v$VERSION"
 
-      - uses: actions/download-artifact@v8
-        with:
-          path: target/dist
-          merge-multiple: true
-
-      - name: Checksums
-        env:
-          SIGNING_KEY: ${{ secrets.LAN_C0D3R_RELEASE_KEY }}
-        working-directory: target/dist
-        run: |
-          sh ../../scripts/sign-release.sh ../..
-          cat SHA256SUMS
-
-      - uses: actions/attest-build-provenance@v4
-        with:
-          subject-path: |
-            target/dist/lan-c0d3r-*.tar.gz
-            target/dist/setup.sh
-
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           PRERELEASE: ${{ inputs.prerelease }}
         run: |
           set -- target/dist/lan-c0d3r-*.tar.gz target/dist/setup.sh target/dist/SHA256SUMS
-          if [ -f target/dist/SHA256SUMS.sig ]; then set -- "$@" target/dist/SHA256SUMS.sig; fi
+          set -- "$@" target/dist/VERSION target/dist/SHA256SUMS.sigstore.json
           if [ "$PRERELEASE" = "true" ]; then set -- "$@" --prerelease; fi
           gh release create "v$VERSION" "$@" \
             --repo "$GITHUB_REPOSITORY" --title "v$VERSION" --generate-notes --verify-tag

@@ -350,17 +350,16 @@ EOF
 # The unit, written on every install and update, so that its hardening
 # reaches gateways installed before. Type=notify: `systemctl start` returns
 # once lan-c0d3r listens, and fails if it exits first.
-# The release build embeds the public key and the matching helper.
-RELEASE_KEY=""
+# Only the release installer contains the helper script.
+PACKAGED_UPDATER=0
 write_updater() {
-	[ -n "$RELEASE_KEY" ] || return 0
-	for tool in ssh-keygen curl sha256sum runuser timeout; do
+	[ "$PACKAGED_UPDATER" = 1 ] || return 0
+	for tool in curl sha256sum runuser timeout; do
 		need "$tool" || { say "Missing $tool. Skipping in-app updates."; return 0; }
 	done
 	cat >"$TMP/updater" <<'UPDATER'
 # UPDATE_HELPER
 UPDATER
-	printf 'lan-c0d3r %s\n' "$RELEASE_KEY" > "$TMP/signers"
 	cat >"$TMP/socket" <<'SOCKET'
 [Unit]
 Description=lan-c0d3r update requests
@@ -397,7 +396,6 @@ ProtectControlGroups=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 SERVICE
 	as_root install -D -m 0700 "$TMP/updater" /usr/local/lib/lan-c0d3r-update
-	as_root install -m 0644 "$TMP/signers" /etc/lan-c0d3r-update.signers
 	as_root install -m 0644 "$TMP/socket" /etc/systemd/system/lan-c0d3r-update.socket
 	as_root install -m 0644 "$TMP/helper-unit" /etc/systemd/system/lan-c0d3r-update@.service
 	as_root systemctl daemon-reload
@@ -610,7 +608,7 @@ uninstall_lan_c0d3r() {
 		if [ -f /etc/systemd/system/lan-c0d3r-update.socket ]; then
 			as_root systemctl disable --now lan-c0d3r-update.socket
 			as_root rm -f /etc/systemd/system/lan-c0d3r-update.socket /etc/systemd/system/lan-c0d3r-update@.service \
-				/usr/local/lib/lan-c0d3r-update /etc/lan-c0d3r-update.signers /run/lan-c0d3r-update.status
+				/usr/local/lib/lan-c0d3r-update /run/lan-c0d3r-update.status
 		fi
 		as_root rm -f "$UNIT"
 		as_root systemctl daemon-reload
