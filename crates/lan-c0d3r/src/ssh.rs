@@ -274,14 +274,25 @@ pub async fn connect(
 }
 
 impl Session {
-    pub async fn sftp(&self) -> Result<russh_sftp::client::RawSftpSession, SshError> {
+    pub async fn sftp(&self, saving: bool) -> Result<russh_sftp::client::RawSftpSession, SshError> {
         let channel = self.handle.channel_open_session().await?;
         channel.request_subsystem(true, "sftp").await?;
         let client = russh_sftp::client::RawSftpSession::new(channel.into_stream());
-        client
+        let version = client
             .init()
             .await
             .map_err(|_| SshError::Protocol("SFTP is unavailable on this machine".into()))?;
+        if saving
+            && version
+                .extensions
+                .get("posix-rename@openssh.com")
+                .map(String::as_str)
+                != Some("1")
+        {
+            return Err(SshError::Protocol(
+                "This SFTP server does not support atomic saves.".into(),
+            ));
+        }
         Ok(client)
     }
 
