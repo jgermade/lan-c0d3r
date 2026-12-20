@@ -1,6 +1,6 @@
 // Display helpers for a machine's tmux sessions.
 
-import { toolGroups } from "./machines"
+import { agentOrder, toolGroups } from "./machines"
 import type { Capabilities, Awake, Machine, Profile, TmuxSession } from "./api"
 
 /** A name for a new session, starting with `base`, that none of `sessions` has. */
@@ -80,6 +80,21 @@ export function sessionsBlocker(machine: Machine): string | null {
 
 const prefixes: Record<string, string> = { shell: "sh-", agy: "ag-", claude: "cc-", codex: "cx-" }
 
+function runnerFor(profile?: Profile | null) {
+  const program = profile?.builtin || profile?.program.split("/").pop()
+  return agentOrder.find(name => name === program) ?? "shell"
+}
+
+export function inRunnerOrder(sessions: TmuxSession[], profiles: Profile[]) {
+  const byId = new Map(profiles.map(profile => [profile.id, profile]))
+  const groups = { shell: [], agy: [], claude: [], codex: [] } as Record<string, TmuxSession[]>
+  for (const session of sessions) {
+    const profile = session.profile === null ? null : byId.get(session.profile)
+    groups[runnerFor(profile)].push(session)
+  }
+  return ["shell", ...agentOrder].flatMap(name => groups[name])
+}
+
 /** Profiles determine the runner. Session names are arbitrary and only affect display. */
 export function sessionCards(cap: Capabilities, sessions: TmuxSession[], profiles: Profile[]) {
   const runners = toolGroups(cap)[0].tools
@@ -87,8 +102,7 @@ export function sessionCards(cap: Capabilities, sessions: TmuxSession[], profile
   const names = new Set(sessions.map(session => session.name))
   const rows = sessions.map(session => {
     const profile = session.profile === null ? null : byId.get(session.profile)
-    const program = profile?.builtin || profile?.program.split("/").pop()
-    const runner = runners.find(tool => tool.name === program)?.name ?? "shell"
+    const runner = runnerFor(profile)
     const prefix = prefixes[runner]
     const short = session.name.startsWith(prefix) ? session.name.slice(prefix.length) : ""
     const label = short && !names.has(short) ? short : session.name

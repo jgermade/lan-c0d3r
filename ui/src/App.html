@@ -13,7 +13,7 @@
   const ToolIcon = await import("./ToolIcon.html")
   const { machineColor, platformLabel, statusView } = await import("./machines")
   const { DEVICES_HREF, SETTINGS_HREF, TUNNEL_HREF, UPDATES_HREF, directHref, parseRoute, screenHref, sessionsHref, terminalHref } = await import("./routes")
-  const { sessionsBlocker } = await import("./sessions")
+  const { inRunnerOrder, sessionsBlocker } = await import("./sessions")
   const { DEVICES, HOST, MACHINES, PROFILES, SETTINGS, TUNNEL, UPDATES, close, follow, isPage, loadTabs, pageStorage, saveTabs, tabTitle, toneOf } =
     await import("./tabs")
   const { isExposed } = await import("./tunnel")
@@ -65,7 +65,7 @@
       if (!machines.some((m) => m.id === id) && loaded) return
       sessionsByMachine = {
         ...sessionsByMachine,
-        [id]: { sessions: list, loaded: true, loading: false, error: "", updatedAt: Date.now() / 1000 },
+        [id]: { sessions: inRunnerOrder(list, profiles), loaded: true, loading: false, error: "", updatedAt: Date.now() / 1000 },
       }
     } catch (failure) {
       const latest = sessionsByMachine[id] ?? prev
@@ -304,7 +304,8 @@
 
   const bringForward = (key) => {
     restoreBook(key)
-    const saved = savedFronts.get(tabFor(key)?.machine)
+    const id = key === MACHINES ? selectedId : key === HOST ? gateway() : tabFor(key)?.machine
+    const saved = savedFronts.get(id)
     alongside = saved?.has(key) ? [...saved].filter((other) => other !== key) : []
     active = key
     if (tabFor(key)) selectedId = tabFor(key).machine
@@ -379,6 +380,15 @@
   }
 
   const selectMachine = (machine) => {
+    const saved = savedFronts.get(machine.id)
+    if (machine.id !== currentMachine() && saved?.size > 1) {
+      const first = saved.values().next().value
+      const tab = tabFor(first)
+      if (tab || isPage(first)) {
+        window.location.hash = bookHref(tab ?? { key: first, machine: machine.id })
+        return
+      }
+    }
     const href = sessionsHref(machine.id)
     if (machine.id === currentMachine() && active !== MACHINES) {
       window.location.hash = href
