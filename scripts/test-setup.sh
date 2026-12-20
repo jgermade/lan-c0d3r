@@ -165,8 +165,8 @@ awk '{ print "0000000000000000000000000000000000000000000000000000000000000000  
 	"$RELEASES/new/SHA256SUMS" >"$WORK/tampered/SHA256SUMS"
 if setup "$WORK/tampered" reinstall -y; then fail "a bad checksum was accepted"; fi
 said "does not match its checksum"
-if setup "$RELEASES/new" reinstall -y --version 0.0.7; then fail "the wrong version was accepted"; fi
-said "the archive of v0.0.7 holds lan-c0d3r $NEW"
+if setup "$RELEASES/new" reinstall -y --version "$OLD"; then fail "the wrong version was accepted"; fi
+said "the archive of v$OLD holds lan-c0d3r $NEW"
 version_is "$NEW"
 healthy
 ok "a bad checksum, or an archive of another version, is refused"
