@@ -671,11 +671,7 @@
             </svg>
             <span class="tab-details">
               <span class="tab-icon" aria-hidden="true">
-                <svg :if="tabServiceIcon(tab) === 'screen'" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-                  <rect x="2.5" y="3.5" width="15" height="10.5" rx="2" />
-                  <path d="M7 17h6M10 14v3" />
-                </svg>
-                <svg :elseif="tabServiceIcon(tab) === 'shell'" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <svg :if="tabServiceIcon(tab) === 'shell'" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M5 7l4 3-4 3M11 14h4" />
                 </svg>
                 <ToolIcon :else :name="tabServiceIcon(tab)" />
@@ -735,6 +731,9 @@
             @click="closeMobileTabsMenu"
           >
             <span class="dot" :data-tone="toneFor(tab.key)"></span>
+            <span class="tab-icon" aria-hidden="true">
+              <ToolIcon :name="tabServiceIcon(tab)" />
+            </span>
             <span class="label">{{ tabLabel(tab) }}</span>
           </a>
           <button
