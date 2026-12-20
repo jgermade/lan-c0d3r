@@ -278,13 +278,15 @@ export function toolViews(capabilities: Capabilities): ToolView[] {
   })
 }
 
+export const agentOrder = ["agy", "claude", "codex"] as const
+
 /** Keep the same runner order regardless of installation state. */
 export function toolGroups(capabilities: Capabilities) {
   const views = toolViews(capabilities)
   const tool = (id: ToolName) => views.find((item) => item.name === id)!
   const shell = { name: "shell", label: "Shell", found: true, detail: "", title: capabilities.shell || "Login shell" }
   return [
-    { label: "Session runners", tools: [shell, tool("agy"), tool("claude"), tool("codex")] },
+    { label: "Session runners", tools: [shell, ...agentOrder.map(tool)] },
     { label: "Environment tools", tools: [tool("tmux"), tool("colima"), tool("docker"), tool("kiri")] },
   ]
 }

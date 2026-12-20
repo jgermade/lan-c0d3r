@@ -15,7 +15,9 @@
   </button>
   <RemoteButton :if="sessionData" :api :machine="tab.machine" :session="tab.session" :machineName
     :sessionData :profiles :compact="true" @refresh-sessions="$emit('refresh-sessions')" />
-  <span :if="!machine" class="status" :class.running="running" :title="running ? 'Running' : 'Standby'"></span>
+  <button :if="!machine" type="button" class="status-area" tabindex="-1" :aria-label="'Open ' + label" @click="$emit('open')">
+    <span class="status" :class.running="running" :title="running ? 'Running' : 'Standby'"></span>
+  </button>
   <button :if="canSplit" type="button" class="split" :title="'Open ' + label + ' alongside'"
     :aria-label="'Open ' + label + ' alongside'" @click="$emit('split')">
     <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
@@ -36,7 +38,8 @@
     background: transparent; color: inherit; border: 0; cursor: pointer; display: flex;
     align-items: center; justify-content: center; padding: 0; font: inherit;
   }
-  button:hover, button:focus-visible { background: color-mix(in srgb, var(--indigo) 25%, transparent); }
+  .spine:has(.cover:hover, .cover:focus-visible, .status-area:hover) :is(.cover, .status-area),
+  .split:hover, .split:focus-visible { background: color-mix(in srgb, var(--indigo) 25%, transparent); }
   button:focus-visible { outline: 2px solid var(--indigo); outline-offset: -3px; }
   .cover { flex: 1; min-height: 0; flex-direction: column; justify-content: flex-start; gap: .875rem; padding: .8rem 0; }
   .icon { font-size: 1.15rem; display: flex; align-items: center; justify-content: center; }

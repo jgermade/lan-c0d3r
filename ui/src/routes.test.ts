@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { DEVICES_HREF, PROFILES_HREF, parseRoute, screenHref, sessionsHref, terminalHref } from "./routes"
-import { quotaAgent, agentState, remoteControlState, runsLabel, sessionCards, sessionInfo, sessionsBlocker, suggestName } from "./sessions"
+import { inRunnerOrder, quotaAgent, agentState, remoteControlState, runsLabel, sessionCards, sessionInfo, sessionsBlocker, suggestName } from "./sessions"
 import { capabilitiesJson, profileJson } from "./fixtures"
 import { parseCapabilities, parseProfile, type Machine, type TmuxSession } from "./api"
 
@@ -53,6 +53,14 @@ describe("sessions", () => {
     expect(cards[2].rows[0]).toMatchObject({ label: "main", custom: "Review" })
     expect(cards[3].profile?.id).toBe(8)
     expect(cards[3].rows[0]).toMatchObject({ label: "web", session: { name: "cx-web" } })
+  })
+
+  it("groups the shelf by runner while keeping each card's row order", () => {
+    const profiles = ["agy", "claude", "codex"].map((program, id) =>
+      parseProfile(profileJson({ id: id + 1, program: "/bin/" + program, builtin: null })))
+    const list = [session("ui", { profile: 3 }), session("review", { profile: 2 }),
+      session("docs", { profile: 1 }), session("cx-shell"), session("main")]
+    expect(inRunnerOrder(list, profiles).map(item => item.name)).toEqual(["cx-shell", "main", "docs", "review", "ui"])
   })
 
   it("only requests account percentages for the matching running profile", () => {

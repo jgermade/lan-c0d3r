@@ -585,15 +585,18 @@
           <span>Username</span>
           <input
             type="text"
+            name="username"
             autocomplete="username"
             :value="username"
             @input="username = $event.target.value"
           />
         </label>
+        <input :else type="text" hidden name="username" autocomplete="username" :value="'vnc:' + machineName + '#' + machine" />
         <label :if="needCreds.includes('password')" class="field">
           <span>Password</span>
           <input
             type="password"
+            name="password"
             autocomplete="current-password"
             :value="password"
             @input="password = $event.target.value"
