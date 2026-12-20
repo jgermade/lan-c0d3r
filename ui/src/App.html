@@ -357,6 +357,11 @@
     if (menu?.matches(":popover-open")) menu.hidePopover()
   }
 
+  const addFromMenu = () => {
+    closeNavMenu()
+    openEditor("new")
+  }
+
   const closeMobileTabsMenu = () => {
     const menu = $self("#mobile-tabs-menu")
     if (menu?.matches(":popover-open")) menu.hidePopover()
@@ -588,6 +593,11 @@
 
   const tabShortLabel = (tab) => (tab.kind === "screen" ? "screen" : tab.session)
 
+  const mobileSessionName = (key) => {
+    const tab = tabFor(key)
+    return tab ? tabShortLabel(tab) : "Sessions"
+  }
+
   const tabLabel = (tab) => {
     const name = machineName(tab.machine)
     if (tab.kind === "screen") return name ? `${name} screen` : "Screen"
@@ -613,7 +623,6 @@
           <OsIcon :kind="osKind(machine)" />
           <span class="m-dot" :data-tone="statusView(machine.status).tone" aria-hidden="true"></span>
         </span>
-        <span class="machine-label">{{ machine.name }}</span>
       </button>
     </nav>
 
@@ -672,11 +681,7 @@
             </svg>
             <span class="tab-details">
               <span class="tab-icon" aria-hidden="true">
-                <svg :if="tabServiceIcon(tab) === 'screen'" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-                  <rect x="2.5" y="3.5" width="15" height="10.5" rx="2" />
-                  <path d="M7 17h6M10 14v3" />
-                </svg>
-                <svg :elseif="tabServiceIcon(tab) === 'shell'" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <svg :if="tabServiceIcon(tab) === 'shell'" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M5 7l4 3-4 3M11 14h4" />
                 </svg>
                 <ToolIcon :else :name="tabServiceIcon(tab)" />
@@ -716,11 +721,15 @@
         class="sq-btn mobile-tabs-btn"
         :class.current="!isPage(active)"
         popovertarget="mobile-tabs-menu"
-        :aria-label="`Open terminals (${tabs.length})`"
-        title="Open terminals"
+        :aria-label="`${mobileSessionName(active)} · Open terminals (${tabs.length})`"
+        :title="mobileSessionName(active)"
       >
         <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M4.5 7l4 3-4 3M10.5 14h5" />
+        </svg>
+        <span class="session-name">{{ mobileSessionName(active) }}</span>
+        <svg class="caret" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
+          <path d="M1 4h10L6 9z" />
         </svg>
         <span class="tabs-count" aria-hidden="true">{{ tabs.length }}</span>
       </button>
@@ -732,6 +741,9 @@
             @click="closeMobileTabsMenu"
           >
             <span class="dot" :data-tone="toneFor(tab.key)"></span>
+            <span class="tab-icon" aria-hidden="true">
+              <ToolIcon :name="tabServiceIcon(tab)" />
+            </span>
             <span class="label">{{ tabLabel(tab) }}</span>
           </a>
           <button
@@ -779,6 +791,12 @@
           </svg>
           Machines
         </a>
+        <button type="button" class="nav-item mobile-add" @click="addFromMenu">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+            <path d="M10 3v14M3 10h14" />
+          </svg>
+          Add machine
+        </button>
         <a class="nav-item" :class.current="active === DEVICES" :href="DEVICES_HREF" @click="closeNavMenu">
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="6" y="2.5" width="8" height="15" rx="1.5" />
@@ -1316,6 +1334,7 @@
     color: var(--indigo);
     font-weight: 600;
   }
+  .mobile-add,
   .mobile-machines,
   .mobile-tabs-btn {
     display: none;
@@ -1521,6 +1540,7 @@
       overflow: visible;
     }
     .tab-group.host-group { padding: 0; border: 0; }
+    .sq-btn.add-machine,
     .brand span,
     .version:not(.down),
     .theme-btn,
@@ -1529,8 +1549,33 @@
     .host-group .pill-tab {
       display: none;
     }
+    .mobile-add {
+      display: flex;
+      width: 100%;
+      background: transparent;
+      border: 0;
+      cursor: pointer;
+    }
     .mobile-tabs-btn {
-      display: grid;
+      display: flex;
+      width: auto;
+      max-width: min(40vw, 14rem);
+      padding: 0 .5rem;
+      gap: .3rem;
+      font-size: .8125rem;
+      font-weight: 600;
+    }
+    .mobile-tabs-btn svg {
+      flex: none;
+    }
+    .mobile-tabs-btn .caret {
+      width: .75rem;
+      height: .75rem;
+    }
+    .session-name {
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
     }
     .mobile-machines {
       display: flex;
@@ -1550,7 +1595,6 @@
       position: relative;
       display: inline-flex;
       align-items: center;
-      gap: .5rem;
       flex: none;
       padding: 0 .625rem;
       border: 0;
@@ -1559,7 +1603,6 @@
       color: var(--ink);
       cursor: pointer;
     }
-    .machine-label { max-width: 5rem; }
     .m-tab.selected {
       background: color-mix(in srgb, var(--indigo) 14%, var(--surface-subtle));
       box-shadow: inset 0 -3px 0 var(--indigo);
