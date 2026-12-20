@@ -1,28 +1,15 @@
 <script :setup="{ api, machines = [], loaded = false }">
+  const HistoryChart = await import("./HistoryChart.html")
+  const HostIcon = await import("./HostIcon.html")
   const OsIcon = await import("./OsIcon.html")
   const { hostName, hostTarget, trace, traffic } = await import("./host")
-  const { suggestName } = await import("./sessions")
-  let opening = false
-  let terminalError = ""
   const target = () => host ? hostTarget(machines) : null
-  const terminal = async () => {
-    if (opening || !loaded || !host) return
-    terminalError = ""
+  const terminal = () => {
+    if (!loaded || !host) return
     const machine = target()
     if (!machine) return $emit("setup", hostName(host.hostname, machines))
     if (machine.ssh.state !== "ready") return $emit("ssh", machine)
-    if (!machine.ssh.capabilities?.tools.tmux) return $emit("select", machine)
-    opening = true
-    try {
-      const sessions = await api.listSessions(machine.id)
-      const shell = sessions.find((s) => /^sh-host(-\d+)?$/.test(s.name) && s.running && s.profile === null)
-        ?? await api.createSession(machine.id, { name: suggestName(sessions, "sh-host"), folder: "~" })
-      if (timer !== null) $emit("terminal", { machine, shell })
-    } catch (failure) {
-      terminalError = failure.message
-    } finally {
-      opening = false
-    }
+    $emit("terminal", machine)
   }
   let host = null
   let error = ""
@@ -76,17 +63,17 @@
 
 <section class="overview" aria-label="Host overview">
   <div class="toolbar">
-    <h1>Host overview</h1>
-    <small :if="updated" class="updated">Updated {{ updated }}</small>
-    <button class="btn btn-sm" type="button" :disabled="!loaded || !host || opening" @click="terminal"
-      :title="target() ? 'Terminal on ' + target().ssh_user + '@' + (host.hostname || target().host) : 'Set up SSH on this host'">
+    <h1><HostIcon name="server" /> Host overview</h1>
+    <span :if="updated && !error" class="state" data-state="up">Online</span>
+    <small :if="updated" class="updated"><HostIcon name="clock" /> Updated {{ updated }}</small>
+    <button class="btn btn-primary btn-sm" type="button" :disabled="!loaded || !host" @click="terminal"
+      :title="target() ? 'Direct SSH shell on ' + target().ssh_user + '@' + (host.hostname || target().host) + '. Disconnecting ends the shell.' : 'Set up SSH on this host'">
       <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M3 5l5 5-5 5M10 15h7" />
       </svg>
-      {{ opening ? "Opening…" : "Terminal" }}
+      Terminal
     </button>
   </div>
-  <p :if="terminalError" role="alert">{{ terminalError }}</p>
   <p :if="error" role="alert">Could not refresh host details. {{ error }}</p>
   <p :elseif="!host" role="status">Reading host metrics…</p>
   <div :if="host" class="details">
@@ -98,15 +85,15 @@
         <small :if="host.kernel">Kernel {{ host.kernel }}</small>
       </div>
       <div :if="host.uptime !== null" class="uptime">
-        <small>Uptime</small>
+        <HostIcon name="clock" /> Uptime
         <strong>{{ uptime(host.uptime) }}</strong>
       </div>
     </div>
     <div class="metrics">
-      <div :each="metric in readings()" :key="metric.label" class="reading">
+      <div :each="metric in readings()" :key="metric.label" class="reading" :data-metric="metric.label">
         <div class="numbers">
           <div>
-            <strong>{{ metric.label }}</strong>
+            <strong class="metric-title"><HostIcon :name="metric.label" /> {{ metric.label }}</strong>
             <b>{{ metric.value === null ? "—" : metric.value.toFixed(1) + metric.unit }}</b>
           </div>
           <div :if="metric.label === 'CPU' && host.core_usage.length" class="cores" aria-label="Logical CPU usage">
@@ -119,20 +106,16 @@
         </div>
         <progress :if="metric.unit === '%' && metric.value !== null" :aria-label="metric.label" :value="metric.value" max="100"></progress>
         <small>{{ metric.info }}</small>
-        <div class="chart" :if="metric.value !== null || trace(host.history, metric.label.toLowerCase())">
-          <svg viewBox="0 0 300 100" preserveAspectRatio="none" role="img" :aria-label="metric.label + ' over the last 5 minutes'">
-            <path :d="trace(host.history, metric.label.toLowerCase())" fill="none" stroke="var(--indigo)" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round" stroke-linecap="round" />
-          </svg>
-          <div><span>5 min ago</span><span>Now</span></div>
-        </div>
+        <HistoryChart :if="metric.value !== null || trace(host.history, metric.label.toLowerCase())"
+          :history="host.history" :label="metric.label" :unit="metric.unit" />
       </div>
     </div>
-    <h2>Network interfaces</h2>
+    <h2><HostIcon name="globe" /> Network interfaces</h2>
     <p :if="!host.interfaces.length">No network interfaces detected.</p>
     <div :else class="metrics networks">
       <article :each="link in host.interfaces.map(traffic)" :key="link.name" class="reading network">
         <div class="numbers">
-          <strong>{{ link.name }}</strong>
+          <strong class="metric-title"><HostIcon :name="link.name.startsWith('wl') ? 'wifi' : 'ethernet'" /> {{ link.name }}</strong>
           <span class="state" :data-state="link.state">{{ link.state }}</span>
         </div>
         <div class="addresses">
@@ -152,45 +135,47 @@
             <small>{{ bytes(link.sent) }}</small>
           </div>
         </div>
-        <div class="chart">
-          <svg viewBox="0 0 300 100" preserveAspectRatio="none" role="img" :aria-label="link.name + ' received and sent bytes per second over the last 5 minutes'">
-            <path class="rx" :d="link.inbound" />
-            <path class="tx" :d="link.outbound" />
-          </svg>
-          <div><span>5 min ago</span><span>Now</span></div>
-        </div>
+        <HistoryChart :history="link.history" :label="link.name" :link :rate />
       </article>
     </div>
   </div>
 </section>
 
 <style scoped>
-  .overview { padding: clamp(1rem, 3vw, 2rem); font-variant-numeric: tabular-nums; font-size: .9rem; }
+  .overview { --line: color-mix(in srgb, var(--border) 55%, transparent);
+    background: color-mix(in srgb, var(--surface-subtle) 28%, var(--surface));
+    min-height: 100%; padding: clamp(1rem, 2vw, 1.5rem); font-variant-numeric: tabular-nums; font-size: .9rem; }
   .toolbar, .identity { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem; }
-  .toolbar { justify-content: space-between; padding-bottom: 1rem; border-bottom: 1px solid var(--border); }
+  .toolbar { gap: .75rem; margin-bottom: 1rem; }
+  h1, h2, .metric-title, .uptime, .updated { display: flex; align-items: center; gap: .5rem; }
   h1, h2 { margin: 0; letter-spacing: -.025em; }
   h1 { font-size: 1.375rem; }
   h2 { font-size: 1.1rem; }
-  .identity { padding: 1.5rem 0; overflow-wrap: anywhere; }
+  .identity, .reading {
+    background: var(--surface); border: 1px solid var(--line); border-radius: .75rem;
+    padding: 1rem; box-shadow: 0 2px 4px #0f172a0b;
+  }
+  .identity { margin-bottom: 1rem; overflow-wrap: anywhere; }
   .identity h2 { font-size: 1.4rem; }
   .logo { display: flex; font-size: 3.25rem; }
-  .uptime { margin-left: auto; }
-  strong, small { display: block; }
+  .uptime { margin-left: auto; font-size: .8rem; border-radius: 2rem; padding: .35rem .7rem;
+    background: light-dark(#fff2d9, #432c16); color: light-dark(#854209, #ffd391); }
+  strong:not(.metric-title), small:not(.updated) { display: block; }
   small { color: var(--ink-2); font-size: .8125rem; }
-  .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .875rem; margin-bottom: 2rem; }
-  .reading { background: var(--surface-subtle); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 1rem; display: flex; flex-direction: column; gap: .5rem; }
+  .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .875rem; margin-bottom: 1.25rem; }
+  .reading { --series: light-dark(#4967bc, #8caaff); display: flex; flex-direction: column; gap: .5rem; }
   .updated { margin-left: auto; }
   .reading { min-width: 0; }
+  .reading[data-metric="CPU"] { --series: light-dark(#cc8207, #ffbe51); }
+  .reading[data-metric="Temperature"] { --series: light-dark(#cb5745, #ff9885); }
+  .metric-title { color: var(--series); }
   .numbers { display: flex; justify-content: space-between; gap: .5rem; }
   .numbers b { display: block; margin-top: .5rem; white-space: nowrap; }
   .cores { display: flex; gap: .25rem; overflow-x: auto; scrollbar-width: thin; }
   .core { position: relative; flex: none; width: 1.9rem; height: 3.25rem; background: var(--border); border-radius: .25rem; overflow: hidden; }
   .core span { position: absolute; inset: 0; text-align: center; padding-top: .2rem; font-size: .625rem; font-weight: 600; }
-  .core .filled { background: #4f46e5; color: white; }
+  .core .filled { background: var(--series); color: white; }
   .reading small { margin-bottom: auto; }
-  .chart { border-top: 1px solid var(--border); margin-top: .25rem; }
-  .chart svg { display: block; overflow: visible; width: 100%; height: 3.75rem; border-bottom: 1px solid var(--border); }
-  .chart div { display: flex; justify-content: space-between; font-size: .7rem; color: var(--ink-2); padding-top: .375rem; }
   .networks { margin: .875rem 0 0; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); }
   .network { overflow-wrap: anywhere; }
   .addresses { margin-bottom: auto; font: .78rem/1.5 var(--font-mono); }
@@ -198,17 +183,36 @@
   .rates { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; border-top: 1px solid var(--border); padding-top: .625rem; }
   .rates strong { margin: .25rem 0; font-size: 1rem; }
   .rates span { font-weight: 700; }
-  .rx { color: var(--indigo); }
+  .rx { color: var(--series); }
   .tx { color: light-dark(#087d73, #5eead4); }
-  .network path { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
-  .network path.tx { stroke-dasharray: 4 4; }
   b { font-size: 1.75rem; letter-spacing: -.04em; }
-  progress { width: 100%; height: .5rem; accent-color: var(--indigo); }
-  .state { text-transform: capitalize; }
+  progress {
+    appearance: none;
+    width: 100%;
+    height: .5rem;
+    border: 0;
+    border-radius: 1rem;
+    overflow: hidden;
+    background: light-dark(#e4e8ee, #343e4f);
+  }
+  progress::-webkit-progress-bar { background: transparent; }
+  progress::-webkit-progress-value { background: var(--series); border-radius: 1rem; }
+  progress::-moz-progress-bar { background: var(--series); border-radius: 1rem; }
+  .state { text-transform: capitalize; font-size: .75rem; padding: .2rem .55rem;
+    background: var(--surface-subtle); border-radius: 2rem; }
+  .state[data-state="up"] { background: light-dark(#def7e9, #123c2d); color: light-dark(#12643e, #8cf0bd); }
   .state::before { content: ""; display: inline-block; margin-right: .4rem; width: .5rem; height: .5rem; border-radius: 50%; background: var(--ink-3); }
   .state[data-state="up"]::before { background: #16a34a; }
   .state[data-state="down"]::before { background: var(--bad); }
+  @media (min-width: 52rem) and (max-height: 60rem) {
+    .overview { padding-block: 1rem; }
+    .identity, .reading { padding-block: .75rem; }
+    .toolbar, .identity, .metrics { margin-bottom: .75rem; }
+  }
   @media (max-width: 45rem) {
+    .toolbar { gap: .5rem; }
+    .toolbar .state { display: none; }
+    .toolbar button { margin-left: auto; }
     .updated { order: 3; width: 100%; }
     .uptime { margin-left: 0; }
     .metrics { gap: .5rem; }

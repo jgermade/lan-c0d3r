@@ -1,4 +1,4 @@
-//! A browser terminal attached to a tmux session:
+//! A browser terminal for a loopback SSH shell or a tmux session:
 //! `GET /api/machines/{id}/sessions/{name}/attach?cols=C&rows=R`, upgraded to
 //! a WebSocket.
 //!
@@ -11,7 +11,7 @@
 //! Each side waits for the other instead of buffering: input waits until
 //! the machine takes it, output until the browser does. Closing the
 //! WebSocket closes the SSH connection, which detaches the tmux client; the
-//! session goes on.
+//! session goes on. A direct host shell ends with the SSH connection.
 //!
 //! A terminal opened by a device closes when that device is revoked, at
 //! once, or within a minute if another process removed it (`lan-c0d3r totp
@@ -97,6 +97,31 @@ pub async fn attach(
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> ApiResult<Response> {
     let (machine, name) = sessions::named(&state, path).await?;
+    start(state, caller, machine, Some(name), size, upgrade).await
+}
+
+pub async fn host_shell(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    id: Result<Path<i64>, PathRejection>,
+    size: Result<Query<Size>, QueryRejection>,
+    upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
+) -> ApiResult<Response> {
+    let machine = state.machine(id).await?;
+    if !matches!(machine.host.as_str(), "127.0.0.1" | "::1") {
+        return Err(ApiError::NotFound);
+    }
+    start(state, caller, machine, None, size, upgrade).await
+}
+
+async fn start(
+    state: AppState,
+    caller: Caller,
+    machine: Machine,
+    name: Option<String>,
+    size: Result<Query<Size>, QueryRejection>,
+    upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
+) -> ApiResult<Response> {
     let Query(size) = size?;
     if !valid_size(size.cols, size.rows) {
         return Err(ApiError::BadRequest {
@@ -108,7 +133,10 @@ pub async fn attach(
         status: rejection.status(),
         message: rejection.body_text(),
     })?;
-    let tmux = state.access.tmux_path(&machine).await?;
+    let (tmux, name) = match name {
+        Some(name) => (Some(state.access.tmux_path(&machine).await?), name),
+        None => (None, "host shell".to_owned()),
+    };
     let permit = Arc::clone(&state.terminals)
         .try_acquire_owned()
         .map_err(|_| ApiError::Coded {
@@ -184,18 +212,24 @@ pub(super) async fn signed_out(watch: Option<DeviceWatch>) {
 async fn open(
     access: &Access,
     machine: &Machine,
-    tmux: &str,
+    tmux: Option<&str>,
     name: &str,
     size: Size,
 ) -> ApiResult<(Session, Terminal)> {
     let session = access.session(machine).await?;
     let opened = async {
+        let Some(tmux) = tmux else {
+            return Ok(session
+                .open_terminal(None, size.cols, size.rows)
+                .await
+                .map_err(AccessError::Ssh)?);
+        };
         if !tmux::exists(&session, tmux, name).await? {
             return Err(TmuxError::NotFound.into());
         }
         let command = tmux::attach_command(tmux, name).map_err(AccessError::from)?;
         Ok(session
-            .open_terminal(&command, size.cols, size.rows)
+            .open_terminal(Some(&command), size.cols, size.rows)
             .await
             .map_err(AccessError::Ssh)?)
     }
@@ -238,11 +272,11 @@ async fn run(
     access: Access,
     watch: Option<DeviceWatch>,
     machine: Machine,
-    tmux: String,
+    tmux: Option<String>,
     name: String,
     size: Size,
 ) {
-    let (session, terminal) = match open(&access, &machine, &tmux, &name, size).await {
+    let (session, terminal) = match open(&access, &machine, tmux.as_deref(), &name, size).await {
         Ok(opened) => opened,
         Err(error) => {
             tracing::info!(
@@ -282,16 +316,23 @@ async fn run(
             });
             finish(&mut socket, body, close_code::POLICY).await;
         }
-        End::Machine => match tmux::exists(&session, &tmux, &name).await {
-            Ok(exists) => {
-                let body = json!({ "type": "exit", "ended": !exists, "status": status });
-                finish(&mut socket, body, close_code::NORMAL).await;
+        End::Machine => {
+            let remaining = if let Some(path) = tmux {
+                tmux::exists(&session, &path, &name).await
+            } else {
+                Ok(false)
+            };
+            match remaining {
+                Ok(exists) => {
+                    let body = json!({ "type": "exit", "ended": !exists, "status": status });
+                    finish(&mut socket, body, close_code::NORMAL).await;
+                }
+                Err(error) => {
+                    let (_, body) = ApiError::from(error).parts();
+                    finish(&mut socket, with_type(body, "error"), close_code::ERROR).await;
+                }
             }
-            Err(error) => {
-                let (_, body) = ApiError::from(error).parts();
-                finish(&mut socket, with_type(body, "error"), close_code::ERROR).await;
-            }
-        },
+        }
     }
     session.close().await;
 }

@@ -1,5 +1,5 @@
-<script :setup="{ api = null, machine, session, machineName = '', platform = '', active = true, tools = null, sessionData = null, profiles = [], wide = false }">
-  // A terminal attached to tmux session `session` on machine `machine` (its
+<script :setup="{ api = null, machine, session, direct = false, machineName = '', platform = '', active = true, tools = null, sessionData = null, profiles = [], wide = false }">
+  // A direct shell or a terminal attached to tmux session `session` on machine `machine` (its
   // id), with a compact dark header showing connection state, Remote Control
   // toggle, quota usage for the running agent, and screen links.
   const LinksMenu = await import("./LinksMenu.html")
@@ -16,7 +16,7 @@
   let ready = false
   let screen = null
 
-  const canRetry = (current) => current.kind === "detached" || current.kind === "failed"
+  const canRetry = (current) => (direct && current.kind === "ended") || current.kind === "detached" || current.kind === "failed"
 
   const badge = (current) => {
     switch (current.kind) {
@@ -42,11 +42,11 @@
     gone = true
     screen?.dispose()
   })
-  const url = (cols, rows) => attachUrl(window.location, machine, session, cols, rows)
+  const url = (cols, rows) => attachUrl(window.location, machine, direct ? null : session, cols, rows)
   openScreen($self(".screen"), url, (next) => {
     state = next
     $emit("state", next)
-  })
+  }, !direct)
     .then((opened) => {
       screen = $raw(opened)
       if (gone) opened.dispose()
@@ -75,7 +75,7 @@
           <path d="M5 7l4 3-4 3M11 14h4" />
         </svg>
         <ToolIcon :else :name="serviceIcon()" />
-        <span class="term-sub-icon" title="tmux">
+        <span :if="!direct" class="term-sub-icon" title="tmux">
           <ToolIcon name="tmux" />
         </span>
       </span>
@@ -93,7 +93,7 @@
       <UsageMenu :elseif="api && provider() === 'codex' && tools?.codex" :api :machine :session agent="codex" />
       <UsageMenu :elseif="provider() === 'claude'" :api :machine :session agent="claude"
         :sample="sessionData.claude_usage" @refresh="$emit('refresh-sessions')" />
-      <LinksMenu :if="api" :api :machine :session />
+      <LinksMenu :if="api && !direct" :api :machine :session />
       <button
         type="button"
         class="close-btn wide-btn"
@@ -114,7 +114,7 @@
         type="button"
         class="close-btn"
         aria-label="Close terminal"
-        title="Close: detaches from the session, which keeps running"
+        :title="direct ? 'Close and end this SSH shell' : 'Close: detaches from the session, which keeps running'"
         @pointerdown="$event.stopPropagation()"
         @click.stop="$emit('close')"
       >
@@ -130,7 +130,7 @@
     <div :if="loadError" class="overlay bad" role="alert">{{ loadError }}</div>
     <div :elseif="state.kind !== 'open'" class="overlay" :class.bad="state.kind === 'failed'" role="status">
       <span>{{ stateText(state) }}</span>
-      <button :if="ready && canRetry(state)" type="button" @click="screen.retry()">Attach again</button>
+      <button :if="ready && canRetry(state)" type="button" @click="screen.retry()"> {{ direct ? "Open new shell" : "Attach again" }}</button>
     </div>
   </div>
 </div>

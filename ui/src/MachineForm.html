@@ -139,7 +139,7 @@
       <div>
         <h1 id="machine-form-title">{{ machine ? machine.name : hostSetup ? "Set up host terminal" : "Add a machine" }}</h1>
         <p :if="machine" class="subtitle"><code class="inline-code">{{ machine.ssh_user }}@{{ machine.host }}</code></p>
-        <p :elseif="hostSetup" class="subtitle">Use your SSH account on the computer running lan-c0d3r. The terminal runs there in tmux.</p>
+        <p :elseif="hostSetup" class="subtitle">Use your SSH account on the computer running lan-c0d3r. Disconnecting ends this direct shell.</p>
         <p :else class="subtitle">Connect over SSH first — OS, tools and MAC are detected automatically.</p>
       </div>
       <button type="button" class="btn btn-ghost btn-icon" aria-label="Close" :disabled="busy()" @click="dismiss">

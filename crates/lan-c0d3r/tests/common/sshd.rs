@@ -302,6 +302,14 @@ impl server::Handler for Connection {
         Ok(())
     }
 
+    async fn shell_request(
+        &mut self,
+        channel: ChannelId,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.exec_request(channel, b"sh", session).await
+    }
+
     async fn exec_request(
         &mut self,
         channel: ChannelId,

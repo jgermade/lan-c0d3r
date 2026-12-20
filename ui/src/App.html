@@ -12,9 +12,9 @@
   const Terminal = await import("./Terminal.html")
   const ToolIcon = await import("./ToolIcon.html")
   const { machineColor, platformLabel, statusView } = await import("./machines")
-  const { DEVICES_HREF, SETTINGS_HREF, TUNNEL_HREF, parseRoute, screenHref, sessionsHref, terminalHref } = await import("./routes")
+  const { DEVICES_HREF, SETTINGS_HREF, TUNNEL_HREF, directHref, parseRoute, screenHref, sessionsHref, terminalHref } = await import("./routes")
   const { sessionsBlocker } = await import("./sessions")
-  const { DEVICES, HOST, MACHINES, PROFILES, SETTINGS, TUNNEL, close, follow, isPage, loadTabs, pageStorage, saveTabs, tabKey, tabTitle, toneOf } =
+  const { DEVICES, HOST, MACHINES, PROFILES, SETTINGS, TUNNEL, close, follow, isPage, loadTabs, pageStorage, saveTabs, tabTitle, toneOf } =
     await import("./tabs")
   const { isExposed } = await import("./tunnel")
 
@@ -102,7 +102,7 @@
     return cap ? platformLabel(cap) : ""
   }
 
-  const tabHref = (tab) => (tab.kind === "screen" ? screenHref(tab.machine) : terminalHref(tab.machine, tab.session))
+  const tabHref = (tab) => tab.kind === "direct" ? directHref(tab.machine) : (tab.kind === "screen" ? screenHref(tab.machine) : terminalHref(tab.machine, tab.session))
 
   const retitle = () => {
     const tab = tabFor(active)
@@ -195,20 +195,13 @@
   const { hostTarget } = await import("./host")
   const gateway = () => hostTarget(machines)?.id
   const currentMachine = () => active === HOST ? gateway() : active === MACHINES ? selectedId : tabFor(active)?.machine
-  const openHostShell = async ({ machine, shell }) => {
-    const id = machine.id
-    if (id !== gateway()) return
-    restoreBook(tabKey(id, shell.name))
-    // A newly created shell needs a spine before the transition starts.
-    const entry = sessionsByMachine[id]
-    if (!entry?.sessions.some(s => s.name === shell.name)) {
-      sessionsByMachine = {
-        ...sessionsByMachine,
-        [id]: { ...entry, sessions: [...(entry?.sessions ?? []), shell] },
-      }
-    }
+  const openHostShell = async (machine) => {
+    if (machine.id !== gateway()) return
+    const href = directHref(machine.id)
+    // Give the new shell a spine before capturing the opening transition.
+    tabs = follow(tabs, parseRoute(href)).tabs
     await $tick()
-    window.location.hash = terminalHref(id, shell.name)
+    window.location.hash = href
   }
   const books = () => {
     const id = currentMachine()
@@ -247,11 +240,12 @@
     const href = bookHref(tab)
     if (window.location.hash !== href) window.history.replaceState(null, "", href)
   }
-  const { turnBooks } = await import("./bookTurn")
+  const { turnBooks, rightTurns } = await import("./bookTurn")
+  let alwaysRight = rightTurns()
   const turn = (update) => turnBooks($self(".stage"), async () => {
     update()
     await $tick()
-  })
+  }, alwaysRight)
   const toggleWide = (key) => turn(() => {
     if (active !== key) focusPane(tabFor(key))
     wideTabs = { ...wideTabs, [key]: !wideTabs[key] }
@@ -318,7 +312,14 @@
     $tick().then(revealTab)
   }
 
-  const revealTab = () => $self(".pill-tab.current")?.scrollIntoView({ block: "nearest", inline: "nearest" })
+  const revealTab = () => {
+    const current = $self(".pill-tab.current")
+    const host = $self(".host-group")
+    if (!current || !host || host.contains(current)) return
+    // Keep the selected tab clear of the sticky host group.
+    $self(".term-tabs").style.scrollPaddingLeft = host.offsetWidth + "px"
+    current.scrollIntoView({ block: "nearest", inline: "nearest" })
+  }
   const revealBook = () => $self(".book.focused")?.scrollIntoView({ block: "nearest", inline: "nearest" })
   $: if (active && slotWidth && currentMachine() && sessionsByMachine[currentMachine()]?.loaded) {
     $tick().then(revealBook)
@@ -420,13 +421,13 @@
   }
 
   const closeTab = (tab) => turn(() => {
-    if (tab.kind !== "screen") {
+    if (!tab.kind) {
       dismissed = { ...dismissed, [tab.key]: sessionByTab(tab)?.created_at ?? null }
       saveDismissed(storage, dismissed)
     }
     savedFronts.get(tab.machine)?.delete(tab.key)
     alongside = alongside.filter((key) => key !== tab.key)
-    const neighbors = tab.machine === gateway() && /^sh-host(-\d+)?$/.test(tab.session)
+    const neighbors = tab.kind === "direct" && tab.machine === gateway()
       ? [...alongside, HOST] : alongside
     const next = close(tabs, tab.key, active, neighbors)
     tabs = next.tabs
@@ -503,10 +504,13 @@
     })
 
   const sessionByTab = (tab) => {
-    if (tab.kind === "screen") return null
+    if (tab.kind) return null
     const entry = sessionsByMachine[tab.machine]
     return entry?.sessions?.find((s) => s.name === tab.session) ?? null
   }
+
+  const bookRunning = (tab) =>
+    tab.kind === "direct" ? toneFor(tab.key) === "open" : !!sessionByTab(tab)?.running
 
   const tabServiceIcon = (tab) => {
     if (tab.kind === "screen") return "screen"
@@ -517,6 +521,7 @@
   }
 
   const tabGroups = () => {
+    const host = { machineId: HOST, name: "Host", color: "var(--indigo)", tabs: [] }
     const groups = []
     const byMachine = new Map()
     for (const machine of machines) {
@@ -532,6 +537,10 @@
       groups.push(group)
     }
     for (const tab of tabs) {
+      if (tab.kind === "direct") {
+        host.tabs.push(tab)
+        continue
+      }
       let group = byMachine.get(tab.machine)
       if (!group) {
         group = {
@@ -554,7 +563,7 @@
       const list = shelf(id, sessionsByMachine[id]?.sessions ?? [], group.tabs, { gateway: id === gateway(), dismissed })
       group.tabs = shelfTabs(list, fronts, atEdges)
     }
-    return groups
+    return [host, ...groups]
   }
 
   const isSpine = (tab) => {
@@ -578,16 +587,6 @@
 
 <div class="shell">
   <header class="topbar">
-    <div class="bar-left">
-      <a class="brand" href="#/" aria-label="lan-c0d3r" title="Host overview" :aria-current="active === HOST ? 'page' : null">
-        <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
-          <rect width="32" height="32" rx="8" fill="#131924" />
-          <path d="M8.5 11l6 5-6 5M16.5 22h7" fill="none" stroke="#a3e635" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
-        </svg>
-        <span>lan-c0d3r</span>
-      </a>
-    </div>
-
     <nav class="mobile-machines" aria-label="Machines">
       <button
         :each="machine in machines"
@@ -613,9 +612,18 @@
         :each="group in tabGroups()"
         :key="group.machineId"
         class="tab-group"
+        :class.host-group="group.machineId === HOST"
         :style="`--group-color: ${group.color}`"
       >
+        <a :if="group.machineId === HOST" class="brand" href="#/" aria-label="lan-c0d3r" title="Host overview" :aria-current="active === HOST ? 'page' : null">
+          <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+            <rect width="32" height="32" rx="8" fill="#131924" />
+            <path d="M8.5 11l6 5-6 5M16.5 22h7" fill="none" stroke="#a3e635" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span>lan-c0d3r</span>
+        </a>
         <button
+          :else
           type="button"
           class="group-os"
           :class.selected="active === MACHINES && group.machineId === selectedId"
@@ -662,21 +670,21 @@
                   <path d="M5 7l4 3-4 3M11 14h4" />
                 </svg>
                 <ToolIcon :else :name="tabServiceIcon(tab)" />
-                <span :if="tab.kind !== 'screen'" class="tab-sub-icon" title="tmux">
+                <span :if="!tab.kind" class="tab-sub-icon" title="tmux">
                   <ToolIcon name="tmux" />
                 </span>
               </span>
               <span class="label">{{ tabShortLabel(tab) }}</span>
               <span class="dot" :data-tone="toneFor(tab.key)"></span>
             </span>
-            <span class="dot spine-dot" aria-hidden="true" :data-tone="sessionByTab(tab)?.running ? 'open' : 'idle'"></span>
+            <span class="dot spine-dot" aria-hidden="true" :data-tone="bookRunning(tab) ? 'open' : 'idle'"></span>
           </a>
           <button
             :disabled="isSpine(tab)"
             type="button"
             class="close"
             :aria-label="`Close ${tab.session}`"
-            title="Close: detaches from the session, which keeps running"
+            :title="tab.kind === 'direct' ? 'Close and end this SSH shell' : 'Close: detaches from the session, which keeps running'"
             @click="closeTab(tab)"
           >
             ×
@@ -786,7 +794,7 @@
 
   <div class="workspace">
     <div class="stage-slot">
-      <main class="stage" :class.edges="atEdges" :class.stage-terminal="active === HOST || !!currentMachine()" :class.stage-multi="visibleCount() > 1">
+      <main class="stage" :class.turn-right="alwaysRight" :class.edges="atEdges" :class.stage-terminal="active === HOST || !!currentMachine()" :class.stage-multi="visibleCount() > 1">
       <div :if="active === MACHINES && !selectedId" class="stage-scroll">
         <MachinesPage :api :machines :loaded :loadError @add="openEditor('new')" @refresh="refreshMachines()" />
       </div>
@@ -805,6 +813,7 @@
           :tunnel
           :initialTab="active === TUNNEL ? 'tunnel' : 'general'"
           @spines="atEdges = $event.detail"
+          @turns="alwaysRight = $event.detail"
           @tunnel-changed="tunnelChanged($event.detail)"
         />
       </div>
@@ -824,7 +833,7 @@
           :label="bookLabel(tab)"
           :icon="bookIcon(tab)"
           :machine="isPage(tab.key)"
-          :running="!!sessionByTab(tab)?.running"
+          :running="bookRunning(tab)"
           :api
           :tab
           :profiles
@@ -839,7 +848,7 @@
           <HostPage :api :machines :loaded @terminal="openHostShell($event.detail)"
             @setup="openEditor('new', 'general', $event.detail)"
             @ssh="openEditor($event.detail, 'ssh')"
-            @select="selectMachine($event.detail)" />
+            />
         </div>
         <div :if="tab.key === MACHINES && isTabVisible(tab.key)" class="stage-scroll machine-book" @pointerdown="focusPane(tab)">
         <MachinesPage
@@ -883,6 +892,7 @@
           :api
           :machine="tab.machine"
           :session="tab.session"
+          :direct="tab.kind === 'direct'"
           :machineName="machineName(tab.machine)"
           :platform="machinePlatform(tab.machine)"
           :tools="machineById(tab.machine)?.ssh.capabilities?.tools"
@@ -938,13 +948,6 @@
     flex: none;
     min-width: 0;
   }
-  .bar-left {
-    display: flex;
-    align-items: center;
-    gap: 0.625rem;
-    flex: none;
-    padding-left: 1rem;
-  }
   .brand {
     display: inline-flex;
     align-items: center;
@@ -968,7 +971,7 @@
   }
   .term-tabs {
     flex: 0 1 auto;
-    margin-inline-start: .75rem;
+    margin-inline-start: .625rem;
     min-width: 0;
     display: flex;
     align-items: center;
@@ -989,6 +992,15 @@
     border-bottom: 2.5px solid var(--group-color, var(--indigo));
     flex: none;
   }
+  .tab-group.host-group {
+    position: sticky;
+    left: 0;
+    z-index: 2;
+    background: var(--surface);
+    padding-inline: .375rem;
+    gap: .75rem;
+  }
+  .host-group:not(:has(.pill-tab)) { border-color: transparent; }
   .group-os {
     display: inline-flex;
     align-items: center;
@@ -1420,6 +1432,8 @@
     --angle: 65deg;
   }
   .book.left { transform-origin: right center; --angle: -65deg; }
+  .turn-right .book.front { transform-origin: right center; --angle: -65deg; }
+  .turn-right .book:not(.front) { transform-origin: left center; --angle: 65deg; }
   .book.front {
     flex-grow: 1;
     max-width: 960px;
@@ -1478,16 +1492,19 @@
       gap: 0.5rem;
       padding: 0 0.625rem;
     }
-    .bar-left {
-      width: auto;
-      min-width: 0;
-      padding-left: 0;
+    .term-tabs {
+      order: -1;
+      margin: 0;
+      flex: none;
+      overflow: visible;
     }
+    .tab-group.host-group { padding: 0; border: 0; }
     .brand span,
     .version:not(.down),
     .theme-btn,
     .v-sep,
-    .term-tabs {
+    .tab-group:not(.host-group),
+    .host-group .pill-tab {
       display: none;
     }
     .mobile-tabs-btn {

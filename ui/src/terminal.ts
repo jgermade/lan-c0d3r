@@ -103,6 +103,7 @@ export interface SocketLike {
 }
 
 export interface ConnectionOptions {
+  reconnect?: boolean
   /** The address to attach with, for the terminal's size at that moment. */
   url(cols: number, rows: number): string
   onOutput(data: Uint8Array): void
@@ -257,6 +258,10 @@ export class TerminalConnection {
     }
     const reason = this.lastError || "lost the connection"
     this.lastError = ""
+    if (this.options.reconnect === false) {
+      this.setState({ kind: "failed", message: reason, code: null })
+      return
+    }
     if (this.attempt >= MAX_ATTEMPTS) {
       this.setState({ kind: "failed", message: `${reason}; gave up after ${MAX_ATTEMPTS} tries`, code: null })
       return

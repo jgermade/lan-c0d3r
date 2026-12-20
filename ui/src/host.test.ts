@@ -1,7 +1,7 @@
 import { expect, it } from "vitest"
 import { parseHost, parseMachine } from "./api"
 import { machineJson } from "./fixtures"
-import { hostName, hostTarget, trace, traffic } from "./host"
+import { nearestSample, hostName, hostTarget, trace, traffic } from "./host"
 
 it("scales both directions to the same peak and preserves missing samples", () => {
   const link = traffic({
@@ -42,4 +42,12 @@ it("leaves gaps in the history and renders zero usage", () => {
   const history = [0, 5, null, 15, 20].map((cpu, i) => ({ cpu, memory: null, temperature: null, age: 20 - i * 5 }))
   expect(trace(history, "cpu")).toBe("M280 100h0L285 95M295 85h0L300 80")
   expect(trace(history, "temperature")).toBe("")
+})
+
+it("selects nearby historical samples including zero and skips gaps", () => {
+  const history = [{ age: 30, cpu: 45 }, { age: 5, cpu: 0 }, { age: 0, cpu: null }]
+  expect(nearestSample(history, 4)?.cpu).toBe(0)
+  expect(nearestSample(history, 1)?.cpu).toBeNull()
+  expect(nearestSample(history, 20)).toBeNull()
+  expect(nearestSample([], 0)).toBeNull()
 })

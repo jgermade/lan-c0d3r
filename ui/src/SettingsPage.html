@@ -12,6 +12,17 @@
   let error = ""
   let terminalScroll = "tmux"
   const { edgeSpines } = await import("./books")
+  const { rightTurns } = await import("./bookTurn")
+  let alwaysRight = rightTurns()
+  const setDirection = (right) => {
+    alwaysRight = right
+    $emit("turns", right)
+    try {
+      localStorage.setItem("lan-c0d3r.turns", right ? "right" : "both")
+    } catch {
+      showToast("Turn direction could not be saved in this browser.", { tone: "error" })
+    }
+  }
   let atEdges = edgeSpines()
   const setSpines = (edges) => {
     atEdges = edges
@@ -170,6 +181,19 @@
         <label class="choice" :class.selected="atEdges">
           <input type="radio" name="spines" value="edges" :checked="atEdges" @change="setSpines(true)" />
           <strong>At the workspace edges</strong>
+        </label>
+      </div>
+    </div>
+    <div class="group spine-settings">
+      <h2>Session animation</h2>
+      <div class="choices" role="radiogroup" aria-label="Session turn direction">
+        <label class="choice" :class.selected="!alwaysRight">
+          <input type="radio" name="turns" value="both" :checked="!alwaysRight" @change="setDirection(false)" />
+          <strong>Both directions</strong>
+        </label>
+        <label class="choice" :class.selected="alwaysRight">
+          <input type="radio" name="turns" value="right" :checked="alwaysRight" @change="setDirection(true)" />
+          <strong>Always turn right</strong>
         </label>
       </div>
     </div>

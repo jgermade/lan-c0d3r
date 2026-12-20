@@ -18,6 +18,7 @@ export async function openScreen(
   host: HTMLElement,
   url: (cols: number, rows: number) => string,
   onState: (state: TerminalState) => void,
+  reconnect = true,
 ): Promise<Screen> {
   const [{ Terminal }, { FitAddon }] = await Promise.all([
     import("@xterm/xterm"),
@@ -60,7 +61,7 @@ export async function openScreen(
   fitShown()
 
   const connection = new TerminalConnection({
-    url,
+    url, reconnect,
     onOutput: (data) => term.write(data),
     onState: (state) => {
       onState(state)

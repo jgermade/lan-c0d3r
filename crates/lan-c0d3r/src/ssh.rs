@@ -390,12 +390,12 @@ impl Session {
         .map_err(|_| SshError::Timeout("reading JSON response"))?
     }
 
-    /// Runs `command` on a terminal of `cols` × `rows`, for a person to use.
+    /// Runs `command` or the SSH login shell on a terminal of `cols` × `rows`, for a person to use.
     /// Returns once the machine has accepted both the terminal and the
     /// command.
     pub async fn open_terminal(
         &self,
-        command: &RemoteCommand,
+        command: Option<&RemoteCommand>,
         cols: u32,
         rows: u32,
     ) -> Result<Terminal, SshError> {
@@ -409,7 +409,7 @@ impl Session {
 
     async fn open_terminal_inner(
         &self,
-        command: &RemoteCommand,
+        command: Option<&RemoteCommand>,
         cols: u32,
         rows: u32,
     ) -> Result<Terminal, SshError> {
@@ -419,7 +419,11 @@ impl Session {
         channel
             .request_pty(true, TERM, cols, rows, 0, 0, &modes)
             .await?;
-        channel.exec(true, command.as_str()).await?;
+        if let Some(command) = command {
+            channel.exec(true, command.as_str()).await?;
+        } else {
+            channel.request_shell(true).await?;
+        }
         let (mut reader, writer) = channel.split();
         let mut early = Vec::new();
         // The machine answers the two requests in order.

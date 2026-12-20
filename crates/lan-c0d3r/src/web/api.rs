@@ -152,6 +152,7 @@ pub fn router(state: AppState) -> Router {
             "/machines/{id}/sessions/{name}/attach",
             get(terminal::attach),
         )
+        .route("/machines/{id}/host-shell", get(terminal::host_shell))
         .fallback(not_found)
         .with_state(state)
         .layer(middleware::map_response(no_store))
