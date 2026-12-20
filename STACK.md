@@ -63,7 +63,8 @@ not listed still needs asking.
   (TOTP enrollment QR, rendered as SVG on the server), rustls, tokio-rustls and rcgen
   (HTTPS on the LAN listener), reqwest with rustls and no default features (HTTPS
   requests to intergate and GitHub), sigstore-verify (offline public release
-  attestations, with aws-lc-rs for verification only).
+  attestations, with aws-lc-rs for verification only), webauthn-rs (optional
+  host terminal verification, approved 2026-12-20).
 - Rust build (`build.rs`): sha2, brotli, flate2.
 - Rust, optional: ts-rs (TypeScript types generated from the API types).
 - Rust, tests only: tokio-tungstenite (WebSocket client; M3, the version axum's `ws`
@@ -291,6 +292,11 @@ each one needs tests.
    attributes (settled in M3, record `2026-12-17.m3-terminal-tmux`). Templates escape
    everything they render, so inline styles do not open a way in by themselves.
 10. **SSH keys and host keys.**
+    - If a host passkey is configured, verify a fresh assertion on that direct
+      host shell socket before opening SSH. Require the exact registered
+      origin and user verification. Refuse malformed records. Registration
+      and removal require a signed-in device and fresh TOTP. Removal also
+      requires the registered passkey. Do not log challenges or credentials.
     - One ed25519 key pair per machine and one per tunnel, generated on the gateway,
       stored with mode `0600`. Private keys never leave the gateway; the UI shows only
       public keys.
