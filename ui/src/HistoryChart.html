@@ -1,0 +1,52 @@
+<script :setup="{ history, label, unit = '', link = null, rate = null }">
+  const { nearestSample, trace } = await import("./host")
+  let age = null
+  const inspect = (event) => {
+    const box = event.currentTarget.getBoundingClientRect()
+    age = Math.max(0, Math.min(300, 300 * (box.right - event.clientX) / box.width))
+  }
+  const step = (event) => {
+    if (event.key === "Escape") age = null
+    if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      event.preventDefault()
+      age = Math.max(0, Math.min(300, (age ?? 0) + (event.key === "ArrowLeft" ? 5 : -5)))
+    }
+  }
+  const field = () => label.toLowerCase()
+  $: sample = age === null ? null : nearestSample(history, age)
+  $: x = 100 - (sample?.age ?? age ?? 0) / 3
+  const elapsed = (seconds) => seconds ? Math.floor(seconds / 60) + "m " + Math.round(seconds % 60) + "s ago" : "Now"
+</script>
+
+<div class="chart">
+  <div class="plot" tabindex="0" role="group" :aria-label="label + ' over the last 5 minutes. Use left and right arrows to inspect.'"
+    @pointermove="inspect" @pointerdown="inspect" @pointerleave="age = null" @pointercancel="age = null"
+    @focus="age = age ?? 0" @blur="age = null" @keydown="step">
+    <svg viewBox="0 0 300 100" preserveAspectRatio="none" aria-hidden="true">
+      <path :d="link ? link.inbound : trace(history, field())" />
+      <path :if="link" class="tx" :d="link.outbound" />
+    </svg>
+    <span :if="age !== null" class="guide" :style="`left:${x}%`"></span>
+    <output :if="age !== null" :style="`left:${x}%;transform:translateX(-${x}%)`">
+      <small>{{ elapsed(sample?.age ?? Math.round(age)) }}</small>
+      <span :if="!sample">No data</span>
+      <span :elseif="link">↓ {{ rate(sample.rx) }} · ↑ {{ rate(sample.tx) }}</span>
+      <span :else>{{ sample[field()] === null ? "No data" : sample[field()].toFixed(1) + unit }}</span>
+    </output>
+  </div>
+  <div class="axis"><span>5 min ago</span><span>Now</span></div>
+</div>
+
+<style scoped>
+  .chart { background: repeating-linear-gradient(to bottom, var(--line) 0 1px, transparent 1px 1.25rem) 0 0 / 100% 3.75rem no-repeat; margin-top: .25rem; }
+  .plot { position: relative; cursor: crosshair; touch-action: pan-y; }
+  svg { display: block; overflow: visible; width: 100%; height: 3.75rem; border-bottom: 1px solid var(--border); }
+  path { fill: none; stroke: var(--series); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+  .tx { stroke: light-dark(#087d73, #5eead4); stroke-dasharray: 4 4; }
+  .axis { display: flex; justify-content: space-between; font-size: .7rem; color: var(--ink-2); padding-top: .375rem; }
+  .guide { position: absolute; inset-block: 0; border-left: 1px dashed var(--ink-2); pointer-events: none; }
+  output { position: absolute; bottom: calc(100% + .25rem); z-index: 1; pointer-events: none;
+    width: max-content; max-width: 100%; padding: .35rem .55rem; background: #131924; color: white;
+    box-shadow: var(--shadow-sm); border-radius: .4rem; font-size: .8rem; font-weight: 600; }
+  small { display: block; color: #cbd5e1; font-weight: 400; }
+</style>

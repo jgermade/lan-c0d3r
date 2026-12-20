@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { parseRoute, terminalHref } from "./routes"
+import { directHref, parseRoute, terminalHref } from "./routes"
 import { close, DEVICES, follow, isPage, loadTabs, MACHINES, PROFILES, saveTabs, tabKey, tabTitle, toneOf, type StorageLike, type Tab } from "./tabs"
 
 const tab = (machine: number, session: string): Tab => ({ key: tabKey(machine, session), machine, session })
@@ -140,4 +140,14 @@ describe("tabs", () => {
     expect(loadTabs(refusing)).toEqual([])
     expect(() => saveTabs(refusing, [tab(1, "a")])).not.toThrow()
   })
+})
+
+it("keeps a temporary host shell separate from tmux tabs of the same name", () => {
+  const storage = new MemoryStorage()
+  const original = [tab(1, "Shell")]
+  const direct = follow(original, parseRoute(directHref(1)))
+  expect(direct.tabs[1].kind).toBe("direct")
+  expect(follow(direct.tabs, parseRoute(directHref(1))).tabs).toHaveLength(2)
+  saveTabs(storage, direct.tabs)
+  expect(loadTabs(storage)).toEqual(original)
 })

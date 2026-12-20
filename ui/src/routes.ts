@@ -12,6 +12,7 @@ export type Route =
   | { page: "settings" }
   | { page: "tunnel" }
   | { page: "terminal"; machine: number; session: string }
+  | { page: "direct"; machine: number }
   | { page: "screen"; machine: number }
 
 export const PROFILES_HREF = "#/profiles"
@@ -43,6 +44,8 @@ export function parseRoute(hash: string): Route {
       return { page: "terminal", machine: Number(terminal[1]), session }
     }
   }
+  const direct = /^#\/m\/(\d{1,9})\/host-shell$/.exec(hash)
+  if (direct) return { page: "direct", machine: Number(direct[1]) }
   const screen = SCREEN.exec(hash)
   if (screen) return { page: "screen", machine: Number(screen[1]) }
   const machine = MACHINE.exec(hash)
@@ -51,6 +54,10 @@ export function parseRoute(hash: string): Route {
 
 export function terminalHref(machine: number, session: string): string {
   return `#/m/${machine}/s/${encodeURIComponent(session)}`
+}
+
+export function directHref(machine: number): string {
+  return `#/m/${machine}/host-shell`
 }
 
 /** The remote screen (noVNC) tab for a machine. */

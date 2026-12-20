@@ -306,6 +306,14 @@ async fn attaching_is_checked_before_the_upgrade() {
         assert_eq!(refused(&path, Some(&origin)), 400, "{size}");
     }
 
+    let direct = format!("/api/machines/{id}/host-shell?cols=80&rows=24");
+    assert_eq!(refused(&direct, None), 403);
+    let (status, remote) = app.json(Method::POST, "/api/machines",
+        Some(json!({"name":"remote","host":"192.0.2.10","ssh_user":"coder","power_method":"none"}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{remote}");
+    let other = format!("/api/machines/{}/host-shell?cols=80&rows=24", remote["id"]);
+    assert_eq!(refused(&other, Some(&origin)), 404);
+
     // A plain request is not a terminal.
     let response = app.request(Method::GET, &path).send().await.unwrap();
     assert!(response.status().is_client_error(), "{}", response.status());
@@ -344,4 +352,18 @@ async fn revoking_a_device_closes_its_terminals() {
         Err(error) => panic!("{error}"),
         Ok(_) => panic!("upgraded"),
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn direct_gateway_shell_uses_a_pty_without_tmux() {
+    let app = start().await;
+    let sshd = TestSshd::start("host-shell").await;
+    let id = ready_machine(&app, &sshd).await;
+    let path = format!("/api/machines/{id}/host-shell?cols=100&rows=30");
+    let mut ws = connect_with(&app, &path, Some(&app.origin())).unwrap();
+    assert_eq!(ws.json()["type"], "ready");
+    ws.type_in("echo direct-$((6*7))\r");
+    ws.wait_for("direct-42");
+    ws.type_in("exit\r");
+    assert_eq!(ws.json()["ended"], true);
 }

@@ -50,12 +50,13 @@ class FakeSocket implements SocketLike {
   }
 }
 
-function harness() {
+function harness(reconnect = true) {
   const sockets: FakeSocket[] = []
   const states: TerminalState[] = []
   const output: string[] = []
   const timers: { run: () => void; ms: number }[] = []
   const connection = new TerminalConnection({
+    reconnect,
     url: (cols, rows) => `ws://gw/attach?cols=${cols}&rows=${rows}`,
     onOutput: (data) => output.push(new TextDecoder().decode(data)),
     onState: (state) => states.push(state),
@@ -274,4 +275,15 @@ describe("a terminal connection", () => {
     )
     expect(stateText({ kind: "open" })).toBe("")
   })
+})
+
+it("does not replace a lost direct shell without an explicit request", () => {
+  const { connection, last, timers, states, sockets } = harness(false)
+  connection.connect(80, 24)
+  last().accept()
+  last().drop()
+  expect(timers).toHaveLength(0)
+  expect(states.at(-1)?.kind).toBe("failed")
+  connection.retry()
+  expect(sockets).toHaveLength(2)
 })

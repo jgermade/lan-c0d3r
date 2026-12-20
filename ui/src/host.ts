@@ -5,8 +5,7 @@ type Overview = ReturnType<typeof parseHost>
 /** SSH runs on the gateway. Never infer its identity from a LAN address or a DNS name. */
 export function hostTarget(machines: Machine[]) {
   const candidates = machines.filter(machine => machine.host === "127.0.0.1" || machine.host === "::1")
-  return candidates.find(machine => machine.ssh.state === "ready" && machine.ssh.capabilities?.tools.tmux)
-    ?? candidates.find(machine => machine.ssh.state === "ready") ?? candidates[0] ?? null
+  return candidates.find(machine => machine.ssh.state === "ready") ?? candidates[0] ?? null
 }
 
 export function hostName(hostname: string | null, machines: Pick<Machine, "name">[]) {
@@ -47,4 +46,18 @@ export function traffic(link: Overview["interfaces"][number]) {
     ...link, rx: latest?.rx ?? null, tx: latest?.tx ?? null,
     inbound: trace(link.history, "rx", peak), outbound: trace(link.history, "tx", peak),
   }
+}
+
+/** Samples arrive every five seconds. Never snap across a missing interval. */
+export function nearestSample<T extends { age: number }>(history: T[], age: number): T | null {
+  let nearest: T | null = null
+  let distance = 4
+  for (const point of history) {
+    const delta = Math.abs(point.age - age)
+    if (delta <= distance) {
+      nearest = point
+      distance = delta
+    }
+  }
+  return nearest
 }

@@ -740,14 +740,14 @@ export function parseLinks(value: unknown): string[] {
 export function attachUrl(
   page: { protocol: string; host: string },
   machineId: number,
-  name: string,
+  name: string | null,
   cols: number,
   rows: number,
 ): string {
   const scheme = page.protocol === "https:" ? "wss:" : "ws:"
   const path =
     `/api/machines/${encodeURIComponent(String(machineId))}` +
-    `/sessions/${encodeURIComponent(name)}/attach`
+    (name === null ? "/host-shell" : `/sessions/${encodeURIComponent(name)}/attach`)
   return `${scheme}//${page.host}${path}?cols=${cols}&rows=${rows}`
 }
 

@@ -10,7 +10,7 @@ export interface Tab {
   /** `<machine>/<session>` for terminals, or `screen:<machine>` for remote screens. */
   key: string
   /** Omitted for terminals (backwards-compatible with stored tabs). */
-  kind?: "screen"
+  kind?: "screen" | "direct"
   machine: number
   session: string
 }
@@ -47,6 +47,11 @@ export function follow(tabs: Tab[], route: Route): { tabs: Tab[]; active: Active
   if (route.page === "devices") return { tabs, active: DEVICES }
   if (route.page === "settings") return { tabs, active: SETTINGS }
   if (route.page === "tunnel") return { tabs, active: TUNNEL }
+  if (route.page === "direct") {
+    const key = "direct:" + route.machine
+    if (tabs.some(tab => tab.key === key)) return { tabs, active: key }
+    return { tabs: [...tabs, { key, kind: "direct", machine: route.machine, session: "Shell" }], active: key }
+  }
   if (route.page === "screen") {
     const key = screenTabKey(route.machine)
     if (tabs.some((tab) => tab.key === key)) return { tabs, active: key }
@@ -149,7 +154,7 @@ export function saveTabs(storage: StorageLike | null, tabs: Tab[]): void {
     storage?.setItem(
       STORAGE_KEY,
       JSON.stringify(
-        tabs.map(({ kind, machine, session }) =>
+        tabs.filter(tab => tab.kind !== "direct").map(({ kind, machine, session }) =>
           kind === "screen" ? { kind: "screen", machine } : { machine, session },
         ),
       ),
