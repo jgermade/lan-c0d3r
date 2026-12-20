@@ -1432,8 +1432,7 @@
     --angle: 65deg;
   }
   .book.left { transform-origin: right center; --angle: -65deg; }
-  .turn-right .book.front { transform-origin: right center; --angle: -65deg; }
-  .turn-right .book:not(.front) { transform-origin: left center; --angle: 65deg; }
+  .turn-right .book { transform-origin: left center; --angle: 65deg; }
   .book.front {
     flex-grow: 1;
     max-width: 960px;
