@@ -15,8 +15,16 @@ export function browserProblem(): string {
     typeof window.PublicKeyCredential?.prototype.toJSON === "function")
 }
 
-export async function registerPasskey(options: PublicKeyCredentialCreationOptionsJSON) {
-  const publicKey = PublicKeyCredential.parseCreationOptionsFromJSON(options)
+// Only the passkey manager needs the label. Keep the opaque user handle issued by the server.
+export function passkeyUser(user: PublicKeyCredentialUserEntityJSON, email: string) {
+  const name = "c0d3r:" + email.trim()
+  return { ...user, name, displayName: name }
+}
+
+export async function registerPasskey(options: PublicKeyCredentialCreationOptionsJSON, email: string) {
+  const publicKey = PublicKeyCredential.parseCreationOptionsFromJSON({
+    ...options, user: passkeyUser(options.user, email),
+  })
   const credential = await navigator.credentials.create({ publicKey })
   if (!(credential instanceof PublicKeyCredential)) throw new Error("Passkey registration cancelled.")
   return credential.toJSON()
