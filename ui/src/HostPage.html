@@ -207,7 +207,21 @@
   @media (min-width: 52rem) and (max-height: 60rem) {
     .overview { padding-block: 1rem; }
     .identity, .reading { padding-block: .75rem; }
-    .toolbar, .identity, .metrics { margin-bottom: .75rem; }
+    .toolbar, .identity, .metrics:not(.networks) { margin-bottom: .75rem; }
+  }
+  @media (min-width: 52rem) and (max-height: 55rem) {
+    .overview {
+      padding-block: .75rem;
+      --plot-height: clamp(2.5rem, 12vh - 3.25rem, 3.75rem);
+    }
+    .toolbar, .identity, .metrics:not(.networks) { margin-bottom: .5rem; }
+    .identity, .reading { padding-block: clamp(.625rem, 4vh - 1.3rem, .75rem); }
+    .reading { gap: clamp(.25rem, 5vh - 2.15rem, .5rem); }
+    .networks { margin-top: .5rem; }
+    .addresses { display: flex; flex-wrap: wrap; column-gap: 1rem; }
+    .mac { margin: 0 0 0 auto; }
+    .rates { padding-top: .375rem; }
+    .rates strong { margin: .125rem 0; }
   }
   @media (max-width: 45rem) {
     .toolbar { gap: .5rem; }
