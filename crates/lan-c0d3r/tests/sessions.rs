@@ -188,7 +188,13 @@ async fn session_files_over_sftp() {
     assert_eq!(status, StatusCode::OK, "{file}");
     assert_eq!(file["text"], "original");
     let mut save = json!({"session":"sh-main","root":file["root"],"path":"test.rs","save":{"text":"new","revision":file["revision"]}});
+    use std::os::unix::fs::MetadataExt;
+    let original = fs::metadata(dir.join("test.rs")).unwrap();
     let (status, result) = files(save.clone()).await;
+    let replaced = fs::metadata(dir.join("test.rs")).unwrap();
+    assert_ne!(original.ino(), replaced.ino(), "{result}");
+    assert_eq!(original.mode(), replaced.mode());
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
     assert_eq!(status, StatusCode::OK, "{result}");
     assert_eq!(files(save.clone()).await.0, StatusCode::CONFLICT);
     save["save"]["revision"] = result["revision"].clone();

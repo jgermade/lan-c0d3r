@@ -86,7 +86,8 @@ fn allowed(name: &str) -> bool {
             | ".netrc"
             | ".npmrc"
             | ".env"
-    ) && !name.contains('/')
+    ) && !name.starts_with(".lc-save-")
+        && !name.contains('/')
         && !name.contains(char::is_control)
 }
 
@@ -137,7 +138,10 @@ pub async fn handle(
         } else {
             ".".into()
         };
-        let client = ssh.sftp().await.map_err(AccessError::Ssh)?;
+        let client = ssh
+            .sftp(req.save.is_some())
+            .await
+            .map_err(AccessError::Ssh)?;
         access(&client, &cwd, req).await
     })
     .await;
@@ -214,7 +218,7 @@ async fn access(client: &Sftp, cwd: &str, req: Request) -> ApiResult<Value> {
     if req.save.is_some() {
         flags |= OpenFlags::WRITE;
     }
-    // Never use CREATE or TRUNCATE. Check and update the very same open handle.
+    // Require write access to the original without modifying it.
     let handle = client
         .open(&path, flags, FileAttributes::empty())
         .await?
@@ -226,20 +230,8 @@ async fn access(client: &Sftp, cwd: &str, req: Request) -> ApiResult<Value> {
     {
         return Err(invalid("Only regular files up to 256 KiB can be opened."));
     }
-    let mut bytes = Vec::new();
-    loop {
-        match client.read(&handle, bytes.len() as u64, CHUNK as u32).await {
-            Err(Error::Status(s)) if s.status_code == Code::Eof => break,
-            Ok(data) if !data.data.is_empty() && bytes.len() + data.data.len() <= LIMIT => {
-                bytes.extend(data.data)
-            }
-            Ok(_) => return Err(invalid("File too large or unreadable.")),
-            Err(e) => return Err(e.into()),
-        }
-    }
-    if Some(bytes.len() as u64) != attrs.size {
-        return Err(conflict());
-    }
+    let bytes = read_bytes(client, &handle, attrs.size).await?;
+    client.close(handle).await?;
     if bytes.contains(&0) {
         return Err(invalid("Binary files cannot be opened."));
     }
@@ -250,20 +242,103 @@ async fn access(client: &Sftp, cwd: &str, req: Request) -> ApiResult<Value> {
         if save.revision != revision(&text) {
             return Err(conflict());
         }
+        replace(client, &path, &attrs, &save).await?;
+        text = save.text;
+    }
+    Ok(json!({"root":root,"text":text,"revision":revision(&text)}))
+}
+
+async fn read_bytes(client: &Sftp, handle: &str, size: Option<u64>) -> ApiResult<Vec<u8>> {
+    let mut bytes = Vec::new();
+    loop {
+        match client.read(handle, bytes.len() as u64, CHUNK as u32).await {
+            Err(Error::Status(s)) if s.status_code == Code::Eof => break,
+            Ok(data) if !data.data.is_empty() && bytes.len() + data.data.len() <= LIMIT => {
+                bytes.extend(data.data)
+            }
+            Ok(_) => return Err(invalid("File too large or unreadable.")),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    if Some(bytes.len() as u64) != size {
+        return Err(conflict());
+    }
+    Ok(bytes)
+}
+
+// SFTP v3 RENAME cannot replace an existing file. OpenSSH's POSIX extension
+// takes two length-prefixed paths and commits the replacement in one operation.
+async fn replace(
+    client: &Sftp,
+    path: &str,
+    original: &FileAttributes,
+    save: &Save,
+) -> ApiResult<()> {
+    use russh_sftp::protocol::Packet;
+    let parent = path.rsplit_once('/').ok_or_else(conflict)?.0;
+    let temp = format!("{parent}/.lc-save-{}", crate::auth::random_hex(16));
+    let mut attrs = FileAttributes::empty();
+    attrs.permissions = Some(0o600);
+    let handle = client
+        .open(
+            &temp,
+            OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
+            attrs,
+        )
+        .await?
+        .handle;
+    let result = async {
+        let fresh = client.fstat(&handle).await?.attrs;
+        if original.uid != fresh.uid
+            || original.gid != fresh.gid
+            || original.permissions.unwrap_or_default() & 0o7000 != 0
+        {
+            return Err(invalid(
+                "Cannot safely preserve ownership or special permissions.",
+            ));
+        }
         for (index, data) in save.text.as_bytes().chunks(CHUNK).enumerate() {
             client
                 .write(&handle, (index * CHUNK) as u64, data.to_vec())
                 .await?;
         }
-        if save.text.len() < text.len() {
-            let mut size = FileAttributes::empty();
-            size.size = Some(save.text.len() as u64);
-            client.fsetstat(&handle, size).await?;
+        let mut mode = FileAttributes::empty();
+        mode.permissions = original.permissions.map(|p| p & 0o777);
+        client.fsetstat(&handle, mode).await?;
+        client.close(handle).await?;
+        let current = client.lstat(path).await?.attrs;
+        if current.permissions != original.permissions
+            || current.uid != original.uid
+            || current.gid != original.gid
+            || current.size != original.size
+            || canonical(client, path).await? != path
+        {
+            return Err(conflict());
         }
-        text = save.text;
+        let check = client
+            .open(path, OpenFlags::READ, FileAttributes::empty())
+            .await?
+            .handle;
+        let bytes = read_bytes(client, &check, current.size).await?;
+        client.close(check).await?;
+        if crate::auth::sha256_hex(&bytes) != save.revision {
+            return Err(conflict());
+        }
+        let mut data = Vec::new();
+        for name in [temp.as_str(), path] {
+            data.extend_from_slice(&(name.len() as u32).to_be_bytes());
+            data.extend_from_slice(name.as_bytes());
+        }
+        match client.extended("posix-rename@openssh.com", data).await? {
+            Packet::Status(status) if status.status_code == Code::Ok => Ok(()),
+            _ => Err(ApiError::BadGateway("Atomic replacement failed.".into())),
+        }
     }
-    client.close(handle).await?;
-    Ok(json!({"root":root,"text":text,"revision":revision(&text)}))
+    .await;
+    if result.is_err() {
+        let _ = client.remove(temp).await;
+    }
+    result
 }
 
 #[cfg(test)]

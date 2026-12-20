@@ -210,7 +210,8 @@ binary.
   - existing UTF-8 files up to 256 KiB inside the active tmux pane's working
     directory, only on explicit save through the session editor. Use the verified
     SSH connection and SFTP, refuse symlinks, compare the directory and content
-    revision, and never request file creation. Machine browsing is read-only
+    revision, and never create user files. Atomic replacement uses an exclusive
+    temporary sibling and the OpenSSH POSIX rename extension. Machine browsing is read-only
     (approved 2026-12-20, record `2026-12-20.remote-files`);
   - the default session folder `~/c0d3r` on demand when starting a session in it if it
     does not exist yet.
