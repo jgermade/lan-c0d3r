@@ -1299,7 +1299,7 @@ dependencies = [
 
 [[package]]
 name = "lan-c0d3r"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "axum",
  "brotli",
