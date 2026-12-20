@@ -50,13 +50,13 @@ class FakeSocket implements SocketLike {
   }
 }
 
-function harness(reconnect = true) {
+function harness(reconnect = true, verify?: (options: PublicKeyCredentialRequestOptionsJSON, signal: AbortSignal) => Promise<unknown>) {
   const sockets: FakeSocket[] = []
   const states: TerminalState[] = []
   const output: string[] = []
   const timers: { run: () => void; ms: number }[] = []
   const connection = new TerminalConnection({
-    reconnect,
+    reconnect, verify,
     url: (cols, rows) => `ws://gw/attach?cols=${cols}&rows=${rows}`,
     onOutput: (data) => output.push(new TextDecoder().decode(data)),
     onState: (state) => states.push(state),
@@ -159,6 +159,22 @@ describe("attach URLs and sessions", () => {
 })
 
 describe("a terminal connection", () => {
+  it("answers only on the socket that requested verification", async () => {
+    const { connection, last } = harness(false, async () => ({ id: "proof" }))
+    connection.connect(80, 24)
+    const challenge = { type: "passkey", publicKey: { challenge: "abc" } }
+    const first = last()
+    first.text(challenge)
+    connection.retry()
+    await Promise.resolve()
+    expect(first.sent).toEqual([])
+    expect(last().sent).toEqual([])
+    last().text(challenge)
+    await Promise.resolve()
+    expect(last().sent).toEqual([JSON.stringify({ id: "proof" })])
+    expect(connection.current.kind).toBe("connecting")
+  })
+
   it("attaches, passes bytes and resizes", () => {
     const { connection, last, states, output } = harness()
     connection.connect(100, 30)

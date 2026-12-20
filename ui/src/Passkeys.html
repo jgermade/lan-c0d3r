@@ -1,0 +1,51 @@
+<script :setup="{ api, skew = 0 }">
+  const CodeForm = await import("./CodeForm.html")
+  const { browserProblem, registerPasskey, assertPasskey } = await import("./passkeys")
+  const currentOrigin = window.location.origin
+  const problem = browserProblem()
+  let loading = true
+  let origin = null
+  let error = ""
+  let editing = false
+  const load = async () => {
+    try {
+      origin = (await api.passkeyStatus()).origin
+    } catch (failure) {
+      error = failure.message
+    } finally {
+      loading = false
+    }
+  }
+  load()
+  const submit = async (code) => {
+    if (origin) {
+      const options = await api.beginRemoval(code)
+      await api.finishRemoval(await assertPasskey(options.publicKey))
+    } else {
+      const options = await api.beginPasskey(code)
+      await api.finishPasskey(await registerPasskey(options.publicKey))
+    }
+    editing = false
+    await load()
+  }
+</script>
+
+<section>
+  <h2>Passkey</h2>
+  <p>Require biometric verification, a PIN or a security key each time someone opens the host terminal.</p>
+  <p :if="loading">Checking registration…</p>
+  <p :elseif="error" role="alert">{{ error }}</p>
+  <div :else>
+    <p :if="origin">Registered for <strong>{{ origin }}</strong>. Removing this passkey requires your authenticator code and the passkey.</p>
+    <p :else>Register one passkey for this gateway. Keep a backup through your passkey provider.</p>
+    <p :if="origin && origin !== currentOrigin">Open {{ origin }} to manage the passkey.</p>
+    <p :elseif="problem">{{ problem }}</p>
+    <CodeForm :elseif="editing" :skew :submit :cancel="() => editing = false" :button="origin ? 'Verify and remove' : 'Create passkey'" />
+    <button :else type="button" class="btn" @click="editing = true">{{ origin ? "Remove passkey" : "Register passkey" }}</button>
+  </div>
+</section>
+<style scoped>
+  section { max-width: 34rem; overflow-wrap: anywhere; }
+  h2 { font-size: 1.1rem; margin: 0; }
+  p { color: var(--ink-2); line-height: 1.5; font-size: .9rem; }
+</style>
