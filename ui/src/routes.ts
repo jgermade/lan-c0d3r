@@ -11,6 +11,7 @@ export type Route =
   | { page: "devices" }
   | { page: "settings" }
   | { page: "tunnel" }
+  | { page: "updates" }
   | { page: "terminal"; machine: number; session: string }
   | { page: "direct"; machine: number }
   | { page: "screen"; machine: number }
@@ -19,6 +20,7 @@ export const PROFILES_HREF = "#/profiles"
 export const DEVICES_HREF = "#/devices"
 export const SETTINGS_HREF = "#/settings"
 export const TUNNEL_HREF = "#/tunnel"
+export const UPDATES_HREF = "#/updates"
 
 const TERMINAL = /^#\/m\/(\d{1,9})\/s\/([^/]+)$/
 const SCREEN = /^#\/m\/(\d{1,9})\/screen$/
@@ -32,6 +34,7 @@ export function parseRoute(hash: string): Route {
   if (hash === DEVICES_HREF) return { page: "devices" }
   if (hash === SETTINGS_HREF) return { page: "settings" }
   if (hash === TUNNEL_HREF) return { page: "tunnel" }
+  if (hash === UPDATES_HREF) return { page: "updates" }
   const terminal = TERMINAL.exec(hash)
   if (terminal) {
     let session = ""

@@ -43,6 +43,7 @@ test build: export LAN_C0D3R_REQUIRE_UI = 1
 
 test: ui
 	sh scripts/test-targets.sh
+	sh scripts/test-updates.sh
 	npm --prefix ui test
 	cargo fmt --all --check
 	cargo clippy --workspace --all-targets --locked -- -D warnings

@@ -32,7 +32,7 @@ fail() {
 		say "--- setup.sh said:" >&2
 		cat "$LOG" >&2
 	fi
-	journalctl -u lan-c0d3r -n 30 --no-pager -o cat >&2 2>/dev/null || true
+	journalctl -u lan-c0d3r -u "lan-c0d3r-update@*" -n 30 --no-pager -o cat >&2 2>/dev/null || true
 	exit 1
 }
 
@@ -186,11 +186,47 @@ healthy
 grep -q -- "--name gate.test" "$OPTIONS" || fail "the kept options were replaced"
 ok "installing again uses the kept data and options"
 
+# Exercise the packaged updater across a real service restart. The only
+# substitution is a local release directory instead of the GitHub CDN.
+src=$(pwd)
+mkdir "$WORK/release"
+cp "$RELEASES/new"/lan-c0d3r-*.tar.gz "$WORK/release/"
+ssh-keygen -q -t ed25519 -N '' -f "$WORK/key"
+(
+	cd "$WORK/release"
+	SIGNING_KEY=$(cat "$WORK/key") VERSION="$NEW" sh "$src/scripts/sign-release.sh" "$src"
+)
+SETUP="$WORK/release/setup.sh"
+# PrivateTmp hides $WORK, so keep the fixture inside the root-only backup.
+# shellcheck disable=SC2016
+sed -i '/curl -qfsSL --proto /c\	cp "$backup/release/$1" .' "$SETUP"
+setup "$RELEASES/old" reinstall -y || fail "install with updater"
+version_is "$OLD"
+install -d -m 700 /var/lib/lan-c0d3r-update
+cp -R "$WORK/release" /var/lib/lan-c0d3r-update/
+runuser -u lan-c0d3r -- python3 - "$NEW" <<'PY'
+import socket, sys
+with socket.socket(socket.AF_UNIX) as s:
+    s.settimeout(10)
+    s.connect("/run/lan-c0d3r-update.sock")
+    s.sendall(sys.argv[1].encode("ascii"))
+    s.shutdown(socket.SHUT_WR)
+    assert s.makefile().readline() == "OK\n"
+PY
+for _ in $(seq 1 90); do
+	if grep -qx "$NEW success" /run/lan-c0d3r-update.status; then break; fi
+	sleep 1
+done
+grep -qx "$NEW success" /run/lan-c0d3r-update.status || fail "signed update"
+version_is "$NEW"
+healthy
+ok "the signed update runs on the private socket and restarts the gateway"
+
 # --- Purge: machines first (none here), then everything.
 setup "$RELEASES/new" uninstall --purge -y || fail "uninstall --purge"
 said "No machines to remove."
 said "Uninstalled lan-c0d3r, and deleted its data, its options and its user."
-for path in "$UNIT" /usr/local/bin/lan-c0d3r "$DATA" "$OPTIONS"; do
+for path in "$UNIT" /usr/local/bin/lan-c0d3r /run/lan-c0d3r-update.sock /var/lib/lan-c0d3r-update /usr/local/lib/lan-c0d3r-update "$DATA" "$OPTIONS"; do
 	[ ! -e "$path" ] || fail "$path is still there"
 done
 if id -u lan-c0d3r >/dev/null 2>&1; then fail "the user lan-c0d3r is still there"; fi

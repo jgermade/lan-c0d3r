@@ -298,6 +298,10 @@ async fn the_api_needs_a_device_and_a_fresh_code_signs_one_in() {
     ] {
         for (method, path) in [
             (Method::GET, "/api/host"),
+            (Method::GET, "/api/updates"),
+            (Method::PUT, "/api/updates"),
+            (Method::POST, "/api/updates/check"),
+            (Method::POST, "/api/updates/install"),
             (Method::GET, "/api/machines"),
             (Method::GET, "/api/devices"),
             (Method::POST, "/api/machines"),
@@ -606,4 +610,28 @@ async fn a_reset_signs_everyone_out() {
     );
     let (_, state) = app.json(Method::GET, "/api/auth", None).await;
     assert_eq!(state["state"], "setup");
+}
+
+#[tokio::test]
+async fn updates_are_opt_in_and_cannot_install_an_arbitrary_release() {
+    let app = start().await;
+    let (status, initial) = app.json(Method::GET, "/api/updates", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(initial["settings"]["automatic"], false);
+    assert!(initial["release"].is_null());
+    let settings = json!({"automatic":false,"prerelease":true});
+    let (status, _) = app
+        .json(Method::PUT, "/api/updates", Some(settings.clone()))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, saved) = app.json(Method::GET, "/api/updates", None).await;
+    assert_eq!(saved["settings"], settings);
+    let (status, _) = app
+        .json(
+            Method::POST,
+            "/api/updates/install",
+            Some(json!({"version":"9.9.9","code":"123456"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
 }

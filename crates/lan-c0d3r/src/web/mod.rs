@@ -13,6 +13,7 @@ pub mod sessions;
 pub mod static_files;
 pub mod terminal;
 pub mod tunnel;
+pub mod updates;
 
 use std::time::Instant;
 

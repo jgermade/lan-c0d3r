@@ -32,10 +32,52 @@ curl -fsSL https://jgermade.github.io/lan-c0d3r/setup.sh | sh
 ```
 
 It installs the latest release as a systemd service and prints the link to the
-first-run setup, which happens in the browser. No release is out yet: until one is,
-the script stops and says so. `sh -s -- update` and
+first-run setup, which happens in the browser. `sh -s -- update` and
 `sh -s -- uninstall` do what they say; `sh -s -- --help` lists the rest. Details, and
 preparing the machines it manages, in [`docs/machine-setup.md`](docs/machine-setup.md).
+
+## Gateway updates
+
+Open **Settings → Updates** or click the version in the header. Check GitHub manually
+or opt into checks every six hours. Pre-releases are optional. A dot by the version
+indicates a newer release. A check sends the gateway version and IP address to
+GitHub. It never installs anything.
+
+To enable installation on an existing gateway, run the signed release's installer
+once after the maintainer has configured signing.
+
+```sh
+curl -fsSL https://jgermade.github.io/lan-c0d3r/setup.sh | sh -s -- reinstall
+```
+
+This initial installer is the trust bootstrap. Use a trusted copy. It needs systemd,
+curl, sha256sum, runuser, timeout and OpenSSH with `ssh-keygen -Y verify`.
+The web service stays unprivileged. A signed-in device and a fresh authenticator
+code are required to start installation from the browser. The independent systemd
+helper accepts a newer version number through a local socket. It downloads only
+from this repository, verifies the version-bound signature on SHA256SUMS and
+checks the matching Linux archive before unpacking it.
+
+Direct connections close during restart. Remote tmux sessions survive. The page
+reconnects and reloads after success. If startup fails, the helper restores the
+previous binary and SQLite files from the root-only backup in
+`/var/lib/lan-c0d3r-update`. Check `sudo journalctl -u 'lan-c0d3r-update@*'`
+if the gateway stays offline. A power loss during replacement can require manual
+recovery. Installer or unit changes still require running setup.sh.
+
+### Release signing for maintainers
+
+Create a dedicated Ed25519 key once on a trusted machine, outside the checkout.
+Keep a protected offline backup. Protect access to release workflows and secrets.
+
+```sh
+ssh-keygen -t ed25519 -N '' -f lan-c0d3r-release
+gh secret set LAN_C0D3R_RELEASE_KEY --repo jgermade/lan-c0d3r < lan-c0d3r-release
+```
+
+The Release workflow embeds only the public key in setup.sh and publishes
+`SHA256SUMS.sig`. Without the secret, releases support manual installation only.
+Changing the key requires bootstrapping existing gateways again.
 
 ## Development
 

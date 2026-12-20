@@ -47,7 +47,7 @@ pub struct Caller {
 }
 
 impl Caller {
-    fn device(&self) -> ApiResult<&Device> {
+    pub(super) fn device(&self) -> ApiResult<&Device> {
         self.device.as_ref().ok_or_else(signed_out)
     }
 }

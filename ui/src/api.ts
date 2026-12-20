@@ -401,6 +401,40 @@ export function parseHost(value: unknown) {
   }
 }
 
+export interface UpdatePreferences {
+  automatic: boolean
+  prerelease: boolean
+}
+
+export function parseUpdates(value: unknown) {
+  if (!isObject(value) || !isObject(value.settings)) fail("Missing update settings")
+  const { release, job } = value
+  if (release !== null && !isObject(release)) fail("Invalid release")
+  if (job !== null && !isObject(job)) fail("Invalid update status")
+  return {
+    current: field(value, "current", isString, "a version"),
+    ready: field(value, "ready", isBoolean, "a boolean"),
+    checked: field(value, "checked", isNumber, "a timestamp"),
+    error: field(value, "error", orNull(isString), "an error or null"),
+    settings: {
+      automatic: field(value.settings, "automatic", isBoolean, "a boolean"),
+      prerelease: field(value.settings, "prerelease", isBoolean, "a boolean"),
+    },
+    job: job && {
+      target: field(job, "target", isString, "a version"),
+      phase: field(job, "phase", isString, "an update phase"),
+      busy: field(job, "busy", isBoolean, "a boolean"),
+    },
+    release: release && {
+      version: field(release, "version", isString, "a version"),
+      prerelease: field(release, "prerelease", isBoolean, "a boolean"),
+      notes: field(release, "notes", isString, "release notes"),
+      available: field(release, "available", isBoolean, "a boolean"),
+      signed_assets: field(release, "signed_assets", isBoolean, "a boolean"),
+    },
+  }
+}
+
 /** Checks the shape of a health response. */
 export function parseHealth(value: unknown): Health {
   if (!isObject(value)) fail("health is not a JSON object")
@@ -812,6 +846,10 @@ const nothing = (): void => undefined
 
 export interface Api {
   host(): Promise<ReturnType<typeof parseHost>>
+  updates(): Promise<ReturnType<typeof parseUpdates>>
+  checkUpdates(): Promise<ReturnType<typeof parseUpdates>>
+  saveUpdates(input: UpdatePreferences): Promise<ReturnType<typeof parseUpdates>>
+  installUpdate(version: string, code: string): Promise<void>
   health(): Promise<Health>
   listMachines(): Promise<Machine[]>
   getMachine(id: number): Promise<Machine>
@@ -920,6 +958,10 @@ export function createApi(rawFetch: Fetch = browserFetch): Api {
   const profile = (id: number) => `/api/profiles/${encodeURIComponent(String(id))}`
   return {
     host: () => call("GET", "/api/host", parseHost),
+    updates: () => call("GET", "/api/updates", parseUpdates),
+    checkUpdates: () => call("POST", "/api/updates/check", parseUpdates),
+    saveUpdates: (prefs) => call("PUT", "/api/updates", parseUpdates, prefs),
+    installUpdate: (version, code) => call("POST", "/api/updates/install", nothing, { version, code }),
     health: () => call("GET", "/api/health", parseHealth),
     listMachines: () => call("GET", "/api/machines", parseMachines),
     getMachine: (id) => call("GET", machine(id), parseMachine),
