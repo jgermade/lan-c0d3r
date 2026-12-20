@@ -112,3 +112,21 @@ describe("createApi", () => {
     await expect(down.listMachines()).rejects.toMatchObject({ status: 0, message: "the server is unreachable" })
   })
 })
+
+describe("gateway updates", () => {
+  it("only sends the selected version and fresh code to install", async () => {
+    const { seen, fetchFn } = recorder(() => new Response(null, { status: 204 }))
+    await createApi(fetchFn).installUpdate("1.2.3", "012345")
+    expect(seen[0]).toMatchObject({
+      input: "/api/updates/install", method: "POST", body: { version: "1.2.3", code: "012345" },
+    })
+  })
+
+  it("rejects incomplete release metadata", async () => {
+    const { fetchFn } = recorder(() => jsonResponse({
+      settings: { automatic: false, prerelease: false }, current: "1.0.0", ready: true,
+      job: null, checked: 1, error: null, release: { version: "1.2.3" },
+    }))
+    await expect(createApi(fetchFn).updates()).rejects.toThrow()
+  })
+})

@@ -66,7 +66,7 @@ impl std::error::Error for DiscoverError {}
 
 #[derive(Clone)]
 pub struct Https {
-    client: Client,
+    pub(crate) client: Client,
 }
 
 impl Https {

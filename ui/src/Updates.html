@@ -1,0 +1,117 @@
+<script :setup="{ api, skew = 0 }">
+  const CodeForm = await import("./CodeForm.html")
+  let info = null
+  let error = ""
+  let busy = false
+  let confirm = false
+  let waiting = ""
+  let deadline = 0
+  let timer
+  let disposed = false
+  const phases = {
+    downloading: "Downloading the release…",
+    verifying: "Checking the archive…",
+    installing: "Backing up the database and installing…",
+    restarting: "Restarting the gateway…",
+    success: "Update installed.",
+    failed: "Update failed. Check the updater journal on the gateway.",
+    interrupted: "Update interrupted. Check the gateway before retrying.",
+    rolled_back: "Startup failed. The previous version and database were restored.",
+    rollback_failed: "Recovery failed. Check the gateway locally.",
+  }
+  const receive = (next) => {
+    info = next
+    $emit("changed", !!info.release?.available)
+    if (info.job?.busy && !waiting) startWaiting(info.job.target)
+    if (waiting && info.job?.target === waiting && !info.job.busy) {
+      if (info.job.phase === "success" && info.current === waiting) window.location.reload()
+      waiting = ""
+    }
+  }
+  const startWaiting = (target) => {
+    waiting = target
+    deadline = Date.now() + 600_000
+  }
+  const run = async (action) => {
+    if (busy) return
+    clearTimeout(timer)
+    busy = true
+    error = ""
+    try {
+      receive(await action())
+    } catch (failure) {
+      error = waiting ? "Waiting for the gateway to reconnect…" : failure.message
+    } finally {
+      busy = false
+      if (waiting && Date.now() > deadline) {
+        waiting = ""
+        error = "Gateway did not confirm the update. Check it locally."
+      } else if (!disposed && !confirm) timer = setTimeout(load, waiting ? 1500 : 60_000)
+    }
+  }
+  const load = () => run(() => api.updates())
+  const save = (key, value) => run(() => api.saveUpdates({ ...info.settings, [key]: value }))
+  const ask = () => {
+    clearTimeout(timer)
+    confirm = true
+  }
+  const cancel = () => { confirm = false; load() }
+  const install = async (code) => {
+    const target = info.release.version
+    await api.installUpdate(target, code)
+    confirm = false
+    startWaiting(target)
+    load()
+  }
+  $destroyed(() => { disposed = true; clearTimeout(timer) })
+  load()
+</script>
+
+<section class="updates" aria-label="Gateway updates">
+  <header>
+    <div>
+      <h2>lan-c0d3r <span :if="info">v{{ info.current }}</span></h2>
+      <p :if="info?.checked">Last checked {{ new Date(info.checked * 1000).toLocaleString() }}</p>
+      <p :else>Check GitHub for new releases.</p>
+    </div>
+    <button class="btn" :disabled="busy || !!waiting || confirm" @click="run(() => api.checkUpdates())">{{ busy && !waiting ? "Checking…" : "Check now" }}</button>
+  </header>
+  <p :if="error || info?.error" class="notice error" role="alert">{{ error || info?.error }}</p>
+  <p :if="info?.job" role="status" class="notice">v{{ info.job.target }} · {{ phases[info.job.phase] }}</p>
+  <div :if="info?.release && !waiting" class="release">
+    <header>
+      <h3>{{ info.release.available ? "Available" : "Up to date" }} · v{{ info.release.version }}{{ info.release.prerelease ? " · Pre-release" : "" }}</h3>
+      <button :if="info.release.available && info.ready && info.release.signed_assets && !confirm"
+        class="btn btn-primary" :disabled="busy" @click="ask">Install update</button>
+    </header>
+    <p :if="info.release.available && !info.release.signed_assets">This release is missing signed files for this gateway.</p>
+    <details :if="info.release.notes">
+      <summary>Release notes</summary>
+      <div class="notes">{{ info.release.notes }}</div>
+    </details>
+    <div :if="confirm" class="confirm">
+      <p>The gateway will restart and this page will reload. Direct connections will close. Sessions in tmux will keep running.</p>
+      <CodeForm :submit="install" button="Install and restart" :skew :cancel />
+    </div>
+  </div>
+  <p :if="info && !info.ready" class="notice">To enable installation, run the signed release’s setup.sh with <code>reinstall</code> on the gateway.</p>
+  <fieldset :if="info" :disabled="busy || !!waiting || confirm">
+    <label><input type="checkbox" :checked="info.settings.automatic" @change="save('automatic', $event.target.checked)" /> Check every 6 hours</label>
+    <label><input type="checkbox" :checked="info.settings.prerelease" @change="save('prerelease', $event.target.checked)" /> Include pre-releases</label>
+    <p>Updates always require your confirmation.</p>
+  </fieldset>
+</section>
+<style scoped>
+  .updates, .release, fieldset, .confirm { display: grid; gap: 1rem; min-width: 0; }
+  .updates { max-width: 44rem; font-size: .9rem; }
+  header, label { display: flex; align-items: center; gap: .6rem; }
+  header { justify-content: space-between; flex-wrap: wrap; }
+  h2, h3, p, fieldset { margin: 0; }
+  h2 { font-size: 1.15rem; }
+  h3 { font-size: 1rem; }
+  p:not(.notice) { color: var(--ink-3); font-size: .85rem; line-height: 1.55; }
+  .release { border: 1px solid var(--border); border-radius: .85rem; padding: 1rem; }
+  fieldset { border: 0; border-top: 1px solid var(--border); padding: 1rem 0 0; gap: .75rem; }
+  label, summary, input { cursor: pointer; }
+  .notes { margin-top: .75rem; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 14rem; overflow: auto; }
+</style>

@@ -1,12 +1,12 @@
 <script :setup="{ api, theme, skew = 0, tunnel = null, initialTab = 'general' }">
-  // Gateway settings page with General and Tunnel tabs.
+  const Updates = await import("./Updates.html")
   const ThemeIcon = await import("./ThemeIcon.html")
   const TunnelPage = await import("./TunnelPage.html")
-  const { SETTINGS_HREF, TUNNEL_HREF } = await import("./routes")
+  const { SETTINGS_HREF, TUNNEL_HREF, UPDATES_HREF } = await import("./routes")
   const { showToast } = await import("./toast")
   const { isExposed } = await import("./tunnel")
 
-  let tab = initialTab === "tunnel" ? "tunnel" : "general"
+  let tab = initialTab
   let loading = true
   let saving = false
   let error = ""
@@ -34,13 +34,13 @@
     }
   }
 
-  $: if (initialTab === "tunnel" || initialTab === "general") {
+  $: if (initialTab === "tunnel" || initialTab === "general" || initialTab === "updates") {
     tab = initialTab
   }
 
   const pickTab = (next) => {
     tab = next
-    const href = next === "tunnel" ? TUNNEL_HREF : SETTINGS_HREF
+    const href = next === "updates" ? UPDATES_HREF : next === "tunnel" ? TUNNEL_HREF : SETTINGS_HREF
     if (window.location.hash !== href) window.location.hash = href
   }
 
@@ -111,6 +111,8 @@
       Tunnel
       <span :if="isExposed(tunnel)" class="warn-dot" aria-label="(open to anyone)"></span>
     </button>
+    <button type="button" role="tab" class="tab" :class.active="tab === 'updates'"
+      :aria-selected="tab === 'updates' ? 'true' : 'false'" @click="pickTab('updates')">Updates</button>
   </div>
 
   <div :if="tab === 'general'" class="panel" role="tabpanel">
@@ -199,6 +201,9 @@
     </div>
   </div>
 
+  <div :elseif="tab === 'updates'" class="panel" role="tabpanel">
+    <Updates :api :skew @changed="$emit('updates-changed', $event.detail)" />
+  </div>
   <div :else class="panel" role="tabpanel">
     <TunnelPage :api :skew @changed="$emit('tunnel-changed', $event.detail)" />
   </div>

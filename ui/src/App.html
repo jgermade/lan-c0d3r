@@ -12,9 +12,9 @@
   const Terminal = await import("./Terminal.html")
   const ToolIcon = await import("./ToolIcon.html")
   const { machineColor, platformLabel, statusView } = await import("./machines")
-  const { DEVICES_HREF, SETTINGS_HREF, TUNNEL_HREF, directHref, parseRoute, screenHref, sessionsHref, terminalHref } = await import("./routes")
+  const { DEVICES_HREF, SETTINGS_HREF, TUNNEL_HREF, UPDATES_HREF, directHref, parseRoute, screenHref, sessionsHref, terminalHref } = await import("./routes")
   const { sessionsBlocker } = await import("./sessions")
-  const { DEVICES, HOST, MACHINES, PROFILES, SETTINGS, TUNNEL, close, follow, isPage, loadTabs, pageStorage, saveTabs, tabTitle, toneOf } =
+  const { DEVICES, HOST, MACHINES, PROFILES, SETTINGS, TUNNEL, UPDATES, close, follow, isPage, loadTabs, pageStorage, saveTabs, tabTitle, toneOf } =
     await import("./tabs")
   const { isExposed } = await import("./tunnel")
 
@@ -113,6 +113,7 @@
     else if (active === PROFILES) document.title = "Profiles · lan-c0d3r"
     else if (active === DEVICES) document.title = "Devices · lan-c0d3r"
     else if (active === SETTINGS) document.title = "Settings · lan-c0d3r"
+    else if (active === UPDATES) document.title = "Updates · Settings · lan-c0d3r"
     else if (active === TUNNEL) document.title = "Tunnel · Settings · lan-c0d3r"
     else document.title = "lan-c0d3r"
   }
@@ -466,6 +467,15 @@
     tunnel = view
   }
 
+  let updateAvailable = false
+  const loadUpdates = async () => {
+    try {
+      updateAvailable = !!(await api.updates()).release?.available
+    } catch { /* The gateway may be restarting. */ }
+  }
+  loadUpdates()
+  const updateTimer = setInterval(loadUpdates, 60_000)
+  $destroyed(() => clearInterval(updateTimer))
   let version = ""
   let serverDown = false
   let theme = "auto"
@@ -734,7 +744,9 @@
           </button>
         </div>
       </nav>
-      <span :if="version" class="version">v{{ version }}</span>
+      <a :if="version" class="version" :href="UPDATES_HREF" :title="updateAvailable ? 'Update available' : 'Updates'">
+        v{{ version }}<span :if="updateAvailable" class="update-dot" aria-label="Update available"></span>
+      </a>
       <span :elseif="serverDown" class="version down">offline</span>
       <button
         type="button"
@@ -774,7 +786,7 @@
           </svg>
           Devices
         </a>
-        <a class="nav-item" :class.current="active === SETTINGS || active === TUNNEL" :href="SETTINGS_HREF" @click="closeNavMenu">
+        <a class="nav-item" :class.current="active === SETTINGS || active === TUNNEL || active === UPDATES" :href="SETTINGS_HREF" @click="closeNavMenu">
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="10" cy="10" r="2.75" />
             <path d="M10 3.2v1.6M10 15.2v1.6M3.2 10h1.6M15.2 10h1.6M5.2 5.2l1.1 1.1M13.7 13.7l1.1 1.1M14.8 5.2l-1.1 1.1M6.3 13.7l-1.1 1.1" />
@@ -804,14 +816,15 @@
       <div :elseif="active === DEVICES" class="stage-scroll pad">
         <DevicesPage :api :skew @signedout="$emit('signedout')" />
       </div>
-      <div :elseif="active === SETTINGS || active === TUNNEL" class="stage-scroll pad">
+      <div :elseif="active === SETTINGS || active === TUNNEL || active === UPDATES" class="stage-scroll pad">
         <SettingsPage
           :theme
           @cycle-theme="cycleTheme"
           :api
           :skew
           :tunnel
-          :initialTab="active === TUNNEL ? 'tunnel' : 'general'"
+          @updates-changed="updateAvailable = $event.detail"
+          :initialTab="active === UPDATES ? 'updates' : active === TUNNEL ? 'tunnel' : 'general'"
           @spines="atEdges = $event.detail"
           @turns="alwaysRight = $event.detail"
           @tunnel-changed="tunnelChanged($event.detail)"
@@ -1211,6 +1224,16 @@
     color: var(--ink-2);
     white-space: nowrap;
   }
+  .update-dot {
+    display: inline-block;
+    margin-left: .35rem;
+    width: .5rem;
+    height: .5rem;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+  a.version { text-decoration: none; }
+  a.version:hover { text-decoration: underline; }
   .version.down {
     color: var(--bad);
     font-family: var(--font-sans);
