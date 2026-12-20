@@ -12,9 +12,12 @@ Usage: lan-c0d3r [serve] [--listen ADDRESS] [--name NAME]... [--data-dir DIR]
        lan-c0d3r setup-url [--listen ADDRESS] [--name NAME]... [--data-dir DIR]
        lan-c0d3r totp reset [--yes] [--data-dir DIR]
        lan-c0d3r remove-machines [--yes] [--data-dir DIR]
+       lan-c0d3r verify-release VERSION
        lan-c0d3r --version | --help
 
 Commands:
+  verify-release       Verify SHA256SUMS and its Sigstore bundle in the
+                       current directory for VERSION (for example 1.2.3)
   serve                Run the web server (the default)
   setup-url            Print a new first-run setup link; it replaces any
                        earlier one
@@ -60,6 +63,7 @@ pub enum Command {
     SetupUrl { lan: LanOptions, data_dir: PathBuf },
     TotpReset { yes: bool, data_dir: PathBuf },
     RemoveMachines { yes: bool, data_dir: PathBuf },
+    VerifyRelease(String),
     Version,
     Help,
 }
@@ -82,6 +86,15 @@ pub fn parse(
         RemoveMachines,
     }
     let which = match args.peek().map(String::as_str) {
+        Some("verify-release") => {
+            args.next();
+            return match (args.next(), args.next()) {
+                (Some(version), None) if crate::web::updates::version(&version).is_some() => {
+                    Ok(Command::VerifyRelease(version))
+                }
+                _ => Err("verify-release needs one version, for example 1.2.3".into()),
+            };
+        }
         Some("serve") => {
             args.next();
             Which::Serve
@@ -420,6 +433,21 @@ mod tests {
                 .unwrap_err()
                 .contains("needs a directory")
         );
+    }
+
+    #[test]
+    fn verify_release_takes_a_canonical_version() {
+        assert_eq!(
+            parse_args(&["verify-release", "1.2.3"]),
+            Ok(Command::VerifyRelease("1.2.3".into()))
+        );
+        for args in [
+            &["verify-release"][..],
+            &["verify-release", "v1.2.3"],
+            &["verify-release", "1.2.3", "extra"],
+        ] {
+            assert!(parse_args(args).is_err());
+        }
     }
 
     #[test]

@@ -60,7 +60,7 @@ struct Release {
     signed_assets: bool,
 }
 
-fn version(s: &str) -> Option<[u32; 3]> {
+pub(crate) fn version(s: &str) -> Option<[u32; 3]> {
     let parts: [&str; 3] = s.split('.').collect::<Vec<_>>().try_into().ok()?;
     if parts
         .iter()
@@ -88,7 +88,7 @@ fn select(entries: Vec<Entry>, preview: bool) -> Option<Release> {
         _ => "unsupported",
     };
     let archive = format!("lan-c0d3r-linux-{target}.tar.gz");
-    let signed_assets = [&archive[..], "SHA256SUMS", "SHA256SUMS.sig"]
+    let signed_assets = [&archive[..], "SHA256SUMS", "SHA256SUMS.sigstore.json"]
         .iter()
         .all(|name| item.assets.iter().any(|a| a.name == *name));
     Some(Release {
@@ -332,6 +332,18 @@ mod tests {
         let stable = select(entries(), false).unwrap();
         assert_eq!(stable.version, "1.9.9");
         assert!(!stable.signed_assets);
+        let mut packaged: Vec<Entry> = entries();
+        packaged[0].assets = [
+            "SHA256SUMS",
+            "SHA256SUMS.sigstore.json",
+            "lan-c0d3r-linux-arm32.tar.gz",
+            "lan-c0d3r-linux-arm64.tar.gz",
+            "lan-c0d3r-linux-amd64.tar.gz",
+        ]
+        .into_iter()
+        .map(|name| Asset { name: name.into() })
+        .collect();
+        assert!(select(packaged, false).unwrap().signed_assets);
         assert_eq!(select(entries(), true).unwrap().version, "1.10.0");
     }
 }

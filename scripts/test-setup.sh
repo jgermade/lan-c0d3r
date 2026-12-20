@@ -186,20 +186,23 @@ healthy
 grep -q -- "--name gate.test" "$OPTIONS" || fail "the kept options were replaced"
 ok "installing again uses the kept data and options"
 
-# Exercise the packaged updater across a real service restart. The only
-# substitution is a local release directory instead of the GitHub CDN.
+# Exercise the packaged updater across a real service restart. The runner
+# cannot sign as the release workflow, so pin the local fixture manifest.
 src=$(pwd)
 mkdir "$WORK/release"
 cp "$RELEASES/new"/lan-c0d3r-*.tar.gz "$WORK/release/"
-ssh-keygen -q -t ed25519 -N '' -f "$WORK/key"
 (
 	cd "$WORK/release"
-	SIGNING_KEY=$(cat "$WORK/key") VERSION="$NEW" sh "$src/scripts/sign-release.sh" "$src"
+	VERSION="$NEW" sh "$src/scripts/package-release.sh" "$src"
+	cp "$src/crates/lan-c0d3r/tests/fixtures/v0.0.8.sigstore.json" SHA256SUMS.sigstore.json
+	if /usr/local/bin/lan-c0d3r verify-release "$NEW"; then fail "accepted an unrelated bundle"; fi
 )
 SETUP="$WORK/release/setup.sh"
 # PrivateTmp hides $WORK, so keep the fixture inside the root-only backup.
 # shellcheck disable=SC2016
 sed -i '/curl -qfsSL --proto /c\	cp "$backup/release/$1" .' "$SETUP"
+# shellcheck disable=SC2016
+sed -i 's|^"$bin" verify-release "$version"$|cmp "$backup/release/SHA256SUMS" SHA256SUMS|' "$SETUP"
 setup "$RELEASES/old" reinstall -y || fail "install with updater"
 version_is "$OLD"
 install -d -m 700 /var/lib/lan-c0d3r-update
@@ -217,10 +220,10 @@ for _ in $(seq 1 90); do
 	if grep -qx "$NEW success" /run/lan-c0d3r-update.status; then break; fi
 	sleep 1
 done
-grep -qx "$NEW success" /run/lan-c0d3r-update.status || fail "signed update"
+grep -qx "$NEW success" /run/lan-c0d3r-update.status || fail "fixture update"
 version_is "$NEW"
 healthy
-ok "the signed update runs on the private socket and restarts the gateway"
+ok "the fixture update runs on the private socket and restarts the gateway"
 
 # --- Purge: machines first (none here), then everything.
 setup "$RELEASES/new" uninstall --purge -y || fail "uninstall --purge"

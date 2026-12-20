@@ -8,7 +8,6 @@ bin=/usr/local/bin/lan-c0d3r
 backup=/var/lib/lan-c0d3r-update
 db=/var/lib/lan-c0d3r/lan-c0d3r.db
 status=/run/lan-c0d3r-update.status
-signers=/etc/lan-c0d3r-update.signers
 
 version=$(timeout 5 head -c 36)
 case "$version" in ''|*[!0-9.]*) exit 1 ;; esac
@@ -70,8 +69,10 @@ download() {
 	curl -qfsSL --proto '=https' --connect-timeout 10 --max-time 90 --max-filesize "$2" -o "$1" "$base/$1"
 }
 download SHA256SUMS 65536
-download SHA256SUMS.sig 8192
-ssh-keygen -Y verify -f "$signers" -I lan-c0d3r -n "lan-c0d3r-v$version" -s SHA256SUMS.sig < SHA256SUMS
+download SHA256SUMS.sigstore.json 262144
+# Verify with the already-installed binary and its embedded trust roots.
+# No files from the candidate are executed before both checks pass.
+"$bin" verify-release "$version"
 download "$archive" 134217728
 report verifying
 expected=$(awk -v file="$archive" '$2==file {print $1}' SHA256SUMS)

@@ -1,3 +1,5 @@
+mod release;
+
 use std::io::{BufRead, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -47,6 +49,12 @@ fn main() -> ExitCode {
             .expect("tokio runtime")
     };
     match command {
+        Command::VerifyRelease(version) => {
+            if let Err(error) = release::check(&version) {
+                eprintln!("Release verification failed: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
         Command::Help => println!("{}", cli::USAGE),
         Command::Version => println!("lan-c0d3r {}", lan_c0d3r::VERSION),
         Command::Serve { lan, data_dir } => {
