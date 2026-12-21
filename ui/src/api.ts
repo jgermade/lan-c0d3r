@@ -87,6 +87,7 @@ export interface ScreenInfo {
 
 /** What detection found on a machine. */
 export interface Capabilities {
+  windows_helper?: boolean
   detected_at: number
   os: string
   os_name: string | null
@@ -532,6 +533,7 @@ export function parseCapabilities(value: unknown): Capabilities | null {
     detected_at: field(value, "detected_at", isNumber, "a number"),
     os: field(value, "os", isString, "a string"),
     os_name: text("os_name"),
+    windows_helper: value.windows_helper === true,
     os_version: text("os_version"),
     kernel: text("kernel"),
     arch: field(value, "arch", isString, "a string"),

@@ -91,6 +91,35 @@ fn allowed(name: &str) -> bool {
         && !name.contains(char::is_control)
 }
 
+// Windows paths are case insensitive, support alternate streams and have
+// legacy device names and short aliases. Never treat these as Unix names.
+fn windows_component(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let stem = lower.split('.').next().unwrap_or("").trim_end();
+    allowed(&lower)
+        && !name.contains(['\\', ':', '~'])
+        && !name.ends_with([' ', '.'])
+        && !matches!(stem, "con" | "prn" | "aux" | "nul" | "conin$" | "conout$")
+        && !stem
+            .strip_prefix("com")
+            .or_else(|| stem.strip_prefix("lpt"))
+            .is_some_and(|s| {
+                matches!(
+                    s,
+                    "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+            })
+}
+
+fn windows_root(root: &str) -> bool {
+    let bytes = root.as_bytes();
+    bytes.len() > 4
+        && bytes[0] == b'/'
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[2..4] == *b":/"
+        && root[4..].split('/').all(windows_component)
+}
+
 fn validate(req: &Request) -> ApiResult<()> {
     if req
         .session
@@ -124,6 +153,19 @@ pub async fn handle(
     let Json(req) = body?;
     validate(&req)?;
     let machine = state.machine(id).await?;
+    let windows = state
+        .db
+        .capabilities(machine.id)
+        .await?
+        .is_some_and(|d| d.capabilities.os == "windows");
+    if windows
+        && (req.session.is_some()
+            || (!req.path.is_empty() && !req.path.split('/').all(windows_component)))
+    {
+        return Err(invalid(
+            "Windows file browsing requires a safe, read-only path.",
+        ));
+    }
     let ssh = state.access.session(&machine).await?;
     let result = tokio::time::timeout(Duration::from_secs(30), async {
         // Serialize competing saves from gateway clients before checking revisions.
@@ -142,7 +184,7 @@ pub async fn handle(
             .sftp(req.save.is_some())
             .await
             .map_err(AccessError::Ssh)?;
-        access(&client, &cwd, req).await
+        access(&client, &cwd, req, windows).await
     })
     .await;
     ssh.close().await;
@@ -167,9 +209,15 @@ async fn canonical(client: &Sftp, path: &str) -> ApiResult<String> {
         .filename)
 }
 
-async fn access(client: &Sftp, cwd: &str, req: Request) -> ApiResult<Value> {
+async fn access(client: &Sftp, cwd: &str, req: Request, windows: bool) -> ApiResult<Value> {
     let root = canonical(client, cwd).await?;
-    if !root.starts_with('/') || root == "/" || !root[1..].split('/').all(allowed) {
+    let looks_windows = root.as_bytes().get(2) == Some(&b':') && root.starts_with('/');
+    if (looks_windows && !windows)
+        || (windows && !windows_root(&root))
+        || !root.starts_with('/')
+        || root == "/"
+        || !root[1..].split('/').all(allowed)
+    {
         return Err(invalid("Choose a non-restricted working folder."));
     }
     if req.root.as_ref().is_some_and(|old| old != &root) {
@@ -197,7 +245,10 @@ async fn access(client: &Sftp, cwd: &str, req: Request) -> ApiResult<Value> {
                 Ok(batch) => {
                     for file in batch.files {
                         let mode = kind(&file.attrs);
-                        if allowed(&file.filename) && matches!(mode, 0o040000 | 0o100000) {
+                        if (!windows || windows_component(&file.filename))
+                            && allowed(&file.filename)
+                            && matches!(mode, 0o040000 | 0o100000)
+                        {
                             entries.push(json!({"name":file.filename,"directory":mode==0o040000}));
                             if entries.len() > 2000 {
                                 return Err(invalid("Folder exceeds 2,000 entries."));
@@ -351,6 +402,27 @@ mod tests {
             root: None,
             save: None,
         }
+    }
+
+    #[test]
+    fn windows_paths_are_not_posix_paths() {
+        assert!(windows_root("/C:/Users/Alice"));
+        assert!(!windows_root("/C:/"));
+        assert!(!windows_root("//server/share"));
+        for bad in [
+            r"..\admin",
+            "file:stream",
+            "CON.txt",
+            "com3",
+            ".Ssh",
+            ".env.",
+            ".git ",
+            "SSH~1",
+            "D:",
+        ] {
+            assert!(!windows_component(bad), "{bad}");
+        }
+        assert!(windows_component("company.txt"));
     }
 
     #[test]

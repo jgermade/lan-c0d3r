@@ -9,6 +9,9 @@
   let notice = ""
   let busy = ""
   let showCommand = false
+  let windows = machine.ssh.capabilities?.os === "windows" || /OpenSSH_for_Windows/i.test(machine.status.ssh_banner ?? "")
+  const command = () => windows ? enrollment.line : enrollment.install_command
+  const fingerprint = () => windows ? 'ssh-keygen.exe -lf "$env:ProgramData/ssh/ssh_host_ed25519_key.pub"' : enrollment.fingerprint_command
   let copied = ""
   let now = Date.now() / 1000
 
@@ -104,6 +107,7 @@
         <h5>Add lan-c0d3r' key on the machine</h5>
       </div>
       <div class="step-body">
+        <label><input type="checkbox" :checked="windows" @change="windows = $event.target.checked" /> Windows OpenSSH</label>
         <p :if="enrollment.key_verified_at !== null" class="ok">The machine accepted the key.</p>
         <button
           :if="enrollment.key_verified_at !== null && !showCommand"
@@ -114,13 +118,14 @@
           Show the command again
         </button>
         <div :elseif="enrollment.install_command">
-          <p>
+          <p :if="windows">As a standard Windows user, append this exact line to <code>%USERPROFILE%/.ssh/authorized_keys</code> as UTF-8 without BOM. Administrator accounts use a different key file.</p>
+          <p :else>
             Run this on <strong>{{ machine.name }}</strong> as <code class="inline-code">{{ machine.ssh_user }}</code>.
             It adds one line to <code class="inline-code">~/.ssh/authorized_keys</code>.
           </p>
           <div class="copyable">
-            <pre class="code-well command" data-copy="install">{{ enrollment.install_command }}</pre>
-            <button type="button" class="btn btn-sm" @click="copy('install', enrollment.install_command)">{{ copyLabel("install") }}</button>
+            <pre class="code-well command" data-copy="install">{{ command() }}</pre>
+            <button type="button" class="btn btn-sm" @click="copy('install', command())">{{ copyLabel("install") }}</button>
           </div>
           <p class="small">
             Restricted to <code class="inline-code">{{ enrollment.gateway_address }}</code>, VNC forwarding to <code class="inline-code">127.0.0.1:5900</code> only. Key {{ enrollment.key_fingerprint }}.
@@ -147,8 +152,8 @@
         </div>
         <p>Run this on the machine and compare the <code class="inline-code">SHA256:…</code> fingerprint:</p>
         <div class="copyable">
-          <pre class="code-well command">{{ enrollment.fingerprint_command }}</pre>
-          <button type="button" class="btn btn-sm" @click="copy('fingerprint', enrollment.fingerprint_command)">
+          <pre class="code-well command">{{ fingerprint() }}</pre>
+          <button type="button" class="btn btn-sm" @click="copy('fingerprint', fingerprint())">
             {{ copyLabel("fingerprint") }}
           </button>
         </div>
@@ -225,7 +230,7 @@
       </div>
       <div class="step-body">
         <div class="actions">
-          <button :if="enrollment.state === 'ready'" type="button" class="btn btn-sm" :disabled="!!busy" @click="rotate">
+          <button :if="enrollment.state === 'ready' && !windows" type="button" class="btn btn-sm" :disabled="!!busy" @click="rotate">
             {{ busy === "rotate" ? "Replacing…" : "Replace key" }}
           </button>
           <button type="button" class="btn btn-ghost btn-danger btn-sm" :disabled="!!busy" @click="reset">

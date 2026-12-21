@@ -372,6 +372,7 @@
   const osKind = (machine) => {
     const cap = machine.ssh.capabilities
     if (!cap) return "unknown"
+    if (cap.os === "windows") return "windows"
     if (cap.os === "macos") return "macos"
     const name = (cap.os_name ?? "").toLowerCase()
     if (name.includes("ubuntu")) return "ubuntu"
@@ -535,11 +536,13 @@
     return entry?.sessions?.find((s) => s.name === tab.session) ?? null
   }
 
+  const isWindows = (tab) => !tab.kind && machineById(tab.machine)?.ssh.capabilities?.os === "windows"
   const bookRunning = (tab) =>
-    tab.kind === "direct" ? toneFor(tab.key) === "open" : !!sessionByTab(tab)?.running
+    tab.kind === "direct" || isWindows(tab) ? toneFor(tab.key) === "open" : !!sessionByTab(tab)?.running
 
   const tabServiceIcon = (tab) => {
     if (tab.kind === "screen") return "screen"
+    if (isWindows(tab)) return ({ag:"agy",cc:"claude",cx:"codex"})[tab.session.slice(0,2)] || "shell"
     const s = sessionByTab(tab)
     if (!s || s.profile === null) return "shell"
     const profile = profiles.find((p) => p.id === s.profile)
@@ -696,7 +699,7 @@
                   <path d="M5 7l4 3-4 3M11 14h4" />
                 </svg>
                 <ToolIcon :else :name="tabServiceIcon(tab)" />
-                <span :if="!tab.kind" class="tab-sub-icon" title="tmux">
+                <span :if="!tab.kind && !isWindows(tab)" class="tab-sub-icon" title="tmux">
                   <ToolIcon name="tmux" />
                 </span>
               </span>
@@ -710,7 +713,7 @@
             type="button"
             class="close"
             :aria-label="`Close ${tab.session}`"
-            :title="tab.kind === 'direct' ? 'Close and end this SSH shell' : 'Close: detaches from the session, which keeps running'"
+            :title="tab.kind === 'direct' || (isWindows(tab) && !tab.session.endsWith('-saved')) ? 'Close and end this SSH shell'  : 'Close: detaches from the session, which keeps running'"
             @click="closeTab(tab)"
           >
             ×
@@ -935,6 +938,7 @@
           :machine="tab.machine"
           :session="tab.session"
           :direct="tab.kind === 'direct'"
+          :windows="isWindows(tab)" :runner="tabServiceIcon(tab)"
           :machineName="machineName(tab.machine)"
           :platform="machinePlatform(tab.machine)"
           :tools="machineById(tab.machine)?.ssh.capabilities?.tools"

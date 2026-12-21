@@ -7,6 +7,8 @@ A single Rust binary on a Raspberry Pi Zero 2 W serves a web UI to register mach
 and Codex CLI sessions in tmux, isolated in containers, from the LAN or from anywhere
 through a sish-compatible tunnel such as [intergate](https://github.com/jgermade/intergate).
 
+Experimental [native Windows targets](docs/windows.md) support direct PowerShell, CLI launchers and an optional ConPTY helper.
+
 **Status:** early development: milestone M6 (the one-line installer below, and
 releases built by GitHub Actions), on top of M5 (access control: HTTPS on the LAN, an
 authenticator app's codes set up from a single-use link, signed-in devices that can be
