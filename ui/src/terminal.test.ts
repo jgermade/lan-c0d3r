@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest"
-import { attachUrl, parseSession, parseSessions, SESSION_NAME } from "./api"
+import { machineJson } from "./fixtures"
+import { attachUrl, parseMachine, parseSession, parseSessions, SESSION_NAME } from "./api"
 import {
   binaryStringBytes,
+  canWakeTerminal,
   exitState,
   INPUT_CHUNK,
   inputChunks,
@@ -302,4 +304,67 @@ it("does not replace a lost direct shell without an explicit request", () => {
   expect(states.at(-1)?.kind).toBe("failed")
   connection.retry()
   expect(sockets).toHaveLength(2)
+})
+
+describe("terminal Wake-on-LAN", () => {
+  const offline = { state: "offline", waking: false } as const
+  const online = { state: "online", waking: false } as const
+
+  it("offers Wake on a failed SSH probe or offline status, only for configured machines", () => {
+    const machine = parseMachine(machineJson({ mac: "02:00:00:00:00:01" }))
+    const { connection, last } = harness()
+    connection.connect(80, 24)
+    expect(canWakeTerminal(machine, connection.current)).toBe(false)
+    last().text({ type: "error", code: "unreachable", error: "Host is unreachable" })
+    last().drop()
+    expect(canWakeTerminal(machine, connection.current)).toBe(true)
+    machine.status.state = "offline"
+    expect(canWakeTerminal(machine, { kind: "connecting", attempt: 2 })).toBe(true)
+    expect(canWakeTerminal(machine, { kind: "open" })).toBe(false)
+    expect(canWakeTerminal(machine, { kind: "failed", code: "key_refused", message: "Denied" })).toBe(false)
+    expect(canWakeTerminal({ ...machine, mac: null }, connection.current)).toBe(false)
+    expect(canWakeTerminal({ ...machine, power_method: "none" }, connection.current)).toBe(false)
+  })
+
+  it("cancels the delay once per returning machine in every waiting session", () => {
+    const tabs = [harness(), harness()]
+    for (const { connection, last } of tabs) {
+      connection.connect(80, 24)
+      last().drop()
+      connection.machineStatus(online)
+      connection.machineStatus(offline)
+      connection.machineStatus({ ...offline, waking: true })
+    }
+    for (const { connection, timers, sockets, last } of tabs) {
+      expect(sockets).toHaveLength(1)
+      connection.machineStatus(online)
+      expect(timers).toHaveLength(0)
+      expect(sockets).toHaveLength(2)
+      last().drop()
+      connection.machineStatus(online)
+      expect(sockets).toHaveLength(2)
+    }
+  })
+
+  it("resumes exhausted retries but leaves direct shells, detachments and refusals alone", () => {
+    const { connection, last, fire } = harness()
+    connection.connect(80, 24)
+    connection.machineStatus(offline)
+    for (let n = 1; n <= MAX_ATTEMPTS; n++) {
+      last().drop()
+      if (n < MAX_ATTEMPTS) fire()
+    }
+    expect(connection.current.kind).toBe("failed")
+    connection.machineStatus(online)
+    expect(connection.current).toEqual({ kind: "connecting", attempt: 1 })
+    for (const message of [null, { type: "exit", ended: false, status: 0 }, { type: "error", code: "key_refused", error: "Denied" }]) {
+      const tab = harness(message !== null)
+      tab.connection.connect(80, 24)
+      if (message) tab.last().text(message)
+      tab.last().drop()
+      tab.connection.machineStatus(offline)
+      tab.connection.machineStatus(online)
+      expect(tab.sockets).toHaveLength(1)
+    }
+  })
 })

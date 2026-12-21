@@ -11,7 +11,8 @@
   const SettingsPage = await import("./SettingsPage.html")
   const Terminal = await import("./Terminal.html")
   const ToolIcon = await import("./ToolIcon.html")
-  const { machineColor, platformLabel, statusView } = await import("./machines")
+  const { showToast } = await import("./toast")
+  const { machineColor, platformLabel, statusView, wakeBlocker } = await import("./machines")
   const { DEVICES_HREF, SETTINGS_HREF, TUNNEL_HREF, UPDATES_HREF, directHref, parseRoute, screenHref, sessionsHref, terminalHref } = await import("./routes")
   const { inRunnerOrder, sessionsBlocker } = await import("./sessions")
   const { DEVICES, HOST, MACHINES, PROFILES, SETTINGS, TUNNEL, SECURITY, UPDATES, close, follow, isPage, loadTabs, pageStorage, saveTabs, tabTitle, toneOf } =
@@ -143,6 +144,22 @@
       .catch((error) => {
         loadError = error.message
       })
+
+  let waking = {}
+  const wakeFromTerminal = async (id) => {
+    const target = machineById(id)
+    if (!target || waking[id] || target.status.waking || wakeBlocker(target)) return
+    waking = { ...waking, [id]: true }
+    try {
+      const report = await api.wakeMachine(id)
+      showToast(`Wake sent to ${target.name}.${report.failed.length ? " Some destinations failed." : ""}`)
+      await refreshMachines()
+    } catch (error) {
+      showToast(error.message, { tone: "error" })
+    } finally {
+      waking = { ...waking, [id]: false }
+    }
+  }
 
   const replaceMachine = (updated) => {
     machines = machines.map((m) => (m.id === updated.id ? updated : m))
@@ -937,6 +954,9 @@
           :api
           :machine="tab.machine"
           :session="tab.session"
+          :target="machineById(tab.machine)"
+          :sendingWake="!!waking[tab.machine]"
+          @wake="wakeFromTerminal(tab.machine)"
           :direct="tab.kind === 'direct'"
           :windows="isWindows(tab)" :runner="tabServiceIcon(tab)"
           :machineName="machineName(tab.machine)"
