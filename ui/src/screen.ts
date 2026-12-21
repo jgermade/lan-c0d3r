@@ -8,6 +8,10 @@ import { copyText } from "./clipboard"
 import { binaryStringBytes, TerminalConnection, type TerminalState } from "./terminal"
 import { showToast } from "./toast"
 
+export function terminalColumns(fitted: number, mobile: boolean): number {
+  return mobile ? Math.max(80, fitted) : fitted
+}
+
 export interface Screen {
   retry(): void
   focus(): void
@@ -55,9 +59,15 @@ export async function openScreen(
     return true
   })
   term.open(host)
+  const mobile = window.matchMedia("(max-width: 52rem)")
   // A hidden terminal (its tab is not in front) has no size to fit to.
   const fitShown = () => {
-    if (host.clientWidth > 0 && host.clientHeight > 0) fit.fit()
+    if (!host.clientWidth || !host.clientHeight) return
+    const size = fit.proposeDimensions()
+    if (!size) return
+    // Let the rendered grid overflow its scroll host without widening the pane.
+    term.element!.style.minWidth = mobile.matches ? "max-content" : ""
+    term.resize(terminalColumns(size.cols, mobile.matches), size.rows)
   }
   fitShown()
 
@@ -81,6 +91,7 @@ export async function openScreen(
     settle = setTimeout(fitShown, 80)
   })
   observer.observe(host)
+  mobile.addEventListener("change", fitShown)
 
   connection.connect(term.cols, term.rows)
   return {
@@ -89,6 +100,7 @@ export async function openScreen(
     dispose: () => {
       clearTimeout(settle)
       observer.disconnect()
+      mobile.removeEventListener("change", fitShown)
       connection.close()
       term.dispose()
     },
