@@ -314,3 +314,11 @@ describe("copyText", () => {
     await expect(copyText("line", { isSecureContext: false })).resolves.toBe(false)
   })
 })
+
+it("recognizes Windows without suggesting tmux or POSIX key cleanup", () => {
+  const machine = ready({ ...capabilitiesJson(), os: "windows", os_name: "Windows", windows_helper: true, tools: {} })
+  const caps = machine.ssh.capabilities!
+  expect(caps.windows_helper).toBe(true)
+  expect(capabilityNotes(caps).join(" ")).not.toContain("tmux")
+  expect(canRemoveLine(machine)).toBe(false)
+})

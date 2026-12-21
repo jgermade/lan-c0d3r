@@ -376,6 +376,7 @@ pub struct ScreenInfo {
 pub struct Capabilities {
     /// `macos`, `linux`, or `uname -s` in lower case.
     pub os: String,
+    pub windows_helper: bool,
     pub os_name: Option<String>,
     pub os_version: Option<String>,
     pub kernel: Option<String>,
@@ -502,7 +503,16 @@ pub fn parse(output: &str) -> Result<Capabilities, ParseError> {
         || groups
             .split_whitespace()
             .any(|group| matches!(group, "admin" | "sudo" | "wheel"));
+    let windows = os == "windows";
     let tool = |name: &str| {
+        if windows {
+            return (matches!(name, "agy" | "codex" | "claude")
+                && get(&format!("win.{name}")).as_deref() == Some("yes"))
+            .then(|| Tool {
+                path: name.to_owned(),
+                version: None,
+            });
+        }
         get_path(&format!("tool.{name}.path")).map(|path| Tool {
             path,
             version: get(&format!("tool.{name}.version")),
@@ -537,6 +547,7 @@ pub fn parse(output: &str) -> Result<Capabilities, ParseError> {
     };
 
     Ok(Capabilities {
+        windows_helper: windows && get("win.helper").as_deref() == Some("yes"),
         os,
         os_name: get("os_name"),
         os_version: get("os_version"),

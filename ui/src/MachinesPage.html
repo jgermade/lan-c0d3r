@@ -101,8 +101,16 @@
       say(`${machine.name}: MAC address set to ${mac}.`)
     })
 
+  const windowsRunners = [
+    { name: "shell", label: "PowerShell", session: "sh-powershell" },
+    { name: "agy", label: "Antigravity", session: "ag-antigravity" },
+    { name: "claude", label: "Claude", session: "cc-claude" },
+    { name: "codex", label: "Codex", session: "cx-codex" },
+  ]
+  const windows = (m) => m.ssh.capabilities?.os === "windows"
+  const available = (m, r) => m.status.state === "online" && (r.name === "shell" || !!m.ssh.capabilities.tools[r.name])
   const missingTmux = (machine) =>
-    machine.ssh.state === "ready" && !!machine.ssh.capabilities && !machine.ssh.capabilities.tools.tmux
+    machine.ssh.state === "ready" && !!machine.ssh.capabilities && !windows(machine) && !machine.ssh.capabilities.tools.tmux
 
   const isInstallingTmux = (machine) =>
     busy[machine.id] === "tmux" || machine.ssh.tmux_install === "running"
@@ -279,7 +287,7 @@
     </div>
 
     <div class="tool-groups">
-      <div :if="selected().ssh.capabilities" role="group" aria-label="Environment tools" class="tools">
+      <div :if="selected().ssh.capabilities && !windows(selected())" role="group" aria-label="Environment tools" class="tools">
         <button
           :each="tool in toolGroups(selected().ssh.capabilities)[1].tools"
           :key="tool.name"
@@ -399,8 +407,19 @@
         {{ busy[selected().id] === "check" || sessionsByMachine[selected().id]?.loading ? "Checking…" : "Check now" }}
       </button>
     </div>
+    <section :if="windows(selected()) && selected().ssh.state === 'ready'">
+      <div class="windows-runners">
+        <article :each="runner in windowsRunners" :key="runner.name">
+          <strong><ToolIcon :name="runner.name" />{{ runner.label }}</strong>
+          <a :if="available(selected(), runner)" class="btn btn-sm" :href="terminalHref(selected().id,runner.session)">Open direct</a>
+          <small :else>{{ selected().status.state === 'online' ? "Not detected" : "Offline" }}</small>
+          <a :if="available(selected(),runner) && selected().ssh.capabilities.windows_helper" class="btn btn-sm" :href="terminalHref(selected().id,runner.session + '-saved')">Attach persistent</a>
+        </article>
+      </div>
+      <p class="windows-note">Direct sessions end on disconnect. <span :if="selected().ssh.capabilities.windows_helper">For persistence, run lan-c0d3r-session.exe serve followed by shell, agy, claude or codex on Windows first.</span></p>
+    </section>
     <SessionsPanel
-      :if="!sessionsBlocker(selected())"
+      :elseif="!sessionsBlocker(selected())"
       :api
       :machine="selected()"
       :state="sessionsByMachine[selected().id] ?? null"
@@ -430,6 +449,10 @@
 </section>
 
 <style scoped>
+  .windows-runners { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 12rem),1fr)); gap: .75rem; }
+  .windows-runners article { display: grid; align-content: start; gap: .75rem; padding: 1rem; border: 1px solid #94a3b866; border-radius: var(--radius-md); }
+  .windows-runners strong { display: flex; gap: .5rem; align-items: center; }
+  .windows-note { font-size: .8125rem; margin-top: .75rem; }
   .detail {
     padding: 1.5rem;
     max-width: 62rem;

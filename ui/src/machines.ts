@@ -327,7 +327,7 @@ export function canInstallTmux(machine: Machine): boolean {
 /** Things worth fixing on the machine, from what detection found. */
 export function capabilityNotes(capabilities: Capabilities): string[] {
   const notes: string[] = []
-  if (!capabilities.tools.tmux) {
+  if (capabilities.os !== "windows" && !capabilities.tools.tmux) {
     const how = capabilities.tools.brew
       ? "Install tmux on the machine's card does it with Homebrew"
       : (tmuxCommand(capabilities) ?? "install it with the system's package manager")
@@ -360,7 +360,7 @@ export function sleepBlocker(machine: Machine): string | null {
 
 /** Whether deleting the machine should offer to remove its line first. */
 export function canRemoveLine(machine: Machine): boolean {
-  return machine.ssh.state === "ready"
+  return machine.ssh.state === "ready" && machine.ssh.capabilities?.os !== "windows"
 }
 
 /** What to do about an SSH failure, by the server's error code. */

@@ -15,7 +15,10 @@ Zero 2 W) and serves a web UI to:
 - reach all of the above from the LAN, or from anywhere through a sish-compatible SSH
   tunnel such as [intergate](https://github.com/jgermade/intergate).
 
-Target machines run no lan-c0d3r daemon: everything happens over SSH (agentless).
+Native Windows targets use OpenSSH. The user may manually run the optional
+`windows-session/` ConPTY helper (Rust `windows` dependency approved 2026-12-21).
+It exposes a local user-only pipe. The gateway never installs or starts the owner process.
+All gateway access to targets still goes through SSH.
 
 The current plan is in the latest [`ROADMAP/`](./ROADMAP/) directory; the design
 decisions behind it are in `RECORD/2026-12-16.project-design`.

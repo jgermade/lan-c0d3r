@@ -23,3 +23,4 @@ pub mod tunnel;
 pub mod web;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+mod windows;

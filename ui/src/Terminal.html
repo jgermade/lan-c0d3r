@@ -1,4 +1,4 @@
-<script :setup="{ api = null, machine, session, direct = false, machineName = '', platform = '', active = true, tools = null, sessionData = null, profiles = [], wide = false }">
+<script :setup="{ api = null, machine, session, direct = false, windows = false, runner = 'shell', machineName = '', platform = '', active = true, tools = null, sessionData = null, profiles = [], wide = false }">
   const FilesButton = await import("./FilesButton.html")
   // A direct shell or a terminal attached to tmux session `session` on machine `machine` (its
   // id), with a compact dark header showing connection state, Remote Control
@@ -17,7 +17,8 @@
   let ready = false
   let screen = null
 
-  const canRetry = (current) => (direct && current.kind === "ended") || current.kind === "detached" || current.kind === "failed"
+  const ephemeral = () => direct || (windows && !session.endsWith("-saved"))
+  const canRetry = (current) => (ephemeral() && current.kind === "ended") || current.kind === "detached" || current.kind === "failed"
 
   const badge = (current) => {
     switch (current.kind) {
@@ -36,6 +37,15 @@
     }
   }
 
+  const provider = () => quotaAgent(sessionData, profiles)
+
+  const serviceIcon = () => {
+    if (windows) return runner
+    if (!sessionData || sessionData.profile === null) return "shell"
+    const profile = profiles.find((p) => p.id === sessionData.profile)
+    return profile ? profile.builtin || profile.program : "shell"
+  }
+
   await $mounted()
 
   let gone = false
@@ -47,7 +57,7 @@
   openScreen($self(".screen"), url, (next) => {
     state = next
     $emit("state", next)
-  }, !direct)
+  }, !ephemeral())
     .then((opened) => {
       screen = $raw(opened)
       if (gone) opened.dispose()
@@ -56,14 +66,6 @@
     .catch((error) => {
       loadError = `Could not load the terminal: ${error.message}`
     })
-
-  const provider = () => quotaAgent(sessionData, profiles)
-
-  const serviceIcon = () => {
-    if (!sessionData || sessionData.profile === null) return "shell"
-    const profile = profiles.find((p) => p.id === sessionData.profile)
-    return profile ? profile.builtin || profile.program : "shell"
-  }
 
   $: if (active && ready) requestAnimationFrame(() => screen?.focus())
 </script>
@@ -76,7 +78,7 @@
           <path d="M5 7l4 3-4 3M11 14h4" />
         </svg>
         <ToolIcon :else :name="serviceIcon()" />
-        <span :if="!direct" class="term-sub-icon" title="tmux">
+        <span :if="!direct && !windows" class="term-sub-icon" title="tmux">
           <ToolIcon name="tmux" />
         </span>
       </span>
@@ -94,8 +96,8 @@
       <UsageMenu :elseif="api && provider() === 'codex' && tools?.codex" :api :machine :session agent="codex" />
       <UsageMenu :elseif="provider() === 'claude'" :api :machine :session agent="claude"
         :sample="sessionData.claude_usage" @refresh="$emit('refresh-sessions')" />
-      <FilesButton :if="api && !direct" :api :machine :machineName :session />
-      <LinksMenu :if="api && !direct" :api :machine :session />
+      <FilesButton :if="api && !direct" :api :machine :machineName :session="windows ? null : session" />
+      <LinksMenu :if="api && !direct && !windows" :api :machine :session />
       <button
         type="button"
         class="close-btn wide-btn"
@@ -116,7 +118,7 @@
         type="button"
         class="close-btn"
         aria-label="Close terminal"
-        :title="direct ? 'Close and end this SSH shell' : 'Close: detaches from the session, which keeps running'"
+        :title="ephemeral() ? 'Close and end this SSH shell' : 'Close: detaches from the session, which keeps running'"
         @pointerdown="$event.stopPropagation()"
         @click.stop="$emit('close')"
       >
@@ -132,7 +134,7 @@
     <div :if="loadError" class="overlay bad" role="alert">{{ loadError }}</div>
     <div :elseif="state.kind !== 'open'" class="overlay" :class.bad="state.kind === 'failed'" role="status">
       <span>{{ stateText(state) }}</span>
-      <button :if="ready && canRetry(state)" type="button" @click="screen.retry()"> {{ direct ? "Open new shell" : "Attach again" }}</button>
+      <button :if="ready && canRetry(state)" type="button" @click="screen.retry()"> {{ ephemeral() ? "Open again" : "Attach again" }}</button>
     </div>
   </div>
 </div>

@@ -423,10 +423,19 @@ impl Session {
     ) -> Result<Terminal, SshError> {
         tokio::time::timeout(
             TERMINAL_TIMEOUT,
-            self.open_terminal_inner(command, cols, rows),
+            self.open_terminal_inner(command, cols, rows, true),
         )
         .await
         .map_err(|_| SshError::Timeout("opening a terminal"))?
+    }
+
+    pub async fn open_pipe(&self, command: &RemoteCommand) -> Result<Terminal, SshError> {
+        tokio::time::timeout(
+            TERMINAL_TIMEOUT,
+            self.open_terminal_inner(Some(command), 0, 0, false),
+        )
+        .await
+        .map_err(|_| SshError::Timeout("opening a session pipe"))?
     }
 
     async fn open_terminal_inner(
@@ -434,13 +443,16 @@ impl Session {
         command: Option<&RemoteCommand>,
         cols: u32,
         rows: u32,
+        pty: bool,
     ) -> Result<Terminal, SshError> {
         let channel = self.handle.channel_open_session().await?;
         // Backspace sends DEL, as xterm.js does; line editing is UTF-8.
         let modes = [(Pty::VERASE, 0x7f), (Pty::IUTF8, 1)];
-        channel
-            .request_pty(true, TERM, cols, rows, 0, 0, &modes)
-            .await?;
+        if pty {
+            channel
+                .request_pty(true, TERM, cols, rows, 0, 0, &modes)
+                .await?;
+        }
         if let Some(command) = command {
             channel.exec(true, command.as_str()).await?;
         } else {
@@ -452,7 +464,10 @@ impl Session {
         for request in [
             "a terminal (is `pty` in its authorized_keys line?)",
             "the command",
-        ] {
+        ]
+        .into_iter()
+        .skip(usize::from(!pty))
+        {
             loop {
                 match reader.wait().await {
                     Some(ChannelMsg::Success) => break,

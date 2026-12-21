@@ -5,3 +5,4 @@
 /target/
 ui/node_modules/
 ui/dist/
+/windows-session/target/

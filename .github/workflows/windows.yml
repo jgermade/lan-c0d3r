@@ -1,0 +1,40 @@
+name: Windows session helper
+on:
+  pull_request:
+    paths:
+      - 'windows-session/**'
+      - 'crates/lan-c0d3r/src/windows-probe.ps1'
+      - '.github/workflows/windows.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  conpty:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: windows-session
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Verify native PowerShell discovery
+        run: |
+          $result = Get-Content ../crates/lan-c0d3r/src/windows-probe.ps1 | powershell.exe -NoLogo -NoProfile -NonInteractive -Command -
+          if (($LASTEXITCODE -ne 0) -or ($result -notcontains 'os=windows') -or ($result -notcontains 'done=yes')) {
+            Write-Output "::error::PowerShell did not report complete capabilities"
+            exit 1
+          }
+      - name: Reattach to the same PowerShell console
+        run: |
+          $log = cargo test --locked -- --nocapture 2>&1
+          $status = $LASTEXITCODE
+          $log | ForEach-Object { Write-Output "$_" }
+          if ($status -ne 0) {
+            $diagnostic = ($log | Select-Object -Last 35) -join ' '
+            Write-Output "::error::$diagnostic"
+            exit 1
+          }

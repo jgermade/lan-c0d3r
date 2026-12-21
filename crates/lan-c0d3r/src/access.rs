@@ -448,15 +448,39 @@ impl Access {
 
     /// Connects, and detects what the machine has.
     pub async fn detect(&self, machine: &Machine) -> Result<Detected, AccessError> {
+        self.detect_with_banner(machine, None).await
+    }
+
+    pub(crate) async fn detect_with_banner(
+        &self,
+        machine: &Machine,
+        banner: Option<&str>,
+    ) -> Result<Detected, AccessError> {
         let _guard = self.lock(machine.id).await;
+        // A banner only selects the probe. Authentication and pinning are unchanged.
+        let windows = banner.is_some_and(|s| s.contains("OpenSSH_for_Windows"))
+            || self
+                .db
+                .capabilities(machine.id)
+                .await?
+                .is_some_and(|d| d.capabilities.os == "windows");
         let (session, key) = self.connect(machine).await?;
         let result = async {
-            self.verified(machine, &session, &key).await?;
-            let output = session
-                .run_script(&Script::new(detect::SCRIPT, &[])?, DETECT_TIMEOUT)
-                .await?;
-            detect::parse(&output.stdout_text())
-                .map_err(|error| AccessError::Remote(error.to_string()))
+            if !windows {
+                let script=Script::new(detect::SCRIPT,&[])?;
+                if let Ok(output)=session.run_script(&script, DETECT_TIMEOUT).await
+                    && let Ok(caps)=detect::parse(&output.stdout_text()) {
+                    self.verified(machine,&session,&key).await?;
+                    return Ok(caps)
+                }
+            }
+            let output=session.exec(&crate::windows::probe(),Some(crate::windows::PROBE.as_bytes()),DETECT_TIMEOUT).await?;
+            let caps=detect::parse(&output.stdout_text()).ok()
+                .filter(|caps|caps.os=="windows" && output.success() && !output.truncated)
+                .ok_or_else(||AccessError::Remote("Could not detect the operating system. Check the SSH shell and PowerShell availability.".into()))?;
+            // Windows key files have different ACLs. Never run the POSIX cleanup script here.
+            if key.verified_at.is_none(){self.db.mark_key_verified(key.id).await?;}
+            Ok::<_, AccessError>(caps)
         }
         .await;
         session.close().await;

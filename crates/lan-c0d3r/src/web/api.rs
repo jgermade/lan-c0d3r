@@ -533,7 +533,13 @@ async fn check_machine(
     // With SSH set up, a machine that answers is also detected again, so the
     // tools it has stay current. The background prober never logs in.
     if online && state.access.summary(machine.id).await?.state == SshState::Ready {
-        state.access.detect(&machine).await?;
+        state
+            .access
+            .detect_with_banner(
+                &machine,
+                state.status.status(&machine).ssh_banner.as_deref(),
+            )
+            .await?;
     }
     Ok(Json(state.view(machine).await?))
 }
@@ -692,7 +698,13 @@ async fn detect(
     id: Result<Path<i64>, PathRejection>,
 ) -> ApiResult<Json<Enrollment>> {
     let machine = state.machine(id).await?;
-    state.access.detect(&machine).await?;
+    state
+        .access
+        .detect_with_banner(
+            &machine,
+            state.status.status(&machine).ssh_banner.as_deref(),
+        )
+        .await?;
     Ok(Json(state.access.enrollment(&machine).await?))
 }
 

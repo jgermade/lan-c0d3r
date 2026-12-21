@@ -115,6 +115,12 @@ pub async fn host_shell(
     start(state, caller, machine, Target::Host(headers), size, upgrade).await
 }
 
+enum Backend {
+    Host,
+    Tmux(String),
+    Windows(crate::remote::RemoteCommand, bool),
+}
+
 enum Target {
     Session(String),
     Host(axum::http::HeaderMap),
@@ -139,9 +145,23 @@ async fn start(
         status: rejection.status(),
         message: rejection.body_text(),
     })?;
-    let (tmux, name, headers) = match target {
-        Target::Session(name) => (Some(state.access.tmux_path(&machine).await?), name, None),
-        Target::Host(headers) => (None, "host shell".to_owned(), Some(headers)),
+    let (backend, name, headers) = match target {
+        Target::Session(name) => {
+            let backend = if let Some(detected) = state.db.capabilities(machine.id).await?
+                && detected.capabilities.os == "windows"
+            {
+                if matches!(machine.host.as_str(), "127.0.0.1" | "::1") {
+                    return Err(ApiError::NotFound);
+                }
+                let command = crate::windows::launcher(&detected.capabilities, &name)
+                    .ok_or(ApiError::NotFound)?;
+                Backend::Windows(command, name.ends_with("-saved"))
+            } else {
+                Backend::Tmux(state.access.tmux_path(&machine).await?)
+            };
+            (backend, name, None)
+        }
+        Target::Host(headers) => (Backend::Host, "host shell".to_owned(), Some(headers)),
     };
     let permit = Arc::clone(&state.terminals)
         .try_acquire_owned()
@@ -173,7 +193,7 @@ async fn start(
                     return;
                 }
             }
-            run(socket, access, watch, machine, tmux, name, size).await;
+            run(socket, access, watch, machine, backend, name, size).await;
         }))
 }
 
@@ -231,17 +251,28 @@ pub(super) async fn signed_out(watch: Option<DeviceWatch>) {
 async fn open(
     access: &Access,
     machine: &Machine,
-    tmux: Option<&str>,
+    backend: &Backend,
     name: &str,
     size: Size,
 ) -> ApiResult<(Session, Terminal)> {
     let session = access.session(machine).await?;
     let opened = async {
-        let Some(tmux) = tmux else {
-            return Ok(session
-                .open_terminal(None, size.cols, size.rows)
-                .await
-                .map_err(AccessError::Ssh)?);
+        let tmux = match backend {
+            Backend::Windows(command, true) => {
+                return Ok(session.open_pipe(command).await.map_err(AccessError::Ssh)?);
+            }
+            Backend::Tmux(path) => path,
+            other => {
+                let cmd = if let Backend::Windows(command, false) = other {
+                    Some(command)
+                } else {
+                    None
+                };
+                return Ok(session
+                    .open_terminal(cmd, size.cols, size.rows)
+                    .await
+                    .map_err(AccessError::Ssh)?);
+            }
         };
         if !tmux::exists(&session, tmux, name).await? {
             return Err(TmuxError::NotFound.into());
@@ -291,11 +322,11 @@ async fn run(
     access: Access,
     watch: Option<DeviceWatch>,
     machine: Machine,
-    tmux: Option<String>,
+    backend: Backend,
     name: String,
     size: Size,
 ) {
-    let (session, terminal) = match open(&access, &machine, tmux.as_deref(), &name, size).await {
+    let (session, terminal) = match open(&access, &machine, &backend, &name, size).await {
         Ok(opened) => opened,
         Err(error) => {
             tracing::info!(
@@ -310,7 +341,13 @@ async fn run(
         }
     };
     tracing::info!(machine = machine.name, session = name, "terminal attached");
-    let (end, status) = bridge(&mut socket, terminal, signed_out(watch)).await;
+    let (end, status) = bridge(
+        &mut socket,
+        terminal,
+        signed_out(watch),
+        matches!(backend, Backend::Windows(_, true)).then_some(size),
+    )
+    .await;
     tracing::info!(
         machine = machine.name,
         session = name,
@@ -336,7 +373,7 @@ async fn run(
             finish(&mut socket, body, close_code::POLICY).await;
         }
         End::Machine => {
-            let remaining = if let Some(path) = tmux {
+            let remaining = if let Backend::Tmux(path) = backend {
                 tmux::exists(&session, &path, &name).await
             } else {
                 Ok(false)
@@ -386,6 +423,7 @@ async fn bridge(
     socket: &mut WebSocket,
     terminal: Terminal,
     signed_out: impl Future<Output = ()>,
+    pipe: Option<Size>,
 ) -> (End, Option<u32>) {
     let mut signed_out = std::pin::pin!(signed_out);
     let Terminal {
@@ -394,7 +432,7 @@ async fn bridge(
         early,
     } = terminal;
     let (queue, inputs) = mpsc::channel(INPUT_QUEUE);
-    let writer = tokio::spawn(write_inputs(writer, inputs));
+    let writer = tokio::spawn(write_inputs(writer, inputs, pipe));
     let mut status = None;
 
     let end = 'bridge: {
@@ -469,7 +507,45 @@ async fn bridge(
 }
 
 /// Passes the browser's input to the machine, one piece at a time.
-async fn write_inputs(writer: ChannelWriteHalf<client::Msg>, mut inputs: mpsc::Receiver<Input>) {
+fn pipe_frame(input: Input) -> Vec<u8> {
+    let mut frame = Vec::new();
+    match input {
+        Input::Data(bytes) => {
+            frame.extend((bytes.len() as u32).to_le_bytes());
+            frame.extend(bytes);
+        }
+        Input::Resize { cols, rows } => {
+            frame.extend([0; 4]);
+            frame.extend((cols as u16).to_le_bytes());
+            frame.extend((rows as u16).to_le_bytes());
+        }
+    }
+    frame
+}
+
+async fn write_inputs(
+    writer: ChannelWriteHalf<client::Msg>,
+    mut inputs: mpsc::Receiver<Input>,
+    pipe: Option<Size>,
+) {
+    if let Some(size) = pipe {
+        if writer
+            .data_bytes(pipe_frame(Input::Resize {
+                cols: size.cols,
+                rows: size.rows,
+            }))
+            .await
+            .is_err()
+        {
+            return;
+        }
+        while let Some(input) = inputs.recv().await {
+            if writer.data_bytes(pipe_frame(input)).await.is_err() {
+                return;
+            }
+        }
+        return;
+    }
     while let Some(input) = inputs.recv().await {
         let written = match input {
             Input::Data(data) => writer.data_bytes(data).await,
@@ -484,6 +560,21 @@ async fn write_inputs(writer: ChannelWriteHalf<client::Msg>, mut inputs: mpsc::R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_pipe_framing_separates_resizes_from_input() {
+        assert_eq!(
+            pipe_frame(Input::Resize {
+                cols: 300,
+                rows: 30
+            }),
+            [0, 0, 0, 0, 44, 1, 30, 0]
+        );
+        assert_eq!(
+            pipe_frame(Input::Data(vec![0, 255].into())),
+            [2, 0, 0, 0, 0, 255]
+        );
+    }
 
     #[test]
     fn only_valid_resizes_are_understood() {
