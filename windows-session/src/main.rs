@@ -244,7 +244,14 @@ fn start(runner: &str) -> Result<(HPCON, File, File)> {
         let process = child.hProcess.0 as usize;
         thread::spawn(move || {
             // This process owns exactly one console. End the listener with its child.
-            let _ = WaitForSingleObject(HANDLE(process as *mut _), INFINITE);
+            let handle = HANDLE(process as *mut _);
+            let _ = WaitForSingleObject(handle, INFINITE);
+            #[cfg(test)]
+            {
+                let mut code = 0;
+                let _ = GetExitCodeProcess(handle, &mut code);
+                eprintln!("PowerShell exited with {code}");
+            }
             std::process::exit(0)
         });
         Ok((console, writer, reader))
@@ -315,7 +322,10 @@ fn serve(mut pipe: File, runner: &str) -> Result<()> {
                 return Err(e.into());
             }
         }
-        let _ = relay(&mut pipe, console, &mut input, &history);
+        if let Err(_error) = relay(&mut pipe, console, &mut input, &history) {
+            #[cfg(test)]
+            eprintln!("Console relay disconnected: {_error}");
+        }
         unsafe {
             let _ = DisconnectNamedPipe(handle(&pipe));
         }
@@ -343,6 +353,7 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
     use std::{
+        os::windows::process::CommandExt,
         process::{Child, Command},
         time::Instant,
     };
@@ -368,7 +379,14 @@ mod tests {
     fn reconnect() -> Result<()> {
         let child = Stop(
             Command::new(std::env::current_exe()?)
-                .args(["--ignored", "--exact", "tests::console_child"])
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "tests::console_child",
+                    "--nocapture",
+                ])
+                // Simulate the owner started in its own interactive Windows console.
+                .creation_flags(CREATE_NEW_CONSOLE.0)
                 .spawn()?,
         );
         let sid = current_sid()?;
@@ -377,6 +395,7 @@ mod tests {
             ("$lc=6*7; Write-Output ('first-'+$lc)\r", "first-42"),
             ("Write-Output ('again-'+$lc)\r", "again-42"),
         ] {
+            eprintln!("Waiting for {expected}");
             let mut pipe = loop {
                 match client(&path(child.0.id()), &sid) {
                     Ok(file) => break file,
