@@ -226,6 +226,15 @@ fn start(runner: &str) -> Result<(HPCON, File, File)> {
         };
         info.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
         let mut child = PROCESS_INFORMATION::default();
+        // A console child can otherwise pick up the owner's redirected
+        // standard handles even with handle inheritance disabled. Let Windows
+        // supply the new console's streams. The owner is single-purpose and
+        // no other thread starts processes while we change these handles.
+        let streams = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE];
+        let saved = streams.map(|stream| GetStdHandle(stream).unwrap_or_default());
+        for stream in streams {
+            SetStdHandle(stream, HANDLE::default())?;
+        }
         let result = CreateProcessW(
             PCWSTR(application.as_ptr()),
             Some(PWSTR(line.as_mut_ptr())),
@@ -238,6 +247,9 @@ fn start(runner: &str) -> Result<(HPCON, File, File)> {
             &info.StartupInfo,
             &mut child,
         );
+        for (stream, previous) in streams.into_iter().zip(saved) {
+            SetStdHandle(stream, previous)?;
+        }
         DeleteProcThreadAttributeList(list);
         result?;
         CloseHandle(child.hThread)?;
