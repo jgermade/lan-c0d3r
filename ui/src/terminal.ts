@@ -5,6 +5,9 @@
 // Binary messages carry the terminal's bytes both ways. Text messages are
 // JSON: `resize` from here; `ready`, `exit` and `error` from the server.
 
+import type { Machine, MachineStatus } from "./api"
+import { wakeBlocker } from "./machines"
+
 export type ServerMessage =
   | { type: "passkey"; publicKey: PublicKeyCredentialRequestOptionsJSON }
   | { type: "ready" }
@@ -78,13 +81,22 @@ export type TerminalState =
   | { kind: "connecting"; attempt: number }
   | { kind: "open" }
   /** Waiting `seconds` before try number `attempt`. */
-  | { kind: "waiting"; attempt: number; seconds: number; reason: string }
+  | { kind: "waiting"; attempt: number; seconds: number; reason: string; code?: string }
   | { kind: "detached" }
   | { kind: "ended" }
   | { kind: "failed"; message: string; code: string | null }
 
 /** Errors worth trying again after a while: the machine may come back. */
 const RETRYABLE = new Set(["unreachable", "unresolved", "timeout", "ssh"])
+
+/** An SSH reachability failure can arrive before the next machine poll. */
+export function canWakeTerminal(machine: Machine | null, state: TerminalState): boolean {
+  if (!machine || wakeBlocker(machine)) return false
+  if (state.kind === "failed" && state.code && !RETRYABLE.has(state.code)) return false
+  if (state.kind !== "waiting" && state.kind !== "failed" && state.kind !== "connecting") return false
+  return machine.status.waking || machine.status.state === "offline" ||
+    (state.kind !== "connecting" && state.code === "unreachable" && machine.status.state !== "no_ssh")
+}
 
 /** Tries in a row before giving up and waiting for the person. */
 export const MAX_ATTEMPTS = 8
@@ -138,7 +150,8 @@ export class TerminalConnection {
   /** Set by a message that says how this socket ends. */
   private outcome: TerminalState | null = null
   /** A retryable error the server sent before closing. */
-  private lastError = ""
+  private lastError: { reason: string; code: string } | null = null
+  private wasUnavailable = false
   private closed = false
   private state: TerminalState = { kind: "connecting", attempt: 1 }
 
@@ -155,6 +168,21 @@ export class TerminalConnection {
     this.cols = cols
     this.rows = rows
     this.open()
+  }
+
+  /** A positive SSH probe supersedes the reconnect timer in every mounted tab. */
+  machineStatus(status: Pick<MachineStatus, "state" | "waking">): void {
+    if (status.waking || status.state !== "online") {
+      if (status.waking || status.state !== "unknown") this.wasUnavailable = true
+      return
+    }
+    if (!this.wasUnavailable) return
+    this.wasUnavailable = false
+    if (this.options.reconnect === false) return
+    if (this.state.kind === "waiting" ||
+        (this.state.kind === "failed" && (!this.state.code || RETRYABLE.has(this.state.code)))) {
+      this.retry()
+    }
   }
 
   /** Starts over after a detach, an end or a failure. */
@@ -268,7 +296,7 @@ export class TerminalConnection {
         break
       case "error":
         if (message.code !== null && RETRYABLE.has(message.code)) {
-          this.lastError = message.error
+          this.lastError = { reason: message.error, code: message.code }
         } else {
           this.outcome = { kind: "failed", message: message.error, code: message.code }
         }
@@ -285,19 +313,20 @@ export class TerminalConnection {
       this.setState(this.outcome)
       return
     }
-    const reason = this.lastError || "lost the connection"
-    this.lastError = ""
+    const reason = this.lastError?.reason || "lost the connection"
+    const code = this.lastError?.code ?? null
+    this.lastError = null
     if (this.options.reconnect === false) {
-      this.setState({ kind: "failed", message: reason, code: null })
+      this.setState({ kind: "failed", message: reason, code })
       return
     }
     if (this.attempt >= MAX_ATTEMPTS) {
-      this.setState({ kind: "failed", message: `${reason}; gave up after ${MAX_ATTEMPTS} tries`, code: null })
+      this.setState({ kind: "failed", message: `${reason}; gave up after ${MAX_ATTEMPTS} tries`, code })
       return
     }
     const next = this.attempt + 1
     const seconds = retryDelay(next)
-    this.setState({ kind: "waiting", attempt: next, seconds, reason })
+    this.setState({ kind: "waiting", attempt: next, seconds, reason, ...(code && { code }) })
     this.timer = (this.options.setTimer ?? setTimeout)(() => {
       this.timer = null
       this.open()

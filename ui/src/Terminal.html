@@ -1,4 +1,4 @@
-<script :setup="{ api = null, machine, session, direct = false, windows = false, runner = 'shell', machineName = '', platform = '', active = true, tools = null, sessionData = null, profiles = [], wide = false }">
+<script :setup="{ api = null, machine, target = null, sendingWake = false, session, direct = false, windows = false, runner = 'shell', machineName = '', platform = '', active = true, tools = null, sessionData = null, profiles = [], wide = false }">
   const FilesButton = await import("./FilesButton.html")
   // A direct shell or a terminal attached to tmux session `session` on machine `machine` (its
   // id), with a compact dark header showing connection state, Remote Control
@@ -8,7 +8,7 @@
   const UsageMenu = await import("./UsageMenu.html")
   const RemoteButton = await import("./RemoteButton.html")
   const { quotaAgent } = await import("./sessions")
-  const { stateText } = await import("./terminal")
+  const { stateText, canWakeTerminal } = await import("./terminal")
   const { attachUrl } = await import("./api")
   const { openScreen } = await import("./screen")
 
@@ -67,6 +67,7 @@
       loadError = `Could not load the terminal: ${error.message}`
     })
 
+  $: if (ready && target && !direct) screen.machineStatus(target.status)
   $: if (active && ready) requestAnimationFrame(() => screen?.focus())
 </script>
 
@@ -134,6 +135,14 @@
     <div :if="loadError" class="overlay bad" role="alert">{{ loadError }}</div>
     <div :elseif="state.kind !== 'open'" class="overlay" :class.bad="state.kind === 'failed'" role="status">
       <span>{{ stateText(state) }}</span>
+      <button :if="!direct && canWakeTerminal(target, state)" class="wake" type="button"
+        :disabled="sendingWake || target.status.waking" :title="'Wake ' + machineName + ' via Wake-on-LAN'"
+        @click="$emit('wake')">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" aria-hidden="true">
+          <path d="M11 2L4 11h6l-1 7 7-9h-6l1-7z" />
+        </svg>
+        {{ sendingWake || target.status.waking ? "Waking…" : "Wake" }}
+      </button>
       <button :if="ready && canRetry(state)" type="button" @click="screen.retry()"> {{ ephemeral() ? "Open again" : "Attach again" }}</button>
     </div>
   </div>
@@ -326,6 +335,7 @@
     display: flex;
     align-items: center;
     gap: 0.75rem;
+    flex-wrap: wrap;
     width: max-content;
     max-width: calc(100% - 2rem);
     padding: 0.4375rem 0.875rem;
@@ -353,7 +363,11 @@
     cursor: pointer;
     white-space: nowrap;
   }
-  .overlay button:hover {
+  .overlay span { overflow-wrap: anywhere; }
+  .overlay .wake { display: inline-flex; align-items: center; gap: .3rem; }
+  .wake svg { width: 1rem; height: 1rem; }
+  .overlay button:disabled { opacity: .7; cursor: wait; }
+  .overlay button:hover:not(:disabled) {
     background: rgba(255, 255, 255, 0.18);
   }
   @media (max-width: 40rem) {

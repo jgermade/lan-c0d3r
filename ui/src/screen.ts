@@ -3,6 +3,7 @@
 // does not carry them. (Imports written in a component's script are bundled
 // with it: this one has to live in a module.)
 
+import type { MachineStatus } from "./api"
 import { assertPasskey } from "./passkeys"
 import { copyText } from "./clipboard"
 import { binaryStringBytes, TerminalConnection, type TerminalState } from "./terminal"
@@ -13,6 +14,7 @@ export function terminalColumns(fitted: number, mobile: boolean): number {
 }
 
 export interface Screen {
+  machineStatus(status: MachineStatus): void
   retry(): void
   focus(): void
   /** Closes the connection and removes the terminal. */
@@ -95,6 +97,7 @@ export async function openScreen(
 
   connection.connect(term.cols, term.rows)
   return {
+    machineStatus: (status) => connection.machineStatus(status),
     retry: () => connection.retry(),
     focus: () => term.focus(),
     dispose: () => {
