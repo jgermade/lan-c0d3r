@@ -159,18 +159,7 @@ jobs:
         run: |
           mkdir _site
           gh release download "v$VERSION" --pattern setup.sh --dir _site --repo "$GITHUB_REPOSITORY"
-          cat > _site/index.html <<HTML
-          <!doctype html>
-          <html lang="en">
-          <meta charset="utf-8">
-          <meta name="viewport" content="width=device-width, initial-scale=1">
-          <title>lan-c0d3r</title>
-          <h1>lan-c0d3r</h1>
-          <p>On the gateway (Linux with systemd, such as Raspberry Pi OS Lite, 32-bit or 64-bit):</p>
-          <pre>curl -fsSL https://jgermade.github.io/lan-c0d3r/setup.sh | sh</pre>
-          <p><a href="setup.sh">setup.sh</a>, from release v$VERSION ·
-          <a href="https://github.com/${GITHUB_REPOSITORY}">${GITHUB_REPOSITORY}</a></p>
-          HTML
+          sh scripts/render-landing.sh "$VERSION" _site
 
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5

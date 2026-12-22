@@ -42,6 +42,7 @@ ui:
 test build: export LAN_C0D3R_REQUIRE_UI = 1
 
 test: ui
+	sh scripts/test-landing.sh
 	sh scripts/test-targets.sh
 	sh scripts/test-updates.sh
 	npm --prefix ui test

@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Wake, connect to and manage your coding-agent machines from a small self-hosted gateway.">
+  <title>lan-c0d3r — Your machines. Your agents. One gateway.</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <style>
+    :root{color-scheme:dark;--bg:#111817;--panel:#17211f;--line:#35443d;--ink:#f4f3e7;--muted:#a9b5a9;--green:#caea91;--amber:#e5b171;--mono:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;--sans:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+    *{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 var(--sans)}a{color:inherit;text-decoration:none}a:hover{text-decoration:underline}button{font:inherit;cursor:pointer}button:focus-visible,a:focus-visible{outline:2px solid var(--amber);outline-offset:4px}svg{display:block;max-width:100%}::selection{background:var(--green);color:var(--bg)}.wrap{width:min(1280px,calc(100% - 96px));margin:auto}.mono,.eyebrow,.tag,.status,.navlinks,.label,.num{font-family:var(--mono)}
+    header{border-bottom:1px solid var(--line);background:#101715}.nav{height:76px;display:flex;align-items:center;justify-content:space-between;gap:24px}.brand{display:flex;align-items:center;gap:12px;font:700 23px/1 var(--mono);letter-spacing:-1.6px}.brandmark{width:37px;height:37px;display:grid;place-items:center;background:var(--green);color:var(--bg);font:bold 20px var(--mono);border-radius:4px}.brand small{font-size:10px;font-weight:400;letter-spacing:1px;color:var(--muted);display:block;margin-top:5px}.navlinks{display:flex;align-items:center;gap:27px;font-size:12px;color:var(--muted)}.navlinks a:last-child{color:var(--green)}.topinstall{border:1px solid var(--line);padding:9px 14px;border-radius:4px;color:var(--ink)!important}
+    .hero{padding:62px 0 42px;display:grid;grid-template-columns:0.91fr 1.09fr;align-items:center;gap:55px}.eyebrow{display:flex;gap:10px;align-items:center;font-size:11px;letter-spacing:1.75px;text-transform:uppercase;color:var(--green);font-weight:600}.eyebrow:before{content:"";width:20px;height:1px;background:var(--green)}h1,h2,h3,p{margin:0}h1{font-size:clamp(48px,5.25vw,79px);line-height:1.04;font-weight:750;letter-spacing:-.065em;margin:24px 0 22px}.accent{color:var(--green)}.lead{max-width:490px;color:#c0cabe;font-size:17px;line-height:1.75}.actions{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-top:32px}.btn{display:inline-flex;align-items:center;justify-content:center;gap:14px;padding:13px 20px;border:1px solid var(--line);border-radius:4px;font-size:14px;font-weight:650;min-height:48px;color:var(--ink);background:transparent}.btn:hover{text-decoration:none;border-color:var(--green)}.btn.primary{background:var(--green);border-color:var(--green);color:#152017}.btn.primary:hover{background:#e2f5ba}.smallnote{color:var(--muted);font:11px/1.5 var(--mono);margin-top:22px;display:flex;flex-wrap:wrap;align-items:center;gap:12px}.smallnote span:first-child{color:var(--green)}.dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--green);vertical-align:1px;margin-right:6px}.dot.amber{background:var(--amber)}
+    .lab{border:1px solid #485b4c;background:#18231f;box-shadow:0 12px 40px #090e0b55;position:relative;border-radius:6px;overflow:hidden}.labhead{height:44px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;padding:0 16px;font:10px var(--mono);letter-spacing:1px;color:var(--muted)}.labhead b{color:var(--green);font-weight:500;display:flex;align-items:center;gap:5px}.labhead .dot{margin:0}.topology{position:relative;padding:15px 19px 14px;background-image:linear-gradient(#2c3d3049 1px,transparent 1px),linear-gradient(90deg,#2c3d3049 1px,transparent 1px);background-size:22px 22px}
+    .client{display:flex;justify-content:center;gap:8px;align-items:center;color:#ced8cc;font:10px var(--mono);letter-spacing:.5px}.client svg{width:18px;height:18px}.linkstem{height:21px;width:1px;background:#627b56;margin:auto;position:relative}.linkstem:after{content:"";position:absolute;bottom:0;left:-2px;border-top:4px solid #9aae80;border-left:2px solid transparent;border-right:2px solid transparent}
+    .gateway{max-width:280px;margin:auto;border:1px solid #8aab61;background:#202e24;display:flex;align-items:center;gap:13px;padding:10px 12px;border-radius:4px;box-shadow:0 0 0 4px #a0c96c0d}.gateway .board{width:78px;flex-shrink:0}.gateway small{font:9px var(--mono);color:var(--green);letter-spacing:1px}.gateway strong{display:block;font:700 17px/1.35 var(--mono);letter-spacing:-.6px}.gateway .desc{font-size:10px;color:var(--muted)}
+    .bus{height:31px;position:relative;margin:0 15.9%;border-bottom:1px solid #698659;border-left:1px solid transparent;border-right:1px solid transparent}.bus:before{position:absolute;content:"";width:1px;background:#698659;left:50%;top:0;bottom:0}.bus .label{position:absolute;right:3px;top:7px;font-size:9px;color:#b1bf9c;background:#18231f;padding:0 4px;letter-spacing:.4px}.nodes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;padding-top:16px}.node{position:relative;display:flex;flex-direction:column;text-align:left;background:#192420;border:1px solid #48594c;padding:10px;border-radius:4px;min-width:0;color:var(--ink);transition:border-color .15s,background .15s}.node:before{content:"";position:absolute;height:17px;width:1px;background:#698659;top:-17px;left:50%}.node:hover,.node[aria-pressed=true]{border-color:#b4d485;background:#243427}.node .hardware{width:75px;height:42px;align-self:center;margin:0 0 7px}.node .name{display:block;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px}.node .kind{display:block;font:10px var(--mono);color:var(--muted);white-space:nowrap}.node .status{font-size:9px;margin-top:8px;white-space:nowrap;color:var(--green)}.node .status.sleeping{color:var(--amber)}.note{font:9px var(--mono);letter-spacing:.5px;text-align:right;color:#9eaf9d;margin-top:10px}
+    .term{background:#101713;border-top:1px solid #53634f}.termbar{height:39px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #2e3b32;padding:0 15px;font:10px var(--mono);color:var(--muted)}.termbar .tab{color:var(--green);display:flex;align-items:center;gap:7px}.termbar .tab:before{content:">_";font-weight:800;font-size:14px}.termbar .right{font-size:10px}.terminalbody{padding:14px 16px 17px;font:12px/1.7 var(--mono);min-height:150px;overflow-wrap:anywhere}.termline{color:#cbd6c5}.dim{color:#91a08e}.ok{color:var(--green)}.terminalbody .ambertext{color:var(--amber)}.cursor{display:inline-block;background:var(--green);width:7px;height:12px;vertical-align:-2px}
+    .specstrip{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--line);border-bottom:1px solid var(--line);margin:0 0 60px}.spec{padding:23px 15px 23px 20px;border-right:1px solid var(--line);font-size:12px;color:var(--muted)}.spec:first-child{padding-left:0}.spec:last-child{border:0}.spec strong{display:block;font:650 13px var(--mono);color:var(--ink);margin-bottom:4px}.sectionhead{display:grid;grid-template-columns:1fr 1fr;gap:35px;align-items:end;margin-bottom:26px}h2{font-size:clamp(29px,3.8vw,48px);letter-spacing:-.045em;line-height:1.15;margin-top:12px;font-weight:720}.sectionhead p{color:var(--muted);max-width:420px;justify-self:end;font-size:15px}
+    .steps{border-block:1px solid var(--line);display:grid;grid-template-columns:repeat(3,1fr)}.step{padding:28px 26px 30px;border-right:1px solid var(--line)}.step:first-child{padding-left:0}.step:last-child{border-right:0}.step .num{font-size:11px;letter-spacing:1px;color:var(--muted)}.stepicon{width:48px;height:48px;border:1px solid #455943;background:#263527;color:var(--green);display:grid;place-items:center;margin:24px 0 15px;border-radius:4px}.stepicon svg{width:26px;height:26px}.step h3{font-size:22px;letter-spacing:-.5px;margin-bottom:8px}.step p{color:var(--muted);font-size:14px;max-width:300px}
+    .details{margin:46px 0 57px;display:grid;grid-template-columns:1fr 1fr;gap:28px}.detail{border-left:2px solid #617853;padding:0 0 0 18px}.detail strong{font-size:15px;color:var(--ink)}.detail p{font-size:13px;color:var(--muted);margin-top:4px}
+    .install{border:1px solid #5b7952;background:#1a2921;padding:32px;display:grid;grid-template-columns:1fr 1.2fr;gap:28px;align-items:center;border-radius:6px;margin-bottom:56px}.install h2{font-size:33px;margin-bottom:11px}.install p{color:var(--muted);font-size:14px}.codebox{border:1px solid #405341;border-radius:4px;background:#101713;position:relative}.codehead{height:44px;display:flex;justify-content:space-between;align-items:center;padding:0 13px;border-bottom:1px solid #405341;font:11px var(--mono);color:var(--muted)}.copy{color:var(--green);font:11px var(--mono);padding:6px 10px;border:1px solid #53634f;background:#202e24;border-radius:3px}.copy:hover{border-color:var(--green)}.codebox pre{padding:15px;margin:0;font:12px/1.75 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--green)}.installlinks{display:flex;gap:16px;flex-wrap:wrap;margin-top:12px;font-size:12px;color:var(--muted)}.installlinks a{color:var(--green)}footer{border-top:1px solid var(--line);padding:25px 0;color:var(--muted);font-size:12px}.foot{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}footer a{color:var(--green)}
+    @media(max-width:1050px){.wrap{width:calc(100% - 56px)}.hero{gap:28px}.navlinks{gap:17px}.node{padding:8px}.lead{font-size:16px}.node .kind{font-size:9px}}
+    @media(max-width:780px){.wrap{width:calc(100% - 36px)}.nav{height:64px}.navlinks a:not(.topinstall){display:none}.brand{font-size:20px}.brandmark{width:32px;height:32px}.hero{grid-template-columns:1fr;gap:32px;padding:36px 0 27px}.hero h1{font-size:clamp(46px,10.5vw,68px);margin:18px 0}.lead{max-width:600px}.actions{margin-top:22px}.smallnote{margin-top:17px}.node .name{white-space:normal;overflow:visible;min-height:2.7em;line-height:1.35}.node .kind{white-space:normal;min-height:2.4em;line-height:1.2}.node .status{margin-top:auto;padding-top:7px}.specstrip{grid-template-columns:1fr 1fr;margin-bottom:38px}.spec{padding:15px!important}.spec:nth-child(odd){padding-left:0!important}.spec:nth-child(2){border-right:0}.spec:nth-child(-n+2){border-bottom:1px solid var(--line)}.sectionhead{grid-template-columns:1fr;gap:12px}.sectionhead p{justify-self:start}.steps{grid-template-columns:1fr}.step,.step:first-child{padding:23px 0;border-right:0;border-bottom:1px solid var(--line);display:grid;grid-template-columns:48px 1fr;column-gap:18px;align-items:center}.step:last-child{border-bottom:0}.step .num{grid-column:2}.step .stepicon{grid-row:1/4;grid-column:1;margin:0}.step h3{grid-column:2;margin:2px 0}.step p{grid-column:2;max-width:none}.details{grid-template-columns:1fr;margin:32px 0;gap:20px}.install{grid-template-columns:1fr;padding:20px;gap:20px;margin-bottom:36px}.install h2{font-size:30px}}
+    @media(max-width:380px){.wrap{width:calc(100% - 28px)}.labhead{padding:0 10px;font-size:9px}.topology{padding:13px 9px}.node .name{font-size:11px}.node .status{font-size:8px}.node .hardware{width:58px}.termbar{padding:0 10px}.terminalbody{padding:12px 10px;font-size:11px}.btn{padding:12px 14px}.smallnote{gap:8px}}
+    @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{transition:none!important}}
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap nav">
+      <a class="brand" href="#" aria-label="lan-c0d3r home"><span class="brandmark" aria-hidden="true">&gt;_</span><span>lan-c0d3r<small>SELF-HOSTED / AI LAB</small></span></a>
+      <nav class="navlinks" aria-label="Main navigation"><a href="#how">How it works</a><a href="https://github.com/jgermade/lan-c0d3r/blob/main/docs/machine-setup.md">Docs</a><a href="https://github.com/jgermade/lan-c0d3r">GitHub ↗</a><a class="topinstall" href="#install">Install ↘</a></nav>
+    </div>
+  </header>
+  <main class="wrap">
+    <section class="hero" aria-labelledby="headline">
+      <div>
+        <div class="eyebrow">Your personal AI lab</div>
+        <h1 id="headline">Your machines.<br>Your agents.<br><span class="accent">One gateway.</span></h1>
+        <p class="lead">Turn the computers you already own into your private coding-agent lab. Wake them, launch isolated agent sessions and pick up your work from any browser.</p>
+        <div class="actions"><a class="btn primary" href="#install">Install the gateway <span aria-hidden="true">↗</span></a><a class="btn" href="https://github.com/jgermade/lan-c0d3r">View on GitHub <span aria-hidden="true">↗</span></a></div>
+        <div class="smallnote"><span><i class="dot"></i>SELF-HOSTED</span><span>RUST / LINUX / ARM + x86</span><span>v__RELEASE_VERSION__ · EARLY DEVELOPMENT</span></div>
+      </div>
+      <div class="lab" aria-label="Interactive example of a lan-c0d3r network">
+        <div class="labhead"><span>LAB / NETWORK TOPOLOGY</span><b><i class="dot"></i> INTERACTIVE DEMO</b></div>
+        <div class="topology">
+          <div class="client"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4M3 8h18"/></svg> YOUR BROWSER <span class="dim">· LAN / SSH TUNNEL</span></div>
+          <div class="linkstem"></div>
+          <div class="gateway">
+            <svg class="board" viewBox="0 0 130 72" aria-hidden="true" fill="none"><rect x="2" y="7" width="126" height="58" rx="6" fill="#46654a" stroke="#90af70" stroke-width="2"/><g fill="#c6d3ae"><circle cx="10" cy="15" r="3"/><circle cx="120" cy="15" r="3"/><circle cx="10" cy="57" r="3"/><circle cx="120" cy="57" r="3"/></g><rect x="46" y="24" width="29" height="29" rx="2" fill="#142119" stroke="#a9bb95"/><path d="M49 19v4m7-4v4m7-4v4m7-4v4M49 54v4m7-4v4m7-4v4m7-4v4M41 28h5m-5 7h5m-5 7h5m-5 7h5m30-21h5m-5 7h5m-5 7h5m-5 7h5" stroke="#baae82"/><rect x="17" y="29" width="18" height="19" fill="#293d31" stroke="#a1b29c"/><rect x="87" y="31" width="24" height="13" rx="1" fill="#283a2f" stroke="#879b80"/><path d="M14 16h96m-96 6h96" stroke="#b09b69" stroke-width="3" stroke-dasharray="2 3"/><rect x="29" y="61" width="22" height="7" rx="1" fill="#bbc3ab"/><rect x="81" y="61" width="13" height="7" rx="1" fill="#bbc3ab"/><rect x="99" y="61" width="13" height="7" rx="1" fill="#bbc3ab"/><circle cx="116" cy="49" r="3" fill="#d7f0a2"/><path d="M36 38h10m30 0h11m-26 15v7m-26-12v9m76-32h9v12" stroke="#9cb973" stroke-width="1"/></svg>
+            <div><small>ALWAYS-ON GATEWAY</small><strong>Raspberry Pi</strong><span class="desc">Zero 2 W · lan-c0d3r</span></div>
+          </div>
+          <div class="bus"><span class="label">WAKE-ON-LAN / SSH</span></div>
+          <div class="nodes" aria-label="Select a machine in the demo">
+            <button type="button" class="node" data-machine="mac" aria-pressed="true">
+              <svg class="hardware" viewBox="0 0 100 55" aria-hidden="true"><path d="M10 15 24 7h55l13 8v28l-13 7H24l-14-7Z" fill="#282d2c" stroke="#9ba5a0"/><path d="m10 15 14 9h55l13-9" fill="#c1c6be" stroke="#c7cec4"/><path d="m24 24 0 26m55-26v26" stroke="#68736d"/><path d="M31 39h30" stroke="#959f96" stroke-width="2"/><circle cx="72" cy="39" r="2" fill="#cfea91"/></svg>
+              <span class="name">Mac mini</span><span class="kind">Claude Code</span><span class="status"><i class="dot"></i>RUNNING</span>
+            </button>
+            <button type="button" class="node" data-machine="linux" aria-pressed="false">
+              <svg class="hardware" viewBox="0 0 100 55" aria-hidden="true"><path d="m13 16 15-10h50l11 9v32l-11 5H28l-15-6Z" fill="#26302b" stroke="#87958a"/><path d="m13 16 15 9h50l11-10M28 25v27m50-27v27" fill="#48564c" stroke="#839486"/><path d="M37 32h5m5 0h5m5 0h5m5 0h5M37 36h5m5 0h5m5 0h5m5 0h5" stroke="#162119" stroke-width="2"/><rect x="38" y="42" width="12" height="5" rx="1" fill="#101914" stroke="#9caaa0"/><rect x="55" y="42" width="9" height="5" rx="1" fill="#101914" stroke="#9caaa0"/><circle cx="72" cy="44" r="2" fill="#caea91"/></svg>
+              <span class="name">Mini PC / N100</span><span class="kind">Codex CLI</span><span class="status"><i class="dot"></i>RUNNING</span>
+            </button>
+            <button type="button" class="node" data-machine="sleep" aria-pressed="false">
+              <svg class="hardware" viewBox="0 0 100 55" aria-hidden="true"><path d="m13 16 15-10h50l11 9v32l-11 5H28l-15-6Z" fill="#2f332a" stroke="#958d74"/><path d="m13 16 15 9h50l11-10M28 25v27m50-27v27" fill="#45483a" stroke="#8a8067"/><path d="M37 32h5m5 0h5m5 0h5m5 0h5M37 36h5m5 0h5m5 0h5m5 0h5" stroke="#171c17" stroke-width="2"/><rect x="38" y="42" width="12" height="5" rx="1" fill="#101914" stroke="#9caaa0"/><rect x="55" y="42" width="9" height="5" rx="1" fill="#101914" stroke="#9caaa0"/><circle cx="72" cy="44" r="2" fill="#e5b171"/></svg>
+              <span class="name">Mini PC / 02</span><span class="kind">Antigravity CLI</span><span class="status sleeping"><i class="dot amber"></i>SLEEPING</span>
+            </button>
+          </div>
+          <div class="note">01 / SELECT A MACHINE TO SWITCH THE TERMINAL</div>
+        </div>
+        <div class="term">
+          <div class="termbar"><span class="tab" id="term-title">mac-mini / claude</span><span class="right" id="term-status">● ATTACHED · TMUX</span></div>
+          <div class="terminalbody" id="terminal" role="status" aria-live="polite">
+            <div class="termline"><span class="ok">mac-mini</span>:~/workspace $ claude</div>
+            <div class="dim">✓ Connected via SSH</div>
+            <div class="dim">✓ Container workspace · tmux session</div>
+            <div class="termline">Review the project and run the test suite.</div>
+            <div class="termline"><span class="ok">❯</span> Analyzing workspace… <span class="cursor" aria-hidden="true"></span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+    <div class="specstrip" aria-label="Technical highlights"><div class="spec"><strong>01 / ONE RUST BINARY</strong>Runs on a small Linux gateway</div><div class="spec"><strong>02 / AGENTLESS HOSTS</strong>SSH, no gateway daemon on targets</div><div class="spec"><strong>03 / PERSISTENT TMUX</strong>Sessions survive a closed browser</div><div class="spec"><strong>04 / CONTAINER-FIRST</strong>Isolated workspaces by default</div></div>
+    <section id="how">
+      <div class="sectionhead"><div><div class="eyebrow">The workflow</div><h2>Power on. Get to work.</h2></div><p>Keep your compute on your own machines. The gateway is the switchboard, not the machine that runs your agents.</p></div>
+      <div class="steps">
+        <article class="step"><div class="num">01 / WAKE</div><div class="stepicon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v10M6 5a9 9 0 1 0 12 0"/></svg></div><h3>Wake your machines.</h3><p>Bring supported hosts online from your browser with Wake-on-LAN, then connect over SSH.</p></article>
+        <article class="step"><div class="num">02 / CONNECT</div><div class="stepicon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m7 9 4 3-4 3m7 0h4"/></svg></div><h3>Launch your agents.</h3><p>Choose Claude Code, Codex CLI or Antigravity CLI. Start a session in a container or directly on the host.</p></article>
+        <article class="step"><div class="num">03 / RESUME</div><div class="stepicon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 10a8 8 0 1 1 3 8M5 4v6h6m2-3v5l3 2"/></svg></div><h3>Pick up where you left off.</h3><p>Reconnect to persistent tmux sessions, from the LAN or through your configured SSH tunnel.</p></article>
+      </div>
+      <div class="details"><div class="detail"><strong>Private by design</strong><p>HTTPS on the LAN, authenticator codes and pinned SSH host keys. Agent credentials stay on their respective machines.</p></div><div class="detail"><strong>More than a terminal</strong><p>Browse remote files, edit existing workspace files and access configured remote screens. Windows targets are experimental.</p></div></div>
+    </section>
+    <section class="install" id="install" aria-labelledby="install-title">
+      <div><div class="eyebrow">Get started</div><h2 id="install-title">One small gateway.</h2><p>Run the installer on Linux with systemd. The gateway can be a Raspberry Pi or another ARM or x86-64 machine. First-run setup is completed in your browser.</p></div>
+      <div><div class="codebox"><div class="codehead"><span>GATEWAY / SHELL</span><button class="copy" id="copy-command" type="button">Copy command</button></div><pre><code id="install-command">curl -fsSL https://jgermade.github.io/lan-c0d3r/setup.sh | sh</code></pre></div><div class="installlinks"><a href="setup.sh">Inspect setup.sh</a><a href="https://github.com/jgermade/lan-c0d3r/releases/tag/v__RELEASE_VERSION__">Release v__RELEASE_VERSION__ ↗</a><a href="https://github.com/jgermade/lan-c0d3r/blob/main/docs/machine-setup.md">Machine setup ↗</a><span role="status" id="copy-status"></span></div></div>
+    </section>
+  </main>
+  <footer><div class="wrap foot"><span class="mono">lan-c0d3r / your hardware, your work.</span><span><a href="https://github.com/jgermade/lan-c0d3r">Source on GitHub ↗</a> · Built for self-hosting.</span></div></footer>
+  <script>
+    const demos = {
+      mac: {title:"mac-mini / claude",status:"● ATTACHED · TMUX",lines:[["ok","mac-mini:~/workspace $ claude"],["dim","✓ Connected via SSH"],["dim","✓ Container workspace · tmux session"],["termline","Review the project and run the test suite."],["ok","❯ Analyzing workspace…"]]},
+      linux: {title:"n100 / codex",status:"● ATTACHED · TMUX",lines:[["ok","n100:~/workspace $ codex"],["dim","✓ Connected via SSH"],["dim","✓ Reattached to existing tmux session"],["termline","Implement the next feature and run the tests."],["ok","❯ Ready to continue."]]},
+      sleep: {title:"mini-pc-02 / antigravity",status:"◌ WAITING FOR HOST",lines:[["dim","mini-pc-02 · offline"],["ambertext","◌ Wake-on-LAN available"],["termline","When the host returns, attach to the waiting session."],["dim","The demo does not connect to real machines."],["ok","❯ Waiting for host…"]]}
+    };
+    const nodes = document.querySelectorAll(".node");
+    for (const node of nodes) node.addEventListener("click", () => {
+      for (const item of nodes) item.setAttribute("aria-pressed", String(item === node));
+      const demo = demos[node.dataset.machine];
+      document.getElementById("term-title").textContent = demo.title;
+      document.getElementById("term-status").textContent = demo.status;
+      const terminal = document.getElementById("terminal");
+      terminal.replaceChildren();
+      for (const [style, text] of demo.lines) {
+        const line = document.createElement("div");
+        line.className = style;
+        line.textContent = text;
+        terminal.append(line);
+      }
+      const cursor = document.createElement("span");
+      cursor.className = "cursor";
+      cursor.setAttribute("aria-hidden", "true");
+      terminal.lastElementChild.append(" ", cursor);
+    });
+    document.getElementById("copy-command").addEventListener("click", async () => {
+      const command = document.getElementById("install-command");
+      const status = document.getElementById("copy-status");
+      try {
+        await navigator.clipboard.writeText(command.textContent);
+        status.textContent = "Copied.";
+      } catch {
+        const selection = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(command);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        status.textContent = "Command selected; copy it manually.";
+      }
+    });
+  </script>
+</body>
+</html>
