@@ -181,3 +181,13 @@ it("uses a private numeric project scope for GitLab activation", async () => {
   expect(result.provider).toBe("gitlab")
   expect(JSON.parse(requests[0]).config.scope).toEqual({ kind: "gitlab_project", project_id: 42 })
 })
+
+it("reports Gitea and passes the explicit instance only on activation", async () => {
+  const runner = { state: "starting", enabled: true, mode: "container", provider: "gitea", name: null, message: null }
+  expect(parseMachine(machineJson({ ci_runner: runner })).ci_runner).toEqual(runner)
+  const seen: string[] = []
+  const api = createApi(async (_input, init) => { seen.push(String(init?.body)); return jsonResponse(runner) })
+  const config = { scope: { kind: "gitea_repository" as const, instance: "https://git.example.test", owner: "owner", repository: "private" }, mode: "container" as const, labels: [], docker_context: "default" }
+  await api.enableCiRunner(7,{ config, token: "fake_token_only", code: "123456", trusted_workflows: true })
+  expect(JSON.parse(seen[0]).config).toEqual(config)
+})

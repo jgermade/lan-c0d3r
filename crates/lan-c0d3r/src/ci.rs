@@ -2,6 +2,7 @@
 //! manage one job per registration. Neither the API credential nor the
 //! per-slot credential is persisted by the gateway or placed in commands.
 
+mod gitea;
 mod gitlab;
 
 use std::collections::HashMap;
@@ -37,9 +38,22 @@ pub enum Mode {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Scope {
-    GitlabProject { project_id: u64 },
-    Repository { owner: String, repository: String },
-    Organization { owner: String, runner_group_id: u64 },
+    GiteaRepository {
+        instance: String,
+        owner: String,
+        repository: String,
+    },
+    GitlabProject {
+        project_id: u64,
+    },
+    Repository {
+        owner: String,
+        repository: String,
+    },
+    Organization {
+        owner: String,
+        runner_group_id: u64,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -76,17 +90,30 @@ fn reserved_label(value: &str) -> bool {
 pub enum Provider {
     Github,
     Gitlab,
+    Gitea,
 }
 
 impl Scope {
     fn provider(&self) -> Provider {
         match self {
             Self::GitlabProject { .. } => Provider::Gitlab,
+            Self::GiteaRepository { .. } => Provider::Gitea,
             _ => Provider::Github,
         }
     }
     fn prefix(&self) -> Result<String> {
         match self {
+            Scope::GiteaRepository {
+                instance,
+                owner,
+                repository,
+            } => {
+                gitea::origin(instance)?;
+                if !identifier(owner, 100) || !identifier(repository, 100) {
+                    return Err("Use a valid Gitea owner and private repository.".into());
+                }
+                Ok(format!("/api/v1/repos/{owner}/{repository}"))
+            }
             Scope::GitlabProject { project_id } if *project_id > 0 => {
                 Ok(format!("/projects/{project_id}"))
             }
@@ -107,7 +134,9 @@ impl Scope {
 
     fn group(&self) -> u64 {
         match self {
-            Scope::GitlabProject { .. } => unreachable!("GitLab has no GitHub runner group"),
+            Scope::GitlabProject { .. } | Scope::GiteaRepository { .. } => {
+                unreachable!("Not a GitHub runner scope")
+            }
             Scope::Repository { .. } => 1,
             Scope::Organization {
                 runner_group_id, ..
@@ -249,7 +278,9 @@ impl Github {
         // Never allow jobs from an untrusted public repository. Organization
         // groups must restrict their repository access explicitly and disallow public repositories.
         match self.scope {
-            Scope::GitlabProject { .. } => return Err("Invalid GitHub scope.".into()),
+            Scope::GitlabProject { .. } | Scope::GiteaRepository { .. } => {
+                return Err("Invalid GitHub scope.".into());
+            }
             Scope::Repository { .. } => {
                 let info = self
                     .request(reqwest::Method::GET, "", None)
@@ -337,6 +368,7 @@ impl Github {
 /// The registry manages only provider credentials and metadata; the SSH slot
 /// manager owns runtime, trust checks and lifecycle for both providers.
 enum Registry {
+    Gitea(gitea::Gitea),
     Github(Github),
     Gitlab(gitlab::Gitlab),
 }
@@ -344,6 +376,16 @@ enum Registry {
 impl Registry {
     fn new(scope: Scope, token: String) -> Result<Self> {
         match scope {
+            Scope::GiteaRepository {
+                instance,
+                owner,
+                repository,
+            } => Ok(Self::Gitea(gitea::Gitea::new(
+                &instance,
+                &owner,
+                &repository,
+                token,
+            )?)),
             Scope::GitlabProject { project_id } => {
                 Ok(Self::Gitlab(gitlab::Gitlab::new(project_id, token)?))
             }
@@ -352,30 +394,35 @@ impl Registry {
     }
     async fn verify_scope(&self) -> Result<()> {
         match self {
+            Self::Gitea(_) => unreachable!("Gitea has its own lifecycle"),
             Self::Github(x) => x.verify_scope().await,
             Self::Gitlab(x) => x.verify_scope().await,
         }
     }
     async fn create(&self, name: &str, labels: &[String]) -> Result<Jit> {
         match self {
+            Self::Gitea(_) => unreachable!("Gitea has its own lifecycle"),
             Self::Github(x) => x.create(name, labels).await,
             Self::Gitlab(x) => x.create(name, labels).await,
         }
     }
     async fn status(&self, id: u64) -> Result<Option<RemoteRunner>> {
         match self {
+            Self::Gitea(_) => unreachable!("Gitea has its own lifecycle"),
             Self::Github(x) => x.status(id).await,
             Self::Gitlab(x) => x.status(id).await,
         }
     }
     async fn remove(&self, id: u64) -> Result<()> {
         match self {
+            Self::Gitea(_) => unreachable!("Gitea has its own lifecycle"),
             Self::Github(x) => x.remove(id).await,
             Self::Gitlab(x) => x.remove(id).await,
         }
     }
     async fn pause(&self, id: u64) -> Result<()> {
         match self {
+            Self::Gitea(_) => unreachable!("Gitea has its own lifecycle"),
             Self::Github(_) => Ok(()),
             Self::Gitlab(x) => x.pause(id).await,
         }
@@ -440,10 +487,10 @@ fn native_os(cap: &Capabilities) -> Result<&'static str> {
 fn validate_target(config: &Config, cap: &Capabilities) -> Result<()> {
     architecture(cap)?;
     native_os(cap)?;
-    if config.scope.provider() == Provider::Gitlab
+    if config.scope.provider() != Provider::Github
         && (cap.admin || cap.user.as_deref() == Some("root"))
     {
-        return Err("GitLab requires a dedicated, non-administrator SSH account.".into());
+        return Err("GitLab and Gitea require a dedicated, non-administrator SSH account.".into());
     }
     if config.mode == Mode::Container {
         if cap.os == "windows" {
@@ -588,7 +635,7 @@ fn labels(config: &Config, cap: &Capabilities, machine: i64) -> Result<Vec<Strin
         os.into(),
         architecture(cap)?.into(),
     ];
-    if config.scope.provider() == Provider::Gitlab {
+    if config.scope.provider() != Provider::Github {
         labels.remove(0);
     }
     for label in &config.labels {
@@ -716,7 +763,7 @@ impl Manager {
             });
             entry.view.state = State::Draining;
             entry.view.enabled = false;
-            entry.view.message = Some(if entry.view.provider == Some(Provider::Gitlab) { "Pausing the current GitLab runner and letting an accepted job finish." } else { "No additional runner will be registered. The current JIT slot may complete one last job." }.into());
+            entry.view.message = Some(if matches!(entry.view.provider, Some(Provider::Gitlab | Provider::Gitea)) { "Pausing the current runner and letting an accepted job finish." } else { "No additional runner will be registered. The current JIT slot may complete one last job." }.into());
         }
         entry.view.clone()
     }
@@ -788,6 +835,11 @@ impl Manager {
         registry: Registry,
         mut control: watch::Receiver<Control>,
     ) -> Result<()> {
+        if let Registry::Gitea(gitea) = registry {
+            return self
+                .run_gitea(access, machine, config, gitea, control)
+                .await;
+        }
         registry.verify_scope().await?;
         if *control.borrow() != Control::Run {
             return Ok(());

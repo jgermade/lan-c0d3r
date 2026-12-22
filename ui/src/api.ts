@@ -160,8 +160,8 @@ export interface AppSettings {
 
 export type CiRunnerState = "disabled" | "starting" | "idle" | "running_job" | "draining" | "unknown" | "failed"
 export type CiRunnerMode = "container" | "native"
-export type CiRunnerProvider = "github" | "gitlab"
-export type CiRunnerScope = { kind: "gitlab_project"; project_id: number } | { kind: "repository"; owner: string; repository: string } | { kind: "organization"; owner: string; runner_group_id: number }
+export type CiRunnerProvider = "github" | "gitlab" | "gitea"
+export type CiRunnerScope = { kind: "gitea_repository"; instance: string; owner: string; repository: string } | { kind: "gitlab_project"; project_id: number } | { kind: "repository"; owner: string; repository: string } | { kind: "organization"; owner: string; runner_group_id: number }
 export interface CiRunnerView {
   state: CiRunnerState
   enabled: boolean
@@ -669,7 +669,7 @@ export function parseCiRunner(value: unknown): CiRunnerView {
   if (!["disabled", "starting", "idle", "running_job", "draining", "unknown", "failed"].includes(state)) fail("unknown CI runner state")
   if (mode !== null && mode !== "container" && mode !== "native") fail("unknown CI runner mode")
   const provider = value.provider === undefined ? undefined : field(value, "provider", orNull(isString), "a CI provider or null")
-  if (provider != null && provider !== "github" && provider !== "gitlab") fail("unknown CI runner provider")
+  if (provider != null && provider !== "github" && provider !== "gitlab" && provider !== "gitea") fail("unknown CI runner provider")
   return { ...(provider === undefined ? {} : { provider }), state: state as CiRunnerState, mode: mode as CiRunnerMode | null, enabled: field(value, "enabled", isBoolean, "a boolean"), name: field(value, "name", orNull(isString), "a string or null"), message: field(value, "message", orNull(isString), "a string or null") }
 }
 

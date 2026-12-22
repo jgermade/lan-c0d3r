@@ -161,7 +161,7 @@ Actions. Details in [`STACK.md`](STACK.md), Commands.
 ## Documents
 
 - [`docs/opencode.md`](docs/opencode.md): OpenCode installation, detection and sessions.
-- [`docs/ci-runners.md`](docs/ci-runners.md): optional GitHub Actions and GitLab CI runners on registered machines.
+- [`docs/ci-runners.md`](docs/ci-runners.md): optional GitHub Actions, GitLab CI and Gitea Actions runners on registered machines.
 - [`STACK.md`](STACK.md): stack, commands, boundaries and security invariants.
 - [`ROADMAP/`](ROADMAP/): the plan; the latest dated directory is the current one.
 - [`RECORD/`](RECORD/): project memory (decisions, progress, findings).
@@ -171,6 +171,6 @@ All code and documentation in this repository are written in English.
 
 ## CI runners
 
-Enable isolated GitHub Actions JIT or GitLab CI project runners per registered
+Enable isolated GitHub Actions JIT, GitLab CI project or Gitea Actions repository runners per registered
 machine, with native mode for dedicated accounts, explicit drain/revoke controls and a scoped token
 held only in gateway memory. See [CI runner setup](docs/ci-runners.md).

@@ -678,8 +678,8 @@ on the LAN interface):
 ## Optional CI runners
 
 A registered and SSH-verified machine can also run trusted private GitHub Actions
-or GitLab CI workflows. Enable it from the separate **CI Runners** section on the machine card.
+or GitLab CI or Gitea Actions workflows. Enable it from the separate **CI Runners** section on the machine card.
 GitHub container mode uses the official runner image and a local Docker context;
-GitLab uses a manually prepared official runner binary with its Docker executor.
+GitLab and Gitea use manually prepared official runner binaries with their Docker executors.
 Native mode requires a dedicated non-administrator account and the official runner. See [CI runner setup and safety](ci-runners.md) for the token,
 labels, isolation and drain behavior. This is separate from coding-agent sessions.

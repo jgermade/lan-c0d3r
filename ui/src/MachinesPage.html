@@ -353,9 +353,6 @@
       </div>
     </div>
 
-    <CiRunnerPanel :api :machine="selected()" :authorized="ciAuthorized" :disconnected="disconnected()"
-      @replace="$emit('replace', $event.detail)" @refresh="$emit('refresh')" />
-
     <div :if="missingTmux(selected())" class="callout warn">
       <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M10 3L2.5 16.5h15L10 3zM10 8.5v3.5M10 14.25h.01" />
@@ -490,6 +487,9 @@
       <p>Set up SSH to manage terminal and agent sessions on <strong>{{ selected().name }}</strong>.</p>
       <button type="button" class="btn btn-primary btn-sm" :disabled="disconnected()" @click="openSsh(selected())">Set up SSH</button>
     </div>
+
+    <CiRunnerPanel :api :machine="selected()" :authorized="ciAuthorized" :disconnected="disconnected()"
+      @replace="$emit('replace', $event.detail)" @refresh="$emit('refresh')" />
 
     <ToolDetailModal
       :if="selectedTool && selected().ssh.capabilities"

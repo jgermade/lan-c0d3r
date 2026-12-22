@@ -39,6 +39,16 @@ Docker executor runs non-privileged jobs without host mounts or a Docker socket;
 the manager uses the selected local Unix Docker daemon. Each one-job slot uses
 a private temporary configuration, and Disable pauses the registration then
 drains it. No runner binary or service is installed by the gateway.
+Gitea Actions (approved 2026-12-22) uses only private repository-scoped ephemeral
+registrations, the official manually prepared Gitea Runner 5.x, and a dedicated
+non-administrator SSH account. Unlike the public providers, the user explicitly
+chooses a self-hosted HTTPS origin at activation; DNS addresses are pinned,
+loopback/link-local/metadata addresses denied, and only fixed repository API
+paths are requested without redirects, proxies or insecure TLS. The management
+credential stays on the gateway; the repository registration token travels via
+SSH stdin and is removed before the runner daemon starts. Docker jobs have no
+Docker socket or host mounts. One active provider per machine; four-column
+Runners section mirrors Sessions.
 
 The current plan is in the latest [`ROADMAP/`](./ROADMAP/) directory; the design
 decisions behind it are in `RECORD/2026-12-16.project-design`.
@@ -85,7 +95,7 @@ not listed still needs asking.
   tracing-subscriber, hmac, sha1 and sha2 (TOTP, cookie signing), getrandom, qrcode
   (TOTP enrollment QR, rendered as SVG on the server), rustls, tokio-rustls and rcgen
   (HTTPS on the LAN listener), reqwest with rustls and no default features (HTTPS
-  requests to intergate, GitHub and GitLab), sigstore-verify (offline public release
+  requests to intergate, GitHub, GitLab and Gitea), sigstore-verify (offline public release
   attestations, with aws-lc-rs for verification only), webauthn-rs (optional
   host terminal verification, approved 2026-12-20).
 - Rust build (`build.rs`): sha2, brotli, flate2.
@@ -252,7 +262,7 @@ binary.
   the Sigstore manifest and digest before transmitting it via a pinned SSH connection.
   The script verifies again, atomically writes only the managed file in local app data,
   and neither changes PATH nor creates a service. On explicit CI enable, the
-  official GitHub runner container may be pulled; native templates, the official GitLab Runner binary and Docker
+  official GitHub runner container may be pulled; native templates, the official GitLab/Gitea Runner binaries and Docker
   itself must be prepared by the user. Nothing else is installed.
 - **Agent credentials stay on their machine**, in per-account container volumes (or the
   host's own configuration in host mode). The gateway never stores or relays them.

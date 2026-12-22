@@ -265,6 +265,8 @@ is released.
   no host Docker socket or mounts.
 - GitLab CI: private gitlab.com project, protected/tagged one-job slots, Docker
   and dedicated native execution; pause then drain.
+- Gitea Actions: private repository on an explicit HTTPS instance, ephemeral
+  Docker/native runners; four-column provider panel like Sessions.
 - Later: self-managed GitLab instances, other providers (Buildkite), queue-based
   WoL and suspension.
 
@@ -301,7 +303,8 @@ gantt
     section M14 CI runners
     GitHub JIT integration and UI     :ci1, 2026-12-22, 2d
     GitLab project integration        :ci2, after ci1, 2d
-    Real hardware checks and other CI :ci3, after ci2, 3d
+    Gitea and provider cards           :ci3, after ci2, 2d
+    Real hardware checks and other CI :ci4, after ci3, 3d
     section M10 Hardening
     Benchmarks on the Mac mini M4      :k1, after j1, 2d
     Egress limits and audit log        :k2, after k1, 3d
