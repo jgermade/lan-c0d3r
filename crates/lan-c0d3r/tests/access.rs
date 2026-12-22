@@ -328,8 +328,9 @@ async fn the_api_needs_a_device_and_a_fresh_code_signs_one_in() {
         .unwrap();
     assert_eq!(upgrade.status(), StatusCode::UNAUTHORIZED);
 
-    // The step setup used cannot sign in; the next one can, once.
-    let used = app.code_now();
+    // Replay the exact setup code, not the current step: the wall clock can
+    // cross a 30-second boundary during the preceding HTTP requests.
+    let used = app.setup_code.clone().expect("signed-in fixture");
     let app_ref = &app;
     let sign_in = |code: String| async move {
         send(
