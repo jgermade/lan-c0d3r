@@ -1348,8 +1348,8 @@ dialog.lc-modal[open]::backdrop {
   object-fit: fill;
 }
 
-/* The moving image pair holds the temporary oblique backing behind both
- * faces. Its image is present only for a book that changes face. */
+/* The moving image pair holds the temporary leading-corner wedges. Its
+ * image is present only for a book that changes face. */
 :root:active-view-transition-type(books)::view-transition-image-pair(*) {
   background-size: 100% 100%;
   background-repeat: no-repeat;

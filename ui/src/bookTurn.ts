@@ -6,31 +6,34 @@ export function rightTurns() {
   }
 }
 
-// A solid plate sits behind both snapshots, following the projected outline
-// of the book. Its outer edges are foreshortened by perspective; the hinge
-// remains full-height. Filling the plate rather than the whole group avoids
-// showing a flat rectangle outside the rotating faces. The first and last
-// frames remain transparent, preserving the normal rounded corners at rest.
+// A pair of edge-colored wedges fills the leading corners of the rotating
+// front. The slanted edge is shared with the projected face, so the wedges
+// read as the top and bottom edges of the book, not as a second rear panel.
+// They collapse with the front and vanish at either resting endpoint.
 function backingFrame(width: number, depth: number, angle: number, left: boolean, t: number, color: string): Keyframe {
   if (t === 0 || t === 1) return { backgroundImage: "none" }
   const distance = 3200
   const groupWidth = width * (1 - t) + depth * t
   const spineWidth = depth * Math.sin(angle)
   const hinge = 1000 * (left ? spineWidth / groupWidth : 1 - spineWidth / groupWidth)
-  const inset = (z: number) => 500 * (1 - 1 / (1 + z / distance))
-  const frontInset = inset(width * Math.sin(angle))
-  const spineInset = inset(depth * Math.cos(angle))
-  const [a, b] = left ? [spineInset, frontInset] : [frontInset, spineInset]
-  // Allow the two faces to overlap the backing at their rounded inner corners.
-  const points = [ [0, a], [hinge, 0], [1000, b], [1000, 1000 - b], [hinge, 1000], [0, 1000 - a] ]
-    .map(pair => pair.map(value => value.toFixed(3)).join(",")).join(" ")
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" preserveAspectRatio="none"><polygon points="${points}" fill="${color}"/></svg>`
+  const outer = left ? 1000 : 0
+  const inset = 500 * (1 - 1 / (1 + width * Math.sin(angle) / distance))
+  // Limit each wedge to the leading corner next to the spine instead of
+  // filling the entire gap above (or below) the receding front.
+  const span = Math.abs(outer - hinge)
+  const cornerWidth = Math.min(span, 1000 * depth / groupWidth)
+  const corner = hinge + (left ? cornerWidth : -cornerWidth)
+  const cornerInset = span > 0 ? inset * cornerWidth / span : 0
+  const triangle = (points: number[][]) => `<polygon points="${points.map(pair => pair.map(value => value.toFixed(3)).join(",")).join(" ")}"/>`
+  const top = triangle([[hinge, 0], [corner, 0], [corner, cornerInset]])
+  const bottom = triangle([[hinge, 1000], [corner, 1000], [corner, 1000 - cornerInset]])
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" preserveAspectRatio="none"><g fill="${color}">${top}${bottom}</g></svg>`
   return { backgroundImage: `url("data:image/svg+xml,${encodeURIComponent(svg)}")`, backgroundSize: "100% 100%", backgroundRepeat: "no-repeat" }
 }
 
 // Both snapshots pivot around the same vertical edge. Keep their projected
 // widths inside the moving box so adjacent books can slide past without gaps.
-export function turnFrames(width: number, depth: number, onLeft: boolean, alwaysRight = false, color = "#182236") {
+export function turnFrames(width: number, depth: number, onLeft: boolean, alwaysRight = false, color = "#111827") {
   const left = alwaysRight || onLeft
   const sign = left ? 1 : -1
   const front: Keyframe[] = [], spine: Keyframe[] = [], backing: Keyframe[] = []
@@ -62,15 +65,14 @@ export function turnFrames(width: number, depth: number, onLeft: boolean, always
 }
 
 function positions(stage: Element) {
-  const books = new Map<string, { width: number, front: boolean, left: boolean, backingColor: string }>()
+  const books = new Map<string, { width: number, front: boolean, left: boolean, edgeColor: string }>()
   for (const book of stage.querySelectorAll<HTMLElement>(".book:not(.offstage)")) {
+    const spine = book.querySelector(".spine")
     books.set(book.style.viewTransitionName, {
       width: book.getBoundingClientRect().width,
       front: book.classList.contains("front"),
       left: book.classList.contains("left"),
-      backingColor: book.querySelector(".machine-book, .spine.machine")
-        ? getComputedStyle(book).getPropertyValue("--surface").trim() || "#ffffff"
-        : "#182236",
+      edgeColor: spine ? getComputedStyle(spine).borderTopColor : "#111827",
     })
   }
   return books
@@ -96,7 +98,7 @@ export function turnBooks(stage: Element, update: () => Promise<void>, alwaysRig
       const easing = (group.effect as KeyframeEffect).getKeyframes()[0].easing
       const cover = next.front ? next : prev
       const side = next.front ? prev : next
-      const frames = turnFrames(cover.width, side.width, side.left, alwaysRight, cover.backingColor)
+      const frames = turnFrames(cover.width, side.width, side.left, alwaysRight, side.edgeColor)
       const animate = (keyframes: Keyframe[], pseudoElement: string) => {
         const animation = document.documentElement.animate(keyframes, {
           pseudoElement,

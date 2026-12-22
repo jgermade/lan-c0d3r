@@ -27,7 +27,7 @@ it("keeps the front left hinge for right turns on either side of the shelf", () 
   }
 })
 
-it("backs both faces only during the turn, mirroring the slanted outline with the hinge", () => {
+it("fills only the leading front corners during the turn, mirroring the wedges with the hinge", () => {
   const left = turnFrames(739, 40, true).backing
   const right = turnFrames(739, 40, false).backing
   const mirroredRight = turnFrames(739, 40, false, true).backing
@@ -35,18 +35,26 @@ it("backs both faces only during the turn, mirroring the slanted outline with th
   expect(left[0].backgroundImage).toBe("none")
   expect(left.at(-1)?.backgroundImage).toBe("none")
   expect(mirroredRight).toEqual(left)
-  const polygon = (frame: Keyframe) => {
+  const polygons = (frame: Keyframe) => {
     const svg = decodeURIComponent(String(frame.backgroundImage).split(",")[1].slice(0, -2))
-    return svg.match(/points="([^"]+)"/)![1].split(" ").map(point => point.split(",").map(Number))
+    return [...svg.matchAll(/points="([^"]+)"/g)].map(match => match[1].split(" ").map(point => point.split(",").map(Number)))
   }
   for (let i = 1; i < 32; i++) {
-    const a = polygon(left[i]), b = polygon(right[i])
-    expect(a.flat().every(value => Number.isFinite(value) && value >= 0 && value <= 1000)).toBe(true)
-    expect(a[1][0] + b[1][0]).toBeCloseTo(1000)
-    expect(a[0][1]).toBeCloseTo(b[2][1])
-    expect(a[2][1]).toBeCloseTo(b[0][1])
-    expect(a[1][1]).toBe(0)
-    expect(a[4][1]).toBe(1000)
+    const a = polygons(left[i]), b = polygons(right[i])
+    expect(a.map(triangle => triangle.length)).toEqual([3, 3])
+    expect(a.flat(2).every(value => Number.isFinite(value) && value >= 0 && value <= 1000)).toBe(true)
+    for (let triangle = 0; triangle < 2; triangle++) {
+      for (let vertex = 0; vertex < 3; vertex++) {
+        expect(a[triangle][vertex][0] + b[triangle][vertex][0]).toBeCloseTo(1000)
+        expect(a[triangle][vertex][1]).toBeCloseTo(b[triangle][vertex][1])
+      }
+    }
+    expect(a[0][1][1]).toBe(0)
+    expect(a[1][1][1]).toBe(1000)
+    expect(a[0][1][0]).toBeLessThanOrEqual(1000)
+    const groupWidth = 739 * (1 - i / 32) + 40 * i / 32
+    expect(a[0][1][0] - a[0][0][0]).toBeLessThanOrEqual(1000 * 40 / groupWidth + .002)
+    expect(a[0][2][1] + a[1][2][1]).toBeCloseTo(1000)
   }
-  expect(decodeURIComponent(String(turnFrames(739, 40, true, false, "#ffffff").backing[16].backgroundImage))).toContain('fill="#ffffff"')
+  expect(decodeURIComponent(String(turnFrames(739, 40, true, false, "rgba(15, 23, 42, 0.44)").backing[16].backgroundImage))).toContain('fill="rgba(15, 23, 42, 0.44)"')
 })
