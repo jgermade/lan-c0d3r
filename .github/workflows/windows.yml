@@ -10,6 +10,7 @@ on:
       - 'crates/lan-c0d3r/src/release.rs'
       - 'crates/lan-c0d3r/src/remote.rs'
       - 'crates/lan-c0d3r/src/ci.rs'
+      - 'crates/lan-c0d3r/src/ci/**'
       - 'scripts/test-ci-runner.ps1'
       - 'scripts/test-windows-helper.ps1'
       - '.github/workflows/release.yml'

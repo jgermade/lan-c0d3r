@@ -679,17 +679,24 @@ async fn ci_runner_requires_auth_and_rejects_untrusted_or_unverified_targets() {
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(machine["ci_runner"]["state"], "disabled");
     let path = format!("/api/machines/{}/ci", machine["id"]);
-    let body = json!({"config":{"scope":{"kind":"repository","owner":"example","repository":"private"},"mode":"container","labels":[],"docker_context":"default"},"token":"fake_test_token_only","code":"123456","trusted_workflows":true});
-    let response = send(&app, Method::POST, &path, "", Some(body.clone())).await;
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    let mut untrusted = body.clone();
-    untrusted["trusted_workflows"] = json!(false);
-    let (status, error) = app.json(Method::POST, &path, Some(untrusted)).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(!error.to_string().contains("fake_test_token_only"));
-    let (status, error) = app.json(Method::POST, &path, Some(body)).await;
-    assert_eq!(status, StatusCode::CONFLICT); // SSH is not verified: no external request.
-    assert!(!error.to_string().contains("fake_test_token_only"));
+    for scope in [
+        json!({"kind":"repository","owner":"example","repository":"private"}),
+        json!({"kind":"gitlab_project","project_id":42}),
+        json!({"kind":"gitea_repository","instance":"https://git.example.test","owner":"example","repository":"private"}),
+        json!({"kind":"forgejo_repository","instance":"https://git.example.test","owner":"example","repository":"private"}),
+    ] {
+        let body = json!({"config":{"scope":scope,"mode":"container","labels":[],"docker_context":"default"},"token":"fake_test_token_only","code":"123456","trusted_workflows":true});
+        let response = send(&app, Method::POST, &path, "", Some(body.clone())).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let mut untrusted = body.clone();
+        untrusted["trusted_workflows"] = json!(false);
+        let (status, error) = app.json(Method::POST, &path, Some(untrusted)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(!error.to_string().contains("fake_test_token_only"));
+        let (status, error) = app.json(Method::POST, &path, Some(body)).await;
+        assert_eq!(status, StatusCode::CONFLICT); // SSH is not verified: no external request.
+        assert!(!error.to_string().contains("fake_test_token_only"));
+    }
     let (status, view) = app.json(Method::GET, &path, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(view["state"], "disabled");

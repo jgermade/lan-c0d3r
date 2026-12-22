@@ -160,11 +160,13 @@ export interface AppSettings {
 
 export type CiRunnerState = "disabled" | "starting" | "idle" | "running_job" | "draining" | "unknown" | "failed"
 export type CiRunnerMode = "container" | "native"
-export type CiRunnerScope = { kind: "repository"; owner: string; repository: string } | { kind: "organization"; owner: string; runner_group_id: number }
+export type CiRunnerProvider = "github" | "gitlab" | "gitea" | "forgejo"
+export type CiRunnerScope = { kind: "forgejo_repository"; instance: string; owner: string; repository: string } | { kind: "gitea_repository"; instance: string; owner: string; repository: string } | { kind: "gitlab_project"; project_id: number } | { kind: "repository"; owner: string; repository: string } | { kind: "organization"; owner: string; runner_group_id: number }
 export interface CiRunnerView {
   state: CiRunnerState
   enabled: boolean
   mode: CiRunnerMode | null
+  provider?: CiRunnerProvider | null
   name: string | null
   message: string | null
 }
@@ -666,7 +668,9 @@ export function parseCiRunner(value: unknown): CiRunnerView {
   const mode = field(value, "mode", orNull(isString), "a runner mode or null")
   if (!["disabled", "starting", "idle", "running_job", "draining", "unknown", "failed"].includes(state)) fail("unknown CI runner state")
   if (mode !== null && mode !== "container" && mode !== "native") fail("unknown CI runner mode")
-  return { state: state as CiRunnerState, mode: mode as CiRunnerMode | null, enabled: field(value, "enabled", isBoolean, "a boolean"), name: field(value, "name", orNull(isString), "a string or null"), message: field(value, "message", orNull(isString), "a string or null") }
+  const provider = value.provider === undefined ? undefined : field(value, "provider", orNull(isString), "a CI provider or null")
+  if (provider != null && provider !== "github" && provider !== "gitlab" && provider !== "gitea" && provider !== "forgejo") fail("unknown CI runner provider")
+  return { ...(provider === undefined ? {} : { provider }), state: state as CiRunnerState, mode: mode as CiRunnerMode | null, enabled: field(value, "enabled", isBoolean, "a boolean"), name: field(value, "name", orNull(isString), "a string or null"), message: field(value, "message", orNull(isString), "a string or null") }
 }
 
 export function parseMachine(value: unknown): Machine {

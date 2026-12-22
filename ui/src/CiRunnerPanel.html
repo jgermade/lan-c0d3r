@@ -13,11 +13,20 @@
   const contexts = () => cap()?.docker_contexts ?? []
   const containerAvailable = () => cap()?.os !== 'windows' && !!cap()?.tools?.docker && contexts().length > 0
   const nativeAvailable = () => cap() && !cap().admin && cap().user !== 'root'
+  const nativeAllowed = () => nativeAvailable() && (provider !== 'forgejo' || cap()?.os === 'linux')
+  const providerAvailable = (id) => id !== 'forgejo' || (cap()?.os === 'linux' || (cap()?.os === 'macos' && containerAvailable()))
   const ready = () => !disconnected && authorized && machine.ssh.state === 'ready' && machine.status.state === 'online' && !!cap()
   let editing = false
   let busy = false
   let revoking = false
   let error = ''
+  const providers = [{ id: 'github', name: 'GitHub Actions' }, { id: 'gitlab', name: 'GitLab CI' }, { id: 'gitea', name: 'Gitea Actions' }, { id: 'forgejo', name: 'Forgejo Actions' }]
+  const providerName = (id) => providers.find(p => p.id === id)?.name ?? 'CI'
+  const currentProvider = () => view().provider ?? (active() ? 'github' : null)
+  const stateFor = (id) => disconnected ? 'unknown' : currentProvider() === id ? view().state : 'disabled'
+  let provider = 'github'
+  let instance = ''
+  let projectId = ''
   let owner = ''
   let repository = ''
   let group = '1'
@@ -31,15 +40,18 @@
   let bound = machine.id
 
   const reset = () => {
-    editing = false; revoking = false; busy = false; error = ''; owner = ''; repository = ''; group = '1'; scope = 'repository'; mode = 'container'; context = ''; labels = ''; token = ''; code = ''; trusted = false
+    editing = false; revoking = false; busy = false; error = ''; provider = 'github'; instance = ''; projectId = ''; owner = ''; repository = ''; group = '1'; scope = 'repository'; mode = 'container'; context = ''; labels = ''; token = ''; code = ''; trusted = false
   }
   $: if (machine.id !== bound) { bound = machine.id; reset() }
   $: if (disconnected || !authorized) { editing = false; revoking = false; token = ''; code = '' }
-  const choose = () => {
-    error = ''; token = ''; code = ''; trusted = false
+  const choose = (value) => {
+    if (busy || active()) return
+    if (editing && provider === value) { cancel(); return }
+    error = ''; token = ''; code = ''; trusted = false; owner = ''; repository = ''; projectId = ''; instance = ''; group = '1'; scope = 'repository'; labels = ''
+    provider = value
     mode = containerAvailable() ? 'container' : 'native'
     context = contexts().includes(cap()?.docker_context) ? cap().docker_context : contexts().includes('default') ? 'default' : contexts()[0] ?? ''
-    editing = !editing
+    editing = true
   }
   const update = (id, value) => {
     if (machine.id === id) { $emit('replace', { ...machine, ci_runner: value }); $emit('refresh') }
@@ -49,14 +61,16 @@
     if (!ready() || active()) return
     const normalized = normalizeCode(code)
     if (!normalized) { error = 'Enter a fresh six-digit authenticator code.'; return }
-    if (!owner.trim() || (scope === 'repository' && !repository.trim()) || (scope === 'organization' && !(Number(group) > 0))) { error = 'Enter the GitHub scope and runner group.'; return }
-    if (!trusted || !token.trim()) { error = 'Confirm the trust boundary and enter your GitHub token.'; return }
+    if (provider === 'gitlab' && (!Number.isSafeInteger(Number(projectId)) || Number(projectId) <= 0)) { error = 'Enter a valid GitLab project ID.'; return }
+    if (provider === 'github' && (!owner.trim() || (scope === 'repository' && !repository.trim()) || (scope === 'organization' && !(Number(group) > 0)))) { error = 'Enter the GitHub scope and runner group.'; return }
+    if ((provider === 'gitea' || provider === 'forgejo') && (!instance.trim() || !owner.trim() || !repository.trim())) { error = 'Enter the HTTPS instance origin and private repository.'; return }
+    if (!trusted || !token.trim()) { error = 'Confirm the trust boundary and enter your provider access token.'; return }
     const id = machine.id
     busy = true
     try {
-      const target = scope === 'repository' ? { kind: 'repository', owner: owner.trim(), repository: repository.trim() } : { kind: 'organization', owner: owner.trim(), runner_group_id: Number(group) }
+      const target = provider === 'forgejo' ? { kind: 'forgejo_repository', instance: instance.trim(), owner: owner.trim(), repository: repository.trim() } : provider === 'gitea' ? { kind: 'gitea_repository', instance: instance.trim(), owner: owner.trim(), repository: repository.trim() } : provider === 'gitlab' ? { kind: 'gitlab_project', project_id: Number(projectId) } : scope === 'repository' ? { kind: 'repository', owner: owner.trim(), repository: repository.trim() } : { kind: 'organization', owner: owner.trim(), runner_group_id: Number(group) }
       const response = await api.enableCiRunner(id, { config: { scope: target, mode, labels: labels.split(',').map(s => s.trim()).filter(Boolean), docker_context: mode === 'container' ? context : null }, token: token.trim(), code: normalized, trusted_workflows: trusted })
-      if (machine.id === id) { update(id, response); editing = false; showToast('GitHub Actions runner activation requested.') }
+      if (machine.id === id) { update(id, response); editing = false; showToast('CI runner activation requested.') }
     } catch (failure) { if (machine.id === id) error = failure.message }
     finally { if (machine.id === id) { busy = false; token = ''; code = '' } }
   }
@@ -64,13 +78,13 @@
     if (disconnected || !authorized || !active() || busy) return
     const id = machine.id
     busy = true
-    try { update(id, await api.disableCiRunner(id)); showToast('Draining: no new JIT runner will be registered.') }
+    try { update(id, await api.disableCiRunner(id)); showToast('Draining: no additional runner will be registered.') }
     catch (failure) { showToast(failure.message, { tone: 'error' }) }
     finally { if (machine.id === id) busy = false }
   }
   const requestRevoke = async () => {
     const id = machine.id
-    const ok = await confirmDialog({ title: 'Revoke the current GitHub runner?', message: 'This immediately revokes the ephemeral GitHub registration and may interrupt its current job. Native processes may finish unwinding after SSH closes. Prefer Disable to let the current JIT slot finish.', confirmLabel: 'Revoke now' })
+    const ok = await confirmDialog({ title: 'Revoke the current CI runner?', message: 'This revokes the current registration and may interrupt its job. A native runner manager may finish unwinding after SSH closes. Prefer Disable to let the current slot finish.', confirmLabel: 'Revoke now' })
     if (ok && machine.id === id && !disconnected && authorized && active()) revoking = true
   }
   const revoke = async (value) => {
@@ -82,52 +96,70 @@
 </script>
 
 <section class="ci-panel" aria-label="CI runners">
-  <div class="ci-line">
-    <div class="ci-provider"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 .8a11.2 11.2 0 0 0-3.54 21.83c.56.1.76-.24.76-.54v-2.1c-3.14.67-3.8-1.32-3.8-1.32-.52-1.3-1.27-1.64-1.27-1.64-1.03-.7.08-.69.08-.69 1.14.08 1.74 1.17 1.74 1.17 1.02 1.74 2.67 1.24 3.32.95.1-.73.4-1.24.72-1.52-2.5-.29-5.13-1.25-5.13-5.6 0-1.24.45-2.26 1.17-3.05-.12-.29-.51-1.45.12-3.01 0 0 .95-.3 3.08 1.16a10.7 10.7 0 0 1 5.61 0c2.13-1.45 3.08-1.16 3.08-1.16.63 1.56.24 2.72.12 3.01.73.79 1.17 1.81 1.17 3.05 0 4.36-2.64 5.3-5.15 5.58.4.35.76 1.03.76 2.08v3.09c0 .3.2.65.78.54A11.2 11.2 0 0 0 12 .8Z"/></svg><span><b>CI Runners</b> <span class="provider">GitHub Actions</span></span></div>
-    <span class="ci-state" :class="disconnected ? 'off' : stateTones[view().state]">● {{ disconnected ? 'Unknown' : stateLabels[view().state] }}<span :if="view().mode"> · {{ view().mode }}</span></span>
-    <div class="ci-actions">
-      <button :if="!active()" type="button" class="btn btn-sm" :disabled="!ready() || busy" @click="choose">{{ editing ? 'Close' : 'Configure runner' }}</button>
-      <button :else type="button" class="btn btn-sm" :disabled="disconnected || !authorized || busy || !view().enabled" @click="drain">Disable</button>
-      <button :if="active() && view().state === 'draining'" type="button" class="btn btn-sm btn-ghost" :disabled="disconnected || !authorized || busy" @click="requestRevoke">Revoke now</button>
-    </div>
+  <div class="ci-heading"><h2>Runners</h2><small>One active provider per machine</small></div>
+  <div class="ci-cards">
+    <article :each="p in providers" :key="p.id" class="ci-card" :data-provider="p.id" :class.selected="editing && provider === p.id">
+      <header class="ci-provider"><svg :if="p.id === 'github'" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 .8a11.2 11.2 0 0 0-3.54 21.83c.56.1.76-.24.76-.54v-2.1c-3.14.67-3.8-1.32-3.8-1.32-.52-1.3-1.27-1.64-1.27-1.64-1.03-.7.08-.69.08-.69 1.14.08 1.74 1.17 1.74 1.17 1.02 1.74 2.67 1.24 3.32.95.1-.73.4-1.24.72-1.52-2.5-.29-5.13-1.25-5.13-5.6 0-1.24.45-2.26 1.17-3.05-.12-.29-.51-1.45.12-3.01 0 0 .95-.3 3.08 1.16a10.7 10.7 0 0 1 5.61 0c2.13-1.45 3.08-1.16 3.08-1.16.63 1.56.24 2.72.12 3.01.73.79 1.17 1.81 1.17 3.05 0 4.36-2.64 5.3-5.15 5.58.4.35.76 1.03.76 2.08v3.09c0 .3.2.65.78.54A11.2 11.2 0 0 0 12 .8Z"/></svg><svg :elseif="p.id === 'gitlab'" viewBox="0 0 24 24" aria-hidden="true"><path fill="#E24329" d="M12 22 2 14l3-12 4 9h6l4-9 3 12z"/><path fill="#FCA326" d="m12 22-3-11H2l0 3zm0 0 3-11h7v3z"/></svg><svg :elseif="p.id === 'gitea'" viewBox="0 0 24 24" aria-hidden="true"><path fill="#609926" d="M3 5h14v2h2a3.5 3.5 0 0 1 0 7h-3l-1 4H6L3 5zm14 4-.5 3H19a1.5 1.5 0 0 0 0-3z"/><path fill="none" stroke="white" stroke-width="1.3" stroke-linecap="round" d="m7 9 5 4m-5-4v5m5-1 1-3"/><circle cx="7" cy="9" r="1.3" fill="white"/><circle cx="7" cy="14" r="1.3" fill="white"/><circle cx="13" cy="10" r="1.3" fill="white"/></svg><svg :else viewBox="0 0 24 24" aria-hidden="true"><path d="M6 17V7h10M6 17l10-6" fill="none" stroke="#e98b29" stroke-width="2.5" stroke-linecap="round"/><circle cx="6" cy="7" r="3" fill="#e98b29"/><circle cx="6" cy="17" r="3" fill="#e98b29"/><circle cx="16" cy="7" r="3" fill="#e98b29"/><circle cx="16" cy="11" r="3" fill="#d4544e"/></svg><strong>{{p.name}}</strong></header>
+      <div class="ci-card-body">
+        <span class="ci-state" :class="stateTones[stateFor(p.id)]"><span class="lamp"></span>{{stateLabels[stateFor(p.id)]}}<small :if="currentProvider() === p.id && view().mode"> · {{view().mode}}</small></span>
+        <div class="ci-actions">
+          <button :if="currentProvider() !== p.id || !active()" type="button" class="btn btn-sm" :disabled="!ready() || busy || active() || !providerAvailable(p.id)" :aria-label="'Configure ' + p.name" @click="choose(p.id)">{{ !providerAvailable(p.id) ? 'Linux / Docker required' : editing && provider === p.id ? 'Close' : 'Configure' }}</button>
+          <button :else type="button" class="btn btn-sm" :aria-label="'Disable ' + p.name" :disabled="disconnected || !authorized || busy || !view().enabled" @click="drain">Disable</button>
+          <button :if="currentProvider() === p.id && active() && view().state === 'draining'" class="btn btn-sm btn-ghost" type="button" :disabled="disconnected || !authorized || busy" @click="requestRevoke">Revoke</button>
+        </div>
+      </div>
+    </article>
   </div>
   <p :if="view().message && !disconnected" class="ci-note">{{ view().message }}</p>
   <small :if="!authorized && !disconnected" class="ci-note">Sign in with a device to manage CI runners.</small>
   <form :if="editing && authorized && !disconnected" class="ci-form" @submit.prevent="enable">
+    <h3>Configure {{providerName(provider)}}</h3>
     <div class="ci-fields">
-      <label class="field"><span class="label">Scope</span><select class="field-input" :value="scope" @change="scope=$event.target.value"><option value="repository">Private repository</option><option value="organization">Restricted organization group</option></select></label>
-      <label class="field"><span class="label">GitHub owner</span><input class="field-input" autocomplete="off" required :value="owner" @input="owner=$event.target.value" placeholder="my-org" /></label>
-      <label :if="scope==='repository'" class="field"><span class="label">Repository</span><input class="field-input" autocomplete="off" required :value="repository" @input="repository=$event.target.value" placeholder="my-project" /></label>
-      <label :else class="field"><span class="label">Runner group ID</span><input class="field-input" type="number" min="1" required :value="group" @input="group=$event.target.value" /><small>Group must be restricted to selected private repositories.</small></label>
-      <label class="field"><span class="label">Execution</span><select class="field-input" :value="mode" @change="mode=$event.target.value"><option value="container" :disabled="!containerAvailable()">Linux container (default)</option><option value="native" :disabled="!nativeAvailable()">Native (dedicated SSH user)</option></select></label>
+      <label :if="provider==='gitea' || provider==='forgejo'" class="field"><span class="label">{{provider==='forgejo' ? 'Forgejo' : 'Gitea'}} instance (HTTPS)</span><input class="field-input" type="url" autocomplete="off" required :value="instance" @input="instance=$event.target.value" placeholder="https://git.example.com" /><small>Trusted instance origin, no subpath.</small></label>
+      <label :if="provider==='gitlab'" class="field"><span class="label">Private project ID</span><input class="field-input" type="number" min="1" step="1" required :value="projectId" @input="projectId=$event.target.value" placeholder="12345678" /><small>From the GitLab project overview.</small></label>
+      <label :if="provider==='github'" class="field"><span class="label">Scope</span><select class="field-input" :value="scope" @change="scope=$event.target.value"><option value="repository">Private repository</option><option value="organization">Restricted organization group</option></select></label>
+      <label :if="provider!=='gitlab'" class="field"><span class="label">{{provider==='forgejo' ? 'Forgejo owner' : provider==='gitea' ? 'Gitea owner' : 'GitHub owner'}}</span><input class="field-input" autocomplete="off" required :value="owner" @input="owner=$event.target.value" placeholder="my-org" /></label>
+      <label :if="provider==='gitea' || provider==='forgejo' || (provider==='github' && scope==='repository')" class="field"><span class="label">Repository</span><input class="field-input" autocomplete="off" required :value="repository" @input="repository=$event.target.value" placeholder="my-project" /></label>
+      <label :if="provider==='github' && scope==='organization'" class="field"><span class="label">Runner group ID</span><input class="field-input" type="number" min="1" required :value="group" @input="group=$event.target.value" /><small>Group must be restricted to selected private repositories.</small></label>
+      <label class="field"><span class="label">Execution</span><select class="field-input" :value="mode" @change="mode=$event.target.value"><option value="container" :disabled="!containerAvailable()">Linux container (default)</option><option value="native" :disabled="!nativeAllowed()">Native (dedicated SSH user)</option></select></label>
       <label :if="mode==='container'" class="field"><span class="label">Local Docker context</span><select class="field-input" :value="context" @change="context=$event.target.value"><option :each="ctx in contexts()" :key="ctx" :value="ctx">{{ctx}}</option></select></label>
-      <label class="field"><span class="label">Extra labels</span><input class="field-input" autocomplete="off" :value="labels" @input="labels=$event.target.value" placeholder="build, test" /><small>Includes self-hosted, lan-c0d3r, lan-c0d3r-{{machine.id}}, OS and architecture.</small></label>
-      <label class="field"><span class="label">GitHub access token</span><input class="field-input" type="password" autocomplete="off" required :value="token" @input="token=$event.target.value" /><small>Scoped runner-management token. Stored only in gateway memory.</small></label>
+      <label class="field"><span class="label">{{ provider==='gitlab' ? 'Extra tags' : 'Extra labels' }}</span><input class="field-input" autocomplete="off" :value="labels" @input="labels=$event.target.value" placeholder="build, test" /><small>Includes {{ provider === 'github' ? 'self-hosted, ' : '' }}lan-c0d3r, lan-c0d3r-{{machine.id}}, OS and architecture.</small></label>
+      <label class="field"><span class="label">{{ provider==='forgejo' ? 'Forgejo access token' : provider==='gitea' ? 'Gitea access token' : provider==='gitlab' ? 'GitLab access token' : 'GitHub access token' }}</span><input class="field-input" type="password" autocomplete="off" required :value="token" @input="token=$event.target.value" /><small>Scoped runner-management token. Stored only in gateway memory.</small></label>
       <label class="field"><span class="label">Authenticator code</span><input class="field-input" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="9" required :value="code" @input="code=$event.target.value" placeholder="000 000" /></label>
     </div>
-    <p class="ci-note">Use a <a href="https://docs.github.com/en/rest/actions/self-hosted-runners" target="_blank" rel="noopener noreferrer">scoped GitHub token</a> (repository Administration: write or organization Self-hosted runners: write). Re-enter the token after a restart.</p>
-    <p :if="mode==='container'" class="ci-note">Pulls the official GitHub Actions runner image. Each job gets a new unprivileged container without host mounts or a Docker socket; Docker-in-Docker and container actions are not enabled. The machine must already have a running local Docker context.</p>
-    <div :else class="ci-note"><p>Native jobs run as the SSH user. Use a dedicated non-administrator account with no personal files or credentials. Download and unpack the <a href="https://github.com/actions/runner/releases/latest" target="_blank" rel="noopener noreferrer">official runner archive</a>, without configuring it, into the following template directory. Each job gets its own fresh copy.</p><code>{{ cap()?.os === 'windows' ? '%LOCALAPPDATA%\\lan-c0d3r\\ci\\github-template' : '~/.local/share/lan-c0d3r/ci/github-template' }}</code></div>
+    <p :if="provider==='github'" class="ci-note">Use a <a href="https://docs.github.com/en/rest/actions/self-hosted-runners" target="_blank" rel="noopener noreferrer">scoped GitHub token</a> (repository Administration: write or organization Self-hosted runners: write). Re-enter the token after a restart.</p>
+    <p :if="provider==='github' && mode==='container'" class="ci-note">Pulls the official GitHub Actions runner image. Each job gets a new unprivileged container without host mounts or a Docker socket; Docker-in-Docker and container actions are not enabled. The machine must already have a running local Docker context.</p>
+    <div :if="provider==='github' && mode==='native'" class="ci-note"><p>Native jobs run as the SSH user. Use a dedicated non-administrator account with no personal files or credentials. Download and unpack the <a href="https://github.com/actions/runner/releases/latest" target="_blank" rel="noopener noreferrer">official runner archive</a>, without configuring it, into the following template directory. Each job gets its own fresh copy.</p><code>{{ cap()?.os === 'windows' ? '%LOCALAPPDATA%\\lan-c0d3r\\ci\\github-template' : '~/.local/share/lan-c0d3r/ci/github-template' }}</code></div>
+    <div :if="provider==='gitlab'" class="ci-note"><p>Use an expiring access token with <code>read_api</code>, <code>create_runner</code> and <code>manage_runner</code> for a private project you own. Re-enter it after a restart. Jobs must be tagged and use protected refs. The official <a href="https://docs.gitlab.com/runner/install/" target="_blank" rel="noopener noreferrer">GitLab Runner</a> (17.1 or later) must be prepared manually under a dedicated non-administrator SSH account:</p><code>{{ cap()?.os === 'windows' ? '%LOCALAPPDATA%\\lan-c0d3r\\ci\\gitlab-template\\gitlab-runner.exe' : '~/.local/share/lan-c0d3r/ci/gitlab-template/gitlab-runner' }}</code><p>{{ mode==='container' ? 'Jobs run in unprivileged Docker containers, without host mounts or a Docker socket. The runner manager uses your selected local Docker context.' : 'Native jobs execute as the dedicated SSH user and can access that account’s files and credentials. Use only a trusted, disposable account.' }}</p><p :if="!nativeAvailable()" class="notice error">GitLab requires a dedicated non-administrator SSH user in either mode.</p></div>
+    <div :if="provider==='gitea'" class="ci-note"><p>Use a trusted Gitea instance with valid HTTPS and Gitea 1.26+ repository runner API. Enter a repository-scoped access token with repository administrator permission. Only private repositories and ephemeral one-job runners are supported. Prepare <a href="https://docs.gitea.com/runner/installation/binary/" target="_blank" rel="noopener noreferrer">Gitea Runner 5.x</a> manually under a dedicated non-administrator SSH account:</p><code>{{ cap()?.os === 'windows' ? '%LOCALAPPDATA%\\lan-c0d3r\\ci\\gitea-template\\gitea-runner.exe' : '~/.local/share/lan-c0d3r/ci/gitea-template/gitea-runner' }}</code><p>{{ mode==='container' ? 'Jobs use the selected local Docker daemon without privileged mode, host mounts or a Docker socket inside jobs.' : 'Native jobs execute as the dedicated SSH user. Use only a trusted, disposable account.' }}</p><p :if="!nativeAvailable()" class="notice error">Gitea requires a dedicated non-administrator SSH user.</p></div>
+    <div :if="provider==='forgejo'" class="ci-note"><p>Use your trusted Forgejo HTTPS origin and an expiring access token scoped to this private repository with <code>write:repository</code>. Requires the modern runner registration and job-handle API (Forgejo 15+ with job handles; current release recommended). The gateway creates an ephemeral runner only when a matching job is queued.</p><p :if="mode==='container'">The official Forgejo Runner 13 image runs in the selected Linux Docker context. The manager uses the daemon socket, but jobs receive no socket or host mounts. No native Forgejo binary needed on macOS.</p><div :else><p>Native mode is officially supported on Linux only. Prepare the <a href="https://forgejo.org/docs/latest/admin/actions/installation/binary/" target="_blank" rel="noopener noreferrer">official Forgejo Runner 13.x binary</a> under the dedicated SSH account:</p><code>~/.local/share/lan-c0d3r/ci/forgejo-template/forgejo-runner</code></div><p :if="!nativeAvailable()" class="notice error">Forgejo requires a dedicated non-administrator SSH account.</p></div>
     <label class="ci-trust"><input type="checkbox" :checked="trusted" @change="trusted=$event.target.checked" /> I trust the workflows in this private scope and will use a dedicated account or isolated container. A runner executes repository code on this machine.</label>
     <p :if="error" class="notice error" role="alert">{{error}}</p>
-    <div class="ci-form-actions"><button type="button" class="btn btn-ghost" :disabled="busy" @click="cancel">Cancel</button><button type="submit" class="btn btn-primary" :disabled="busy || !trusted || !ready() || (mode === 'container' ? !containerAvailable() : !nativeAvailable())">{{busy ? 'Enabling…' : 'Enable runner'}}</button></div>
+    <div class="ci-form-actions"><button type="button" class="btn btn-ghost" :disabled="busy" @click="cancel">Cancel</button><button type="submit" class="btn btn-primary" :disabled="busy || !trusted || !ready() || (provider!=='github' && !nativeAvailable()) || (mode === 'container' ? !containerAvailable() : !nativeAllowed())">{{busy ? 'Enabling…' : 'Enable runner'}}</button></div>
   </form>
   <CodeModal :if="revoking" title="Revoke the CI runner" message="This may interrupt a job. Enter a fresh authenticator code." button="Revoke now" :submit="revoke" @close="revoking=false" />
 </section>
 
 <style scoped>
-.ci-panel { border:1px solid var(--border); border-radius: .65rem; padding:.6rem .75rem; margin:.6rem 0; background:var(--surface); }
-.ci-line { display:flex; align-items:center; flex-wrap:wrap; gap:.65rem; }
-.ci-provider { display:flex; align-items:center; gap:.45rem; color:var(--ink); font-size:.85rem; }
-.ci-provider svg { width:1.15rem; height:1.15rem; }
-.provider,.ci-note { color:var(--ink-2); font-size:.8rem; }
-.ci-state { font-size:.78rem; padding:.24rem .5rem; border-radius:1rem; border:1px solid var(--border); background:var(--surface-subtle); }
-.ci-state.ok { color:var(--ok); background:var(--ok-soft); }.ci-state.warn {color:var(--warn); background:var(--warn-soft);}.ci-state.bad {color:var(--bad); background:var(--bad-soft);}.ci-state.off {color:var(--ink-3);}
-.ci-actions { margin-inline-start:auto; display:flex; gap:.35rem; }
-.ci-note { margin:.4rem 0 0; line-height:1.45; }.ci-note code { overflow-wrap:anywhere; }
-.ci-form { border-top:1px solid var(--border); margin-top:.7rem; padding-top:.7rem; }
-.ci-fields {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr)); gap:.65rem; }
-.ci-fields .field { min-width:0; }.ci-fields .field-input {width:100%; min-width:0;}
-.ci-trust { display:flex; align-items:flex-start; gap:.5rem; font-size:.82rem; margin:.75rem 0; color:var(--ink); }
-.ci-trust input { flex:none; margin-top:.2rem; }.ci-form-actions { display:flex; justify-content:flex-end; gap:.5rem; }
+.ci-panel { container-type:inline-size; margin:1rem 0 0; }
+.ci-heading { display:flex; align-items:center; justify-content:space-between; gap:.625rem; margin-bottom:.625rem; }
+.ci-heading h2 { font-size:1rem; margin:0; }.ci-heading small {color:var(--ink-3); font-size:.75rem;}
+.ci-cards {display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:.75rem; align-items:stretch;}
+@container (width < 50rem) {.ci-cards {grid-template-columns:repeat(2,minmax(0,1fr));}}
+@container (width < 32rem) {.ci-cards {grid-template-columns:minmax(0,1fr);}.ci-placeholder {display:none!important;}}
+.ci-card { --accent:var(--indigo); min-width:0; border:1px solid var(--border); border-radius:var(--radius-lg); box-shadow:0 2px 4px #0f172a0b; background:var(--surface); overflow:hidden; }
+.ci-card[data-provider="github"] {--accent:light-dark(#334155,#cbd5e1);}.ci-card[data-provider="gitlab"] {--accent:light-dark(#c45227,#ff9266);}.ci-card[data-provider="gitea"] {--accent:light-dark(#497f23,#9bd46d);}.ci-card[data-provider="forgejo"] {--accent:light-dark(#d2762b,#ffc081);}
+.ci-card.selected {outline:1px solid var(--accent);border-color:var(--accent);}
+.ci-provider {display:flex; align-items:center; gap:.625rem; min-width:0; padding:.55rem .75rem; background:color-mix(in srgb,var(--accent) 5%,var(--surface)); border-bottom:1px solid color-mix(in srgb,var(--border) 60%,transparent);color:var(--ink);font-size:.875rem;}
+.ci-provider svg {width:1.25rem;height:1.25rem;flex:none;color:var(--accent);}.ci-provider strong {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.ci-card-body {display:flex;flex-direction:column;justify-content:space-between;gap:.45rem;min-height:4.7rem;padding:.65rem .75rem;}
+.ci-state {display:flex;align-items:center;gap:.35rem;font-size:.78rem;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}.ci-state small{font-size:.7rem;}
+.ci-state .lamp{width:.5rem;height:.5rem;border-radius:50%;background:var(--ink-3);flex:none;}.ci-state.ok{color:var(--ok);}.ci-state.ok .lamp{background:var(--ok);}.ci-state.warn{color:var(--warn);}.ci-state.warn .lamp{background:var(--warn);}.ci-state.bad{color:var(--bad);}.ci-state.bad .lamp{background:var(--bad);}
+.ci-actions {display:flex;gap:.3rem;flex-wrap:wrap;}.ci-actions .btn{font-size:.75rem;}
+.ci-placeholder{display:grid;place-items:center;min-height:7rem;border:1px dashed var(--border);border-radius:var(--radius-lg);color:var(--ink-3);font-size:.75rem;}
+.ci-note {color:var(--ink-2);font-size:.8rem;margin:.5rem 0 0;line-height:1.45;}.ci-note code {overflow-wrap:anywhere;}
+.ci-form {border:1px solid var(--border);border-radius:var(--radius-lg);margin-top:.75rem;padding:.75rem;background:var(--surface);}.ci-form h3{margin:0 0 .75rem;font-size:.9rem;}
+.ci-fields {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:.65rem;}
+.ci-fields .field {min-width:0;}.ci-fields .field-input {width:100%;min-width:0;}
+.ci-trust {display:flex;align-items:flex-start;gap:.5rem;font-size:.82rem;margin:.75rem 0;color:var(--ink);}.ci-trust input {flex:none;margin-top:.2rem;}.ci-form-actions {display:flex;justify-content:flex-end;gap:.5rem;}
 </style>

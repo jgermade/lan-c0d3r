@@ -164,3 +164,40 @@ it("sends the CI credential only with the explicit enable request", async () => 
   expect(requests[1].input).toBe("/api/machines/7/ci/disable")
   expect(requests[1].body).toBeUndefined()
 })
+
+it("reports GitLab independently of GitHub and rejects unknown providers", () => {
+  const runner = { state: "running_job", enabled: true, mode: "container", provider: "gitlab", name: "lan-c0d3r-1-test", message: null }
+  expect(parseMachine(machineJson({ ci_runner: runner })).ci_runner).toEqual(runner)
+  expect(() => parseMachine(machineJson({ ci_runner: { ...runner, provider: "unknown" } }))).toThrow()
+})
+
+it("uses a private numeric project scope for GitLab activation", async () => {
+  const requests: string[] = []
+  const api = createApi(async (_input, init) => {
+    requests.push(String(init?.body))
+    return jsonResponse({ state: "starting", enabled: true, mode: "container", provider: "gitlab", name: null, message: null })
+  })
+  const result = await api.enableCiRunner(7, { config: { scope: { kind: "gitlab_project", project_id: 42 }, mode: "container", labels: [], docker_context: "default" }, token: "fake_gitlab_token", code: "123456", trusted_workflows: true })
+  expect(result.provider).toBe("gitlab")
+  expect(JSON.parse(requests[0]).config.scope).toEqual({ kind: "gitlab_project", project_id: 42 })
+})
+
+it("reports Gitea and passes the explicit instance only on activation", async () => {
+  const runner = { state: "starting", enabled: true, mode: "container", provider: "gitea", name: null, message: null }
+  expect(parseMachine(machineJson({ ci_runner: runner })).ci_runner).toEqual(runner)
+  const seen: string[] = []
+  const api = createApi(async (_input, init) => { seen.push(String(init?.body)); return jsonResponse(runner) })
+  const config = { scope: { kind: "gitea_repository" as const, instance: "https://git.example.test", owner: "owner", repository: "private" }, mode: "container" as const, labels: [], docker_context: "default" }
+  await api.enableCiRunner(7,{ config, token: "fake_token_only", code: "123456", trusted_workflows: true })
+  expect(JSON.parse(seen[0]).config).toEqual(config)
+})
+
+it("reports Forgejo and passes a private repository scope",async()=>{
+  const runner={ state:"idle",enabled:true,mode:"container",provider:"forgejo",name:null,message:"Waiting for a matching Forgejo job" }
+  expect(parseMachine(machineJson({ci_runner:runner})).ci_runner).toEqual(runner)
+  const seen:string[]=[]
+  const api=createApi(async(_input,init)=>{seen.push(String(init?.body));return jsonResponse(runner)})
+  const config={scope:{kind:"forgejo_repository" as const,instance:"https://git.example.test",owner:"owner",repository:"private"},mode:"container" as const,labels:[],docker_context:"default"}
+  await api.enableCiRunner(7,{config,token:"fake_token_only",code:"123456",trusted_workflows:true})
+  expect(JSON.parse(seen[0]).config).toEqual(config)
+})

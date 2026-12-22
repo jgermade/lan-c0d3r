@@ -263,7 +263,14 @@ is released.
   JIT one-job slots with a fresh container or dedicated native template.
 - Trusted private scopes, scoped in-memory credentials, pinned SSH, fresh TOTP,
   no host Docker socket or mounts.
-- Later: provider adapters (GitLab, Buildkite), queue-based WoL and suspension.
+- GitLab CI: private gitlab.com project, protected/tagged one-job slots, Docker
+  and dedicated native execution; pause then drain.
+- Gitea Actions: private repository on an explicit HTTPS instance, ephemeral
+  Docker/native runners; four-column provider panel like Sessions.
+- Forgejo Actions: private HTTPS repository, queue/handle-targeted ephemeral
+  dispatch, official manager image or Linux native binary; fills fourth card.
+- Later: self-managed GitLab instances, other providers (Buildkite), queue-based
+  WoL and suspension.
 
 **Done when** configuration, lifecycle and security checks pass in tests, and
 a trusted private workflow runs on a registered real machine in each mode.
@@ -297,7 +304,10 @@ gantt
     Kiri through DockerCompatible      :j1, after i1, 3d
     section M14 CI runners
     GitHub JIT integration and UI     :ci1, 2026-12-22, 2d
-    Real hardware check and other CI  :ci2, after ci1, 3d
+    GitLab project integration        :ci2, after ci1, 2d
+    Gitea and provider cards           :ci3, after ci2, 2d
+    Forgejo queue integration          :ci4, after ci3, 2d
+    Real hardware checks and other CI :ci5, after ci4, 3d
     section M10 Hardening
     Benchmarks on the Mac mini M4      :k1, after j1, 2d
     Egress limits and audit log        :k2, after k1, 3d

@@ -675,11 +675,11 @@ on the LAN interface):
 - **Wayland (wlroots):** `wayvnc 127.0.0.1 5900`.
 - **X11:** `x11vnc -localhost -rfbport 5900 -usepw -forever`.
 
-## Optional GitHub Actions CI runner
+## Optional CI runners
 
 A registered and SSH-verified machine can also run trusted private GitHub Actions
-workflows. Enable it from the separate **CI Runners** section on the machine card.
-Container mode uses the official runner image and a local Docker context; native
-mode requires a dedicated non-administrator account and an unpacked official
-runner template. See [CI runner setup and safety](ci-runners.md) for the token,
+or GitLab CI, Gitea Actions or Forgejo Actions workflows. Enable it from the separate **Runners** section on the machine card.
+GitHub container mode uses the official runner image and a local Docker context;
+GitLab and Gitea use manually prepared official runner binaries with their Docker executors; Forgejo uses the official runner image in a Linux Docker context or a manually prepared Linux binary.
+Native mode requires a dedicated non-administrator account and the official runner. See [CI runner setup and safety](ci-runners.md) for the token,
 labels, isolation and drain behavior. This is separate from coding-agent sessions.
