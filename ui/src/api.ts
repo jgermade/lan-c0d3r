@@ -172,11 +172,41 @@ export interface CiRunnerView {
 }
 export interface CiRunnerRequest {
   config: { scope: CiRunnerScope; mode: CiRunnerMode; labels: string[]; docker_context: string | null }
-  token: string
+  token?: string
+  application?: boolean
   code: string
   trusted_workflows: boolean
 }
 
+export interface CiIntegration { provider: CiRunnerProvider; connected: boolean; prepared?: boolean; instance: string | null; accounts: string[]; issuer?: string | null; subject?: string | null }
+export interface CiRepository { owner: string; repository: string; project_id: number | null; full_name: string }
+export interface IntegrationStart { provider: CiRunnerProvider; instance?: string; client_id?: string; client_secret?: string; public_app?: boolean; code: string }
+export interface IntegrationFinish { state: string; code?: string; installation_id?: number }
+export interface IntegrationRedirect { url?: string; manifest?: Record<string, unknown>; connected?: boolean; forgejo_setup?: boolean }
+export function parseIntegrations(value: unknown): CiIntegration[] {
+  if (!Array.isArray(value)) fail("invalid integrations")
+  return value.map(item=>{
+    if (!isObject(item) || !["github","gitlab","gitea","forgejo"].includes(String(item.provider)) || !isBoolean(item.connected) || !orNull(isString)(item.instance) || !isStringList(item.accounts)) fail("invalid integration")
+    return {provider:item.provider as CiRunnerProvider,connected:item.connected,prepared:item.prepared===true,instance:item.instance,accounts:item.accounts,issuer:orNull(isString)(item.issuer)?item.issuer:null,subject:orNull(isString)(item.subject)?item.subject:null}
+  })
+}
+export function parseCiRepositories(value: unknown): CiRepository[] {
+  if (!Array.isArray(value)) fail("invalid repositories")
+  return value.map(item=>{
+    if (!isObject(item) || !isString(item.owner) || !isString(item.repository) || !isString(item.full_name) || !orNull(isNumber)(item.project_id)) fail("invalid repository")
+    return {owner:item.owner,repository:item.repository,full_name:item.full_name,project_id:item.project_id}
+  })
+}
+export function parseIntegrationRedirect(value: unknown): IntegrationRedirect {
+  if (!isObject(value)) fail("invalid authorization")
+  if (value.connected === true) return {connected:true}
+  if (value.forgejo_setup === true) return {forgejo_setup:true}
+  if (!isString(value.url)) fail("invalid authorization URL")
+  const url = new URL(value.url)
+  if (url.protocol !== "https:" || url.username || url.password) fail("invalid authorization origin")
+  if (value.manifest !== undefined && (!isObject(value.manifest) || url.origin !== "https://github.com" || url.pathname !== "/settings/apps/new")) fail("invalid GitHub App manifest")
+  return {url:url.href, manifest:isObject(value.manifest)?value.manifest:undefined}
+}
 export interface Machine {
   id: number
   name: string
@@ -927,6 +957,12 @@ export interface Api {
   health(): Promise<Health>
   listMachines(): Promise<Machine[]>
   getMachine(id: number): Promise<Machine>
+  listIntegrations(): Promise<CiIntegration[]>
+  startIntegration(input: IntegrationStart): Promise<IntegrationRedirect>
+  completeForgejo(audience: string, code: string): Promise<IntegrationRedirect>
+  finishIntegration(input: IntegrationFinish): Promise<IntegrationRedirect>
+  disconnectIntegration(provider: CiRunnerProvider, code: string): Promise<IntegrationRedirect>
+  integrationRepositories(provider: CiRunnerProvider): Promise<CiRepository[]>
   enableCiRunner(id: number, input: CiRunnerRequest): Promise<CiRunnerView>
   disableCiRunner(id: number): Promise<CiRunnerView>
   revokeCiRunner(id: number, code: string): Promise<CiRunnerView>
@@ -1074,6 +1110,12 @@ export function createApi(rawFetch: Fetch = browserFetch): Api {
     health: () => call("GET", "/api/health", parseHealth),
     listMachines: () => call("GET", "/api/machines", parseMachines),
     getMachine: (id) => call("GET", machine(id), parseMachine),
+    listIntegrations: () => call("GET","/api/integrations",parseIntegrations),
+    startIntegration: input => call("POST","/api/integrations/start",parseIntegrationRedirect,input),
+    completeForgejo: (audience,code) => call("POST","/api/integrations/forgejo/complete",parseIntegrationRedirect,{audience,code}),
+    finishIntegration: input => call("POST","/api/integrations/finish",parseIntegrationRedirect,input),
+    disconnectIntegration: (provider,code) => call("POST",`/api/integrations/${provider}/disconnect`, value => value as IntegrationRedirect, {code}),
+    integrationRepositories: provider => call("GET",`/api/integrations/${provider}/repositories`,parseCiRepositories),
     enableCiRunner: (id, input) => call("POST", `${machine(id)}/ci`, parseCiRunner, input),
     disableCiRunner: id => call("POST", `${machine(id)}/ci/disable`, parseCiRunner),
     revokeCiRunner: (id, code) => call("POST", `${machine(id)}/ci/revoke`, parseCiRunner, { code }),

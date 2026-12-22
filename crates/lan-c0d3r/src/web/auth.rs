@@ -61,6 +61,9 @@ pub struct Gate {
 
 fn is_public(path: &str) -> bool {
     path == "/api/health"
+        // Only the issuer metadata and public verification key; never JWT minting.
+        || path == "/api/integrations/forgejo/.well-known/openid-configuration"
+        || path == "/api/integrations/forgejo/.well-known/jwks.json"
         || path == "/api/auth"
         || path.starts_with("/api/auth/")
         // The tunnel self-check: it must get through without a cookie, and

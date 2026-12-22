@@ -54,6 +54,8 @@ pub struct TestApp {
     pub tunnel: Tunnel,
     /// The TOTP secret, once set up.
     pub secret: Option<Vec<u8>>,
+    /// Exact TOTP code accepted during the fixture's initial setup.
+    pub setup_code: Option<String>,
     /// The value of the client's device cookie, once signed in.
     pub cookie: Option<String>,
 }
@@ -103,6 +105,7 @@ async fn sign_in(mut app: TestApp) -> TestApp {
         .build()
         .unwrap();
     app.secret = Some(secret);
+    app.setup_code = Some(code);
     app.cookie = Some(signed_in.cookie);
     app
 }
@@ -147,6 +150,7 @@ async fn serve(db: Db, https: Option<Https>, host_socket: Option<&std::path::Pat
         auth,
         tunnel,
         secret: None,
+        setup_code: None,
         cookie: None,
     }
 }

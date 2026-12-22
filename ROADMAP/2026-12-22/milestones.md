@@ -269,6 +269,11 @@ is released.
   Docker/native runners; four-column provider panel like Sessions.
 - Forgejo Actions: private HTTPS repository, queue/handle-targeted ephemeral
   dispatch, official manager image or Linux native binary; fills fourth card.
+- Application-based authentication: GitHub App Manifest and verified
+  installations, GitLab and Gitea scoped OAuth/PKCE, Forgejo 16+ Authorized
+  Integrations with short-lived JWTs and a public verification key. Retain the
+  manual scoped access token alternative. Verify live provider authorization,
+  refresh, registration, drain and revoke on the test hardware.
 - Later: self-managed GitLab instances, other providers (Buildkite), queue-based
   WoL and suspension.
 

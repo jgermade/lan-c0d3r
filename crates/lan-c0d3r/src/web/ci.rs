@@ -16,7 +16,10 @@ use crate::ci::{Config, View};
 #[serde(deny_unknown_fields)]
 pub(super) struct Enable {
     config: Config,
-    token: String,
+    #[serde(default)]
+    token: Option<String>,
+    #[serde(default)]
+    application: bool,
     code: String,
     trusted_workflows: bool,
 }
@@ -79,14 +82,35 @@ pub(super) async fn enable(
             message: "Set up and verify machine SSH first.".into(),
         });
     }
+    if input.application == input.token.is_some() {
+        return Err(ApiError::BadRequest {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            message: "Choose a connected application or enter one manual access token.".into(),
+        });
+    }
     state.auth.verify_code(&input.code).await?;
-    let view = state
-        .ci
-        .start(state.access.clone(), machine, input.config, input.token)
-        .map_err(|message| ApiError::Conflict {
-            field: None,
-            message,
-        })?;
+    let result = if input.application {
+        state
+            .ci
+            .start_application(
+                state.access.clone(),
+                machine,
+                input.config,
+                state.integrations.clone(),
+            )
+            .await
+    } else {
+        state.ci.start(
+            state.access.clone(),
+            machine,
+            input.config,
+            input.token.unwrap_or_default(),
+        )
+    };
+    let view = result.map_err(|message| ApiError::Conflict {
+        field: None,
+        message,
+    })?;
     Ok((StatusCode::ACCEPTED, Json(view)))
 }
 

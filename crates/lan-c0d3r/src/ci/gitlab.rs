@@ -1,5 +1,5 @@
 //! GitLab.com project runners. Never send the management credential to SSH.
-use super::{API_TIMEOUT, Config, Jit, MAX_API_BODY, Mode, RemoteRunner, Result, sh};
+use super::{API_TIMEOUT, Config, Credential, Jit, MAX_API_BODY, Mode, RemoteRunner, Result, sh};
 use crate::{detect::Capabilities, remote::RemoteCommand, ssh::Session};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -8,18 +8,12 @@ pub(super) struct Gitlab {
     client: reqwest::Client,
     base: String,
     project: u64,
-    token: String,
+    token: Credential,
 }
 
 impl Gitlab {
-    pub(super) fn new(project: u64, token: String) -> Result<Self> {
-        if project == 0
-            || token.len() < 12
-            || token.len() > 512
-            || !token
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-        {
+    pub(super) fn new(project: u64, token: Credential) -> Result<Self> {
+        if project == 0 || !token.valid_manual(true) {
             return Err("Enter a GitLab project ID and scoped access token.".into());
         }
         crate::tunnel::https::install_crypto_provider();
@@ -46,13 +40,16 @@ impl Gitlab {
         path: &str,
         body: Option<Value>,
     ) -> Result<Option<Value>> {
-        let mut credential = reqwest::header::HeaderValue::from_str(&self.token)
-            .map_err(|_| "Invalid GitLab access token.")?;
-        credential.set_sensitive(true);
-        let mut req = self
-            .client
-            .request(method, format!("{}{path}", self.base))
-            .header("PRIVATE-TOKEN", credential);
+        let value = self.token.value().await?;
+        let mut req = self.client.request(method, format!("{}{path}", self.base));
+        if self.token.application() {
+            req = req.bearer_auth(value);
+        } else {
+            let mut credential = reqwest::header::HeaderValue::from_str(&value)
+                .map_err(|_| "Invalid GitLab access token.")?;
+            credential.set_sensitive(true);
+            req = req.header("PRIVATE-TOKEN", credential);
+        }
         if let Some(body) = body {
             req = req
                 .header("Content-Type", "application/json")

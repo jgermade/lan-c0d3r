@@ -1,8 +1,8 @@
 //! Repository-scoped Gitea Actions runners. The authenticated operator supplies
 //! one HTTPS instance origin. No provider-returned URLs are ever followed.
 use super::{
-    API_TIMEOUT, Config, Control, MAX_API_BODY, Manager, Mode, RUN_TIMEOUT, Result, State,
-    architecture, labels, sh, validate_target,
+    API_TIMEOUT, Config, Control, Credential, MAX_API_BODY, Manager, Mode, RUN_TIMEOUT, Result,
+    State, architecture, labels, sh, validate_target,
 };
 use crate::{
     access::Access, detect::Capabilities, machines::Machine, remote::RemoteCommand, ssh::Session,
@@ -85,14 +85,14 @@ fn allowed_ip(ip: IpAddr) -> bool {
 pub(super) struct Gitea {
     origin: reqwest::Url,
     prefix: String,
-    token: String,
+    token: Credential,
 }
 
 pub(super) struct Api {
     client: reqwest::Client,
     pub(super) base: String,
     prefix: String,
-    token: String,
+    token: Credential,
 }
 
 #[derive(Deserialize)]
@@ -106,15 +106,11 @@ struct Slot {
 }
 
 impl Gitea {
-    pub(super) fn new(instance: &str, owner: &str, repo: &str, token: String) -> Result<Self> {
+    pub(super) fn new(instance: &str, owner: &str, repo: &str, token: Credential) -> Result<Self> {
         let origin = origin(instance)?;
         if !super::identifier(owner, 100)
             || !super::identifier(repo, 100)
-            || token.len() < 12
-            || token.len() > 512
-            || !token
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            || !token.valid_manual(true)
         {
             return Err("Enter a private owner/repository and repository management token.".into());
         }
@@ -126,37 +122,7 @@ impl Gitea {
     }
 
     pub(super) async fn connect(&self) -> Result<Api> {
-        let host = self
-            .origin
-            .host_str()
-            .ok_or("Missing CI instance host.")?
-            .trim_matches(['[', ']']);
-        let port = self
-            .origin
-            .port_or_known_default()
-            .ok_or("Missing CI instance port.")?;
-        // Resolve once; pin DNS for this activation and never follow redirects.
-        // Explicit private LAN addresses are supported; special/metadata ranges are not.
-        let addresses: Vec<SocketAddr> =
-            tokio::time::timeout(API_TIMEOUT, tokio::net::lookup_host((host, port)))
-                .await
-                .map_err(|_| "CI instance DNS timed out.")?
-                .map_err(|_| "Could not resolve CI instance host.")?
-                .collect();
-        if addresses.is_empty() || addresses.iter().any(|a| !allowed_ip(a.ip())) {
-            return Err("CI instance host resolved to a prohibited address.".into());
-        }
-        crate::tunnel::https::install_crypto_provider();
-        let client = reqwest::Client::builder()
-            .https_only(true)
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .resolve_to_addrs(host, &addresses)
-            .connect_timeout(Duration::from_secs(5))
-            .timeout(API_TIMEOUT)
-            .user_agent(concat!("lan-c0d3r/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(|_| "Could not initialize the CI instance API client.")?;
+        let client = pinned_client(&self.origin).await?;
         Ok(Api {
             client,
             base: self.origin.as_str().trim_end_matches('/').into(),
@@ -164,6 +130,39 @@ impl Gitea {
             token: self.token.clone(),
         })
     }
+}
+
+pub(super) async fn pinned_client(origin: &reqwest::Url) -> Result<reqwest::Client> {
+    let host = origin
+        .host_str()
+        .ok_or("Missing CI instance host.")?
+        .trim_matches(['[', ']']);
+    let port = origin
+        .port_or_known_default()
+        .ok_or("Missing CI instance port.")?;
+    // Resolve once; pin DNS for this activation and never follow redirects.
+    // Explicit private LAN addresses are supported; special/metadata ranges are not.
+    let addresses: Vec<SocketAddr> =
+        tokio::time::timeout(API_TIMEOUT, tokio::net::lookup_host((host, port)))
+            .await
+            .map_err(|_| "CI instance DNS timed out.")?
+            .map_err(|_| "Could not resolve CI instance host.")?
+            .collect();
+    if addresses.is_empty() || addresses.iter().any(|a| !allowed_ip(a.ip())) {
+        return Err("CI instance host resolved to a prohibited address.".into());
+    }
+    crate::tunnel::https::install_crypto_provider();
+    let client = reqwest::Client::builder()
+        .https_only(true)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve_to_addrs(host, &addresses)
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(API_TIMEOUT)
+        .user_agent(concat!("lan-c0d3r/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|_| "Could not initialize the CI instance API client.")?;
+    Ok(client)
 }
 
 impl Api {
@@ -186,9 +185,14 @@ impl Api {
         suffix: &str,
         body: Option<Value>,
     ) -> Result<Option<Value>> {
-        let mut credential =
-            reqwest::header::HeaderValue::from_str(&format!("token {}", self.token))
-                .map_err(|_| "Invalid Gitea access token.")?;
+        let value = self.token.value().await?;
+        let scheme = if self.token.application() {
+            "Bearer"
+        } else {
+            "token"
+        };
+        let mut credential = reqwest::header::HeaderValue::from_str(&format!("{scheme} {value}"))
+            .map_err(|_| "Invalid Gitea access token.")?;
         credential.set_sensitive(true);
         let mut req = self
             .client

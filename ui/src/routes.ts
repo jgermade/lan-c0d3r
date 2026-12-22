@@ -13,6 +13,7 @@ export type Route =
   | { page: "tunnel" }
   | { page: "security" }
   | { page: "updates" }
+  | { page: "integrations" }
   | { page: "terminal"; machine: number; session: string }
   | { page: "direct"; machine: number }
   | { page: "screen"; machine: number }
@@ -22,6 +23,7 @@ export const DEVICES_HREF = "#/devices"
 export const SETTINGS_HREF = "#/settings"
 export const TUNNEL_HREF = "#/tunnel"
 export const SECURITY_HREF = "#/security"
+export const INTEGRATIONS_HREF = "#/integrations"
 export const UPDATES_HREF = "#/updates"
 
 const TERMINAL = /^#\/m\/(\d{1,9})\/s\/([^/]+)$/
@@ -38,6 +40,7 @@ export function parseRoute(hash: string): Route {
   if (hash === SETTINGS_HREF) return { page: "settings" }
   if (hash === TUNNEL_HREF) return { page: "tunnel" }
   if (hash === SECURITY_HREF) return { page: "security" }
+  if (hash === INTEGRATIONS_HREF) return { page: "integrations" }
   if (hash === UPDATES_HREF) return { page: "updates" }
   const terminal = TERMINAL.exec(hash)
   if (terminal) {

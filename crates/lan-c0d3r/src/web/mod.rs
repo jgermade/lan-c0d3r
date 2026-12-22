@@ -9,6 +9,7 @@ mod ci;
 mod files;
 pub mod guard;
 mod host;
+mod integrations;
 mod passkeys;
 pub mod profiles;
 pub mod screen;

@@ -16,7 +16,12 @@ use tokio::sync::watch;
 
 pub(super) struct Forgejo(Gitea);
 impl Forgejo {
-    pub(super) fn new(instance: &str, owner: &str, repo: &str, token: String) -> Result<Self> {
+    pub(super) fn new(
+        instance: &str,
+        owner: &str,
+        repo: &str,
+        token: super::Credential,
+    ) -> Result<Self> {
         Ok(Self(Gitea::new(instance, owner, repo, token)?))
     }
 }
