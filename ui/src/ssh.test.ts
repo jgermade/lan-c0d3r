@@ -145,6 +145,15 @@ describe("SSH views", () => {
     expect(sshView(parseMachine(machineJson()).ssh).label).toBe("SSH not set up")
   })
 
+  it("presents cached SSH readiness as unverified, then restores it after recovery", () => {
+    const cached = ready().ssh
+    const cap = cached.capabilities
+    expect(sshView(cached, false)).toEqual({ label: "SSH unverified", tone: "muted" })
+    expect(cached.state).toBe("ready")
+    expect(cached.capabilities).toBe(cap)
+    expect(sshView(cached, true)).toEqual({ label: "SSH ready", tone: "ok" })
+  })
+
   it("show the platform and the tools", () => {
     const capabilities = parseCapabilities(capabilitiesJson())!
     expect(platformLabel(capabilities)).toBe("macOS 26.1 · arm64")

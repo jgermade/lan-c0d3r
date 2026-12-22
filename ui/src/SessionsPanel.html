@@ -1,4 +1,4 @@
-<script :setup="{ api, machine, state = null, profiles = [], now = Date.now() / 1000, checking = false, checkDisabled = false }">
+<script :setup="{ api, machine, state = null, profiles = [], now = Date.now() / 1000, checking = false, checkDisabled = false, gatewayDisconnected = false }">
   // A machine's tmux sessions, shown directly below the machine header.
   // Sessions and profiles are cached in App.html so switching machines is instant.
   // Launching a new session opens NewSessionModal.
@@ -24,7 +24,8 @@
   const shell = () => layout().shell
   const agents = () => layout().agents
   const offline = () => machine.status.state === "offline"
-  const disabled = () => offline() || !!busy || loading()
+  const unavailable = () => gatewayDisconnected || offline()
+  const disabled = () => unavailable() || !!busy || loading()
   const canCreate = (card) => card.found && (card.name === "shell" || !!card.profile)
   const menuId = (row) => `actions-${machine.id}-${row.session.name}`
   const act = (event, action, session) => {
@@ -33,6 +34,7 @@
   }
 
   const refresh = (background = false) => {
+    if (gatewayDisconnected) return
     if (!background) actionError = ""
     $emit("refresh", { id: machine.id, background })
   }
@@ -47,6 +49,7 @@
   }
 
   const restart = async (session) => {
+    if (gatewayDisconnected) return
     busy = `restart:${session.name}`
     actionError = ""
     try {
@@ -65,7 +68,7 @@
       message: `This restarts ${session.name} on ${machine.name} and stops whatever is currently running inside it.`,
       confirmLabel: next ? "Enable & restart" : "Disable & restart",
     })
-    if (!ok) return
+    if (!ok || gatewayDisconnected) return
     busy = `remote:${session.name}`
     actionError = ""
     try {
@@ -84,7 +87,7 @@
       confirmLabel: "Kill session",
       danger: true,
     })
-    if (!ok) return
+    if (!ok || gatewayDisconnected) return
     busy = `kill:${session.name}`
     actionError = ""
     try {
@@ -108,10 +111,10 @@
       </button>
       <div :each="row in shell().rows" :key="row.session.name" class="shell-chip">
         <span class="shell-icon"><ToolIcon name="shell" /></span>
-        <span class="lamp" :class.idle="offline() || !row.session.attached" :title="sessionInfo(row.session)"></span>
-        <a :href="offline() ? null : terminalHref(machine.id, row.session.name)"
-          :aria-disabled="offline()" :aria-label="'Open ' + row.session.name"
-          :title="row.session.name + ' · ' + sessionInfo(row.session) + ' · active ' + ago(row.session.activity_at, clock())">{{ row.label }}</a>
+        <span class="lamp" :class.idle="unavailable() || !row.session.attached" :title="gatewayDisconnected ? 'Unverified · last known: ' + sessionInfo(row.session) : sessionInfo(row.session)"></span>
+        <a :href="unavailable() ? null : terminalHref(machine.id, row.session.name)"
+          :aria-disabled="unavailable()" :aria-label="'Open ' + row.session.name"
+          :title="row.session.name + ' · ' + (gatewayDisconnected ? 'Unverified · last known: ' : '') + sessionInfo(row.session) + ' · active ' + ago(row.session.activity_at, clock())">{{ row.label }}</a>
         <button class="action more" type="button" :popovertarget="menuId(row)" :aria-label="'Actions for ' + row.session.name"
           :disabled="disabled()" :style="'anchor-name: --' + menuId(row)">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v.1M10 10v.1M10 16v.1" stroke-width="3" /></svg>
@@ -121,7 +124,7 @@
         </div>
       </div>
     </div>
-    <button class="btn btn-sm btn-ghost check" type="button" :disabled="checkDisabled || loading()"
+    <button class="btn btn-sm btn-ghost check" type="button" :disabled="gatewayDisconnected || checkDisabled || loading()"
       title="Check that it answers, and what it has installed" @click="$emit('check')">
       <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M16 10a6 6 0 11-1.76-4.24M16 4v3.5h-3.5" />
@@ -129,7 +132,8 @@
       {{ checking || loading() ? "Checking…" : "Check now" }}
     </button>
   </div>
-  <p :if="offline()" class="notice offline" role="status">
+  <p :if="gatewayDisconnected" class="notice offline" role="status">Session status unverified. {{ loaded() ? "Showing last known sessions." : "Waiting for the gateway." }}</p>
+  <p :elseif="offline()" class="notice offline" role="status">
     {{ loaded() ? "Machine offline. Showing the last known sessions." : "Machine offline. Wake it to load sessions." }}
   </p>
   <p :elseif="error()" class="notice error" role="alert">{{ error() }}</p>
@@ -149,16 +153,16 @@
       </header>
       <ul class="list" :aria-label="card.label + ' sessions'">
         <li :each="row in card.rows" :key="row.session.name" class="session-row">
-          <span class="lamp" :class.exited="row.state?.exited" :class.idle="offline() || (!row.state && !row.session.attached)"
-            :title="row.state?.label || sessionInfo(row.session)"></span>
+          <span class="lamp" :class.exited="!gatewayDisconnected && row.state?.exited" :class.idle="unavailable() || (!row.state && !row.session.attached)"
+            :title="(gatewayDisconnected ? 'Unverified · last known: ' : '') + (row.state?.label || sessionInfo(row.session))"></span>
           <div class="summary">
-            <a class="open-session" :href="offline() ? null : terminalHref(machine.id, row.session.name)"
-              :aria-disabled="offline()" :aria-label="'Open ' + row.session.name"
-              :title="row.session.name + ' · ' + (row.state?.label || sessionInfo(row.session)) + ' · active ' + ago(row.session.activity_at, clock())">
+            <a class="open-session" :href="unavailable() ? null : terminalHref(machine.id, row.session.name)"
+              :aria-disabled="unavailable()" :aria-label="'Open ' + row.session.name"
+              :title="row.session.name + ' · ' + (gatewayDisconnected ? 'Unverified · last known: ' : '') + (row.state?.label || sessionInfo(row.session)) + ' · active ' + ago(row.session.activity_at, clock())">
               <code>{{ row.label }}</code>
               <small :if="row.custom">{{ row.custom }}</small>
             </a>
-            <small :if="row.state?.exited" class="exited-text">Exited</small>
+            <small :if="row.state?.exited" class="exited-text">{{ gatewayDisconnected ? "Last: Exited" : "Exited" }}</small>
             <small :else class="time">{{ ago(row.session.activity_at, clock()) }}</small>
           </div>
           <button
@@ -188,11 +192,11 @@
         </li>
         <li :each="slot in emptyAgentSlots(card.rows.length)" :key="'empty-' + slot" class="empty-slot">
           <button :if="slot === 0 && !card.found" class="empty" type="button" @click="$emit('tool', card.name)">Not installed · How to install</button>
-          <button :elseif="slot === 0 && !offline() && loaded() && canCreate(card)" class="empty add-slot" type="button"
+          <button :elseif="slot === 0 && !unavailable() && loaded() && canCreate(card)" class="empty add-slot" type="button"
             :disabled="disabled()" :aria-label="'New ' + card.label + ' session'" @click="creating = card">
             <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 5v10M5 10h10" /></svg>
           </button>
-          <span :elseif="slot === 0 && !card.rows.length" class="empty">{{ loading() ? "Loading…" : offline() ? "Offline" : card.name === "custom" ? "" : "Unavailable" }}</span>
+          <span :elseif="slot === 0 && !card.rows.length" class="empty">{{ gatewayDisconnected ? "Unverified" : loading() ? "Loading…" : offline() ? "Offline" : card.name === "custom" ? "" : "Unavailable" }}</span>
         </li>
       </ul>
     </article>
@@ -202,6 +206,7 @@
     :if="creating"
     :api
     :initialProfile="creating.profile"
+    :gatewayDisconnected
     :machine
     :sessions="sessions()"
     :profiles

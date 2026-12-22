@@ -1,4 +1,4 @@
-<script :setup="{ api = null, machine, target = null, sendingWake = false, session, direct = false, windows = false, runner = 'shell', machineName = '', platform = '', active = true, tools = null, sessionData = null, profiles = [], wide = false }">
+<script :setup="{ api = null, machine, target = null, sendingWake = false, session, direct = false, windows = false, runner = 'shell', machineName = '', platform = '', active = true, tools = null, sessionData = null, profiles = [], wide = false, gatewayDisconnected = false }">
   const FilesButton = await import("./FilesButton.html")
   // A direct shell or a terminal attached to tmux session `session` on machine `machine` (its
   // id), with a compact dark header showing connection state, Remote Control
@@ -67,7 +67,7 @@
       loadError = `Could not load the terminal: ${error.message}`
     })
 
-  $: if (ready && target && !direct) screen.machineStatus(target.status)
+  $: if (ready && target && !direct && !gatewayDisconnected) screen.machineStatus(target.status)
   $: if (active && ready) requestAnimationFrame(() => screen?.focus())
 </script>
 
@@ -90,15 +90,15 @@
         <span class="conn-dot" aria-hidden="true"></span>
         <span class="conn-label">{{ badge(state).label }}</span>
       </span>
-      <RemoteButton :api :machine :session :machineName :sessionData :profiles @refresh-sessions="$emit('refresh-sessions')" />
+      <RemoteButton :api :machine :session :machineName :sessionData :profiles :disabled="gatewayDisconnected" @refresh-sessions="$emit('refresh-sessions')" />
     </div>
     <div class="chrome-right">
-      <UsageMenu :if="api && provider() === 'agy' && tools?.agy" :api :machine :session agent="agy" />
-      <UsageMenu :elseif="api && provider() === 'codex' && tools?.codex" :api :machine :session agent="codex" />
-      <UsageMenu :elseif="provider() === 'claude'" :api :machine :session agent="claude"
+      <UsageMenu :if="api && provider() === 'agy' && tools?.agy" :api :machine :session agent="agy" :disabled="gatewayDisconnected" />
+      <UsageMenu :elseif="api && provider() === 'codex' && tools?.codex" :api :machine :session agent="codex" :disabled="gatewayDisconnected" />
+      <UsageMenu :elseif="provider() === 'claude'" :api :machine :session agent="claude" :disabled="gatewayDisconnected"
         :sample="sessionData.claude_usage" @refresh="$emit('refresh-sessions')" />
-      <FilesButton :if="api && !direct" :api :machine :machineName :session="windows ? null : session" />
-      <LinksMenu :if="api && !direct && !windows" :api :machine :session />
+      <FilesButton :if="api && !direct" :api :machine :machineName :session="windows ? null : session" :disabled="gatewayDisconnected" />
+      <LinksMenu :if="api && !direct && !windows" :api :machine :session :disabled="gatewayDisconnected" />
       <button
         type="button"
         class="close-btn wide-btn"
@@ -136,7 +136,7 @@
     <div :elseif="state.kind !== 'open'" class="overlay" :class.bad="state.kind === 'failed'" role="status">
       <span>{{ stateText(state) }}</span>
       <button :if="!direct && canWakeTerminal(target, state)" class="wake" type="button"
-        :disabled="sendingWake || target.status.waking" :title="'Wake ' + machineName + ' via Wake-on-LAN'"
+        :disabled="gatewayDisconnected || sendingWake || target.status.waking" :title="'Wake ' + machineName + ' via Wake-on-LAN'"
         @click="$emit('wake')">
         <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" aria-hidden="true">
           <path d="M11 2L4 11h6l-1 7 7-9h-6l1-7z" />

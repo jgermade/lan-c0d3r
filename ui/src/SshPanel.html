@@ -1,4 +1,4 @@
-<script :setup="{ api, machine }">
+<script :setup="{ api, machine, gatewayDisconnected = false }">
   const { copyText } = await import("./clipboard")
   const { confirmDialog } = await import("./dialog")
   const { ago, capabilityNotes, platformLabel, sshErrorHint, toolViews } = await import("./machines")
@@ -16,6 +16,7 @@
   let now = Date.now() / 1000
 
   const load = async () => {
+    if (gatewayDisconnected) return
     try {
       enrollment = await api.getSsh(machine.id)
       now = Date.now() / 1000
@@ -23,9 +24,10 @@
       error = failure.message
     }
   }
-  load()
+  $: if (!gatewayDisconnected) load()
 
   const run = async (action, work) => {
+    if (gatewayDisconnected) return
     busy = action
     $emit("busy", true)
     error = ""
@@ -163,10 +165,10 @@
             <span class="small">({{ ago(enrollment.host_key.offered_at, now) }})</span>
           </p>
           <div class="actions">
-            <button type="button" class="btn btn-primary btn-sm" :disabled="!!busy" @click="pin">
+            <button type="button" class="btn btn-primary btn-sm" :disabled="gatewayDisconnected || !!busy" @click="pin">
               {{ busy === "pin" ? "Pinning…" : "It matches — pin it" }}
             </button>
-            <button type="button" class="btn btn-sm" :disabled="!!busy" @click="scan">
+            <button type="button" class="btn btn-sm" :disabled="gatewayDisconnected || !!busy" @click="scan">
               {{ busy === "scan" ? "Fetching…" : "Fetch again" }}
             </button>
           </div>
@@ -178,7 +180,7 @@
           </p>
         </div>
         <div :else class="actions">
-          <button type="button" class="btn btn-primary btn-sm" :disabled="!!busy" @click="scan">
+          <button type="button" class="btn btn-primary btn-sm" :disabled="gatewayDisconnected || !!busy" @click="scan">
             {{ busy === "scan" ? "Fetching…" : "Fetch host key" }}
           </button>
         </div>
@@ -197,7 +199,7 @@
             type="button"
             class="btn btn-sm"
             :class.btn-primary="enrollment.state === 'needs_key'"
-            :disabled="!!busy || enrollment.state === 'needs_host_key' || enrollment.state === 'host_key_changed'"
+            :disabled="gatewayDisconnected || !!busy || enrollment.state === 'needs_host_key' || enrollment.state === 'host_key_changed'"
             @click="test"
           >
             {{ busy === "detect" ? "Connecting…" : enrollment.capabilities ? "Test & detect again" : "Test connection" }}
@@ -230,10 +232,10 @@
       </div>
       <div class="step-body">
         <div class="actions">
-          <button :if="enrollment.state === 'ready' && !windows" type="button" class="btn btn-sm" :disabled="!!busy" @click="rotate">
+          <button :if="enrollment.state === 'ready' && !windows" type="button" class="btn btn-sm" :disabled="gatewayDisconnected || !!busy" @click="rotate">
             {{ busy === "rotate" ? "Replacing…" : "Replace key" }}
           </button>
-          <button type="button" class="btn btn-ghost btn-danger btn-sm" :disabled="!!busy" @click="reset">
+          <button type="button" class="btn btn-ghost btn-danger btn-sm" :disabled="gatewayDisconnected || !!busy" @click="reset">
             {{ busy === "reset" ? "Resetting…" : "Reset key…" }}
           </button>
         </div>

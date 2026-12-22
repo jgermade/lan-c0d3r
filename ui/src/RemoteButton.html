@@ -1,4 +1,4 @@
-<script :setup="{ api, machine, session, machineName, sessionData, profiles, compact = false }">
+<script :setup="{ api, machine, session, machineName, sessionData, profiles, compact = false, disabled = false }">
   const { confirmDialog } = await import("./dialog")
   const { remoteControlState } = await import("./sessions")
   const { showToast } = await import("./toast")
@@ -9,14 +9,14 @@
 
   const toggleRemote = async () => {
     const current = remote()
-    if (!api || !current || remoteBusy) return
+    if (!api || !current || remoteBusy || disabled) return
     const next = !current.enabled
     const ok = await confirmDialog({
       title: `${next ? "Enable" : "Disable"} Remote Control for ${session}?`,
       message: `This restarts ${session}${machineName ? ` on ${machineName}` : ""} and stops whatever is currently running inside it.`,
       confirmLabel: next ? "Enable & restart" : "Disable & restart",
     })
-    if (!ok) return
+    if (!ok || disabled) return
     remoteBusy = true
     try {
       await api.setSessionRemoteControl(machine, session, next)
@@ -37,7 +37,7 @@
   :class.compact="compact"
   :aria-pressed="remote().enabled ? 'true' : 'false'"
   :class.on="remote().enabled"
-  :disabled="remoteBusy"
+  :disabled="remoteBusy || disabled"
   :aria-label="'Remote Control for ' + session"
   :title="remote().enabled ? 'Remote Control is on — click to turn off (restarts session)' : 'Remote Control is off — click to turn on (restarts session)'"
   @click="toggleRemote"

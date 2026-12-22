@@ -1,4 +1,4 @@
-<script :setup="{ api, machine, sessions = [], profiles = [], initialProfile = null }">
+<script :setup="{ api, machine, sessions = [], profiles = [], initialProfile = null, gatewayDisconnected = false }">
   // Native modal dialog to start a shell or agent session. tmux is the only
   // executable environment today; container choices explain their state while
   // their runners are implemented.
@@ -49,6 +49,7 @@
     return { blocker: "Kiri sessions are not available yet.", instruction: "The container-session runner is planned but has not been implemented." }
   }
   const blocker = () => {
+    if (gatewayDisconnected) return "Gateway disconnected. Wait for reconnection."
     const profile = chosen()
     return (profile ? profileBlocker(profile, capabilities()) : null) ?? environmentState().blocker
   }
@@ -104,6 +105,7 @@
   }
 
   const create = async () => {
+    if (gatewayDisconnected) return
     const wanted = name.trim()
     if (!SESSION_NAME.test(wanted)) {
       nameError = `A session name is ${SESSION_NAME_RULE}.`

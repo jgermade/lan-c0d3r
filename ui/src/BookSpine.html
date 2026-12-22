@@ -1,4 +1,4 @@
-<script :setup="{ api, tab, profiles, machineName, sessionData, label, icon, machine = false, running = false, canSplit = false }">
+<script :setup="{ api, tab, profiles, machineName, sessionData, label, icon, machine = false, running = false, canSplit = false, gatewayDisconnected = false, unverified = false }">
   const RemoteButton = await import("./RemoteButton.html")
   const OsIcon = await import("./OsIcon.html")
   const ToolIcon = await import("./ToolIcon.html")
@@ -14,9 +14,9 @@
     <span class="name">{{ label }}</span>
   </button>
   <RemoteButton :if="sessionData" :api :machine="tab.machine" :session="tab.session" :machineName
-    :sessionData :profiles :compact="true" @refresh-sessions="$emit('refresh-sessions')" />
+    :sessionData :profiles :compact="true" :disabled="gatewayDisconnected" @refresh-sessions="$emit('refresh-sessions')" />
   <button :if="!machine" type="button" class="status-area" tabindex="-1" :aria-label="'Open ' + label" @click="$emit('open')">
-    <span class="status" :class.running="running" :title="running ? 'Running' : 'Standby'"></span>
+    <span class="status" :class.running="running" :title="unverified ? 'Unverified' : running ? 'Running' : 'Standby'"></span>
   </button>
   <button :if="canSplit" type="button" class="split" :title="'Open ' + label + ' alongside'"
     :aria-label="'Open ' + label + ' alongside'" @click="$emit('split')">

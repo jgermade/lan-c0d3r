@@ -1,4 +1,4 @@
-<script :setup="{ api, machine, session }">
+<script :setup="{ api, machine, session, disabled = false }">
   // The links on the screen of the terminal in front (session `session` on
   // machine `machine`, its id), such as an agent's sign-in link.
   // Uses the native Popover API (`popover="auto"`) for top-layer rendering,
@@ -14,6 +14,7 @@
   let copyFailed = ""
 
   const load = async () => {
+    if (disabled) return
     busy = true
     error = ""
     try {
@@ -52,6 +53,7 @@
     type="button"
     class="toggle"
     :popovertarget="popId"
+    :disabled
     aria-label="Links"
     title="Links on this terminal's screen"
   >
@@ -63,7 +65,7 @@
   <div :id="popId" class="lc-popover" popover="auto" aria-label="Links on the screen" @toggle="onToggle">
     <div class="top">
       <span>Links in <strong>{{ session }}</strong></span>
-      <button type="button" class="refresh" :disabled="busy" @click="load()">{{ busy ? "Looking…" : "Refresh" }}</button>
+      <button type="button" class="refresh" :disabled="busy || disabled" @click="load()">{{ busy ? "Looking…" : "Refresh" }}</button>
     </div>
     <p :if="error" class="bad" role="alert">{{ error }}</p>
     <p :elseif="!busy && !links.length" class="muted">No links on the screen or in its recent lines.</p>
