@@ -182,6 +182,25 @@ export interface CiIntegration { provider: CiRunnerProvider; connected: boolean;
 export interface CiRepository { owner: string; repository: string; project_id: number | null; full_name: string }
 export interface IntegrationStart { provider: CiRunnerProvider; instance?: string; client_id?: string; client_secret?: string; public_app?: boolean; code: string }
 export interface IntegrationFinish { state: string; code?: string; installation_id?: number }
+export interface PasskeyMetadata {
+  provider: string | null
+  os: string | null
+  registered_at: number
+  attachment: "platform" | "cross-platform" | null
+  transports: string[]
+}
+export interface PasskeyStatus { origin: string | null; signedIn: boolean; metadata: PasskeyMetadata | null }
+export function parsePasskeyStatus(value: unknown): PasskeyStatus {
+  if (!isObject(value) || !orNull(isString)(value.origin) || !isBoolean(value.signedIn)) fail("invalid passkey status")
+  const data = value.metadata
+  let metadata: PasskeyMetadata | null = null
+  if (isObject(data) && orNull(isString)(data.provider) && orNull(isString)(data.os) &&
+      isNumber(data.registered_at) && (data.attachment === null || data.attachment === "platform" || data.attachment === "cross-platform") &&
+      isStringList(data.transports)) {
+    metadata = { provider: data.provider, os: data.os, registered_at: data.registered_at, attachment: data.attachment, transports: data.transports }
+  }
+  return { origin: value.origin, signedIn: value.signedIn, metadata }
+}
 export interface IntegrationRedirect { url?: string; manifest?: Record<string, unknown>; connected?: boolean; forgejo_setup?: boolean }
 export function parseIntegrations(value: unknown): CiIntegration[] {
   if (!Array.isArray(value)) fail("invalid integrations")
@@ -984,8 +1003,8 @@ export interface Api {
   stageScreenSetupScript(id: number): Promise<ScreenSetupScript>
   /** Creates and enables `~/.config/systemd/user/wayvnc.service` (no `sudo`). */
   enableWayvncService(id: number): Promise<{ path: string }>
-  passkeyStatus(): Promise<{ origin: string | null; signedIn: boolean }>
-  beginPasskey(code: string): Promise<{ publicKey: PublicKeyCredentialCreationOptionsJSON }>
+  passkeyStatus(): Promise<PasskeyStatus>
+  beginPasskey(code: string, provider?: string): Promise<{ publicKey: PublicKeyCredentialCreationOptionsJSON }>
   finishPasskey(credential: ReturnType<PublicKeyCredential["toJSON"]>): Promise<void>
   beginRemoval(code: string): Promise<{ publicKey: PublicKeyCredentialRequestOptionsJSON }>
   finishRemoval(credential: ReturnType<PublicKeyCredential["toJSON"]>): Promise<void>
@@ -1134,9 +1153,9 @@ export function createApi(rawFetch: Fetch = browserFetch): Api {
     getScreenSetupScript: (id) => call("GET", `${machine(id)}/screen/setup-script`, parseScreenSetupScript),
     stageScreenSetupScript: (id) => call("POST", `${machine(id)}/screen/setup-script`, parseScreenSetupScript),
     enableWayvncService: (id) => call("POST", `${machine(id)}/screen/wayvnc-service`, parseWayvncService),
-    passkeyStatus: () => call("GET", "/api/passkey", value => value as { origin: string | null; signedIn: boolean }),
-    beginPasskey: code => call("POST", "/api/passkey/register", value =>
-      value as { publicKey: PublicKeyCredentialCreationOptionsJSON }, { code }),
+    passkeyStatus: () => call("GET", "/api/passkey", parsePasskeyStatus),
+    beginPasskey: (code, provider) => call("POST", "/api/passkey/register", value =>
+      value as { publicKey: PublicKeyCredentialCreationOptionsJSON }, { code, ...(provider ? { provider } : {}) }),
     finishPasskey: credential => call("POST", "/api/passkey/register/finish", nothing, credential),
     beginRemoval: code => call("POST", "/api/passkey/remove", value =>
       value as { publicKey: PublicKeyCredentialRequestOptionsJSON }, { code }),

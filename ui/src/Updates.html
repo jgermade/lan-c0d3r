@@ -1,6 +1,5 @@
-<script :setup="{ api, skew = 0 }">
+<script :setup="{ api, requestStep }">
   const { isConnectionMessage, isConnectionError } = await import("./api")
-  const CodeForm = await import("./CodeForm.html")
   let info = null
   let error = ""
   let busy = false
@@ -53,12 +52,20 @@
   const load = () => run(() => api.updates())
   const save = (key, value) => run(() => api.saveUpdates({ ...info.settings, [key]: value }))
   const ask = () => {
+    if (busy || confirm || !info?.release?.available) return
+    const target=info.release.version
     clearTimeout(timer)
     confirm = true
+    requestStep({
+      title:`Install v${target}`,
+      message:"The gateway will restart and this page will reload. Direct connections will close. Sessions in tmux will keep running.",
+      button:"Install and restart",
+      submit:code=>install(target,code),
+      onClose:()=>{if(confirm)cancel()}
+    })
   }
   const cancel = () => { confirm = false; load() }
-  const install = async (code) => {
-    const target = info.release.version
+  const install = async (target,code) => {
     await api.installUpdate(target, code)
     confirm = false
     startWaiting(target)
@@ -93,10 +100,6 @@
       <summary>Release notes</summary>
       <div class="notes">{{ info.release.notes }}</div>
     </details>
-    <div :if="confirm" class="confirm">
-      <p>The gateway will restart and this page will reload. Direct connections will close. Sessions in tmux will keep running.</p>
-      <CodeForm :submit="install" button="Install and restart" :skew :cancel />
-    </div>
   </div>
   <p :if="info && !info.ready" class="notice">To enable installation, run the signed release’s setup.sh with <code>reinstall</code> on the gateway.</p>
   <fieldset :if="info" :disabled="busy || !!waiting || confirm">
@@ -106,7 +109,7 @@
   </fieldset>
 </section>
 <style scoped>
-  .updates, .release, fieldset, .confirm { display: grid; gap: 1rem; min-width: 0; }
+  .updates, .release, fieldset { display: grid; gap: 1rem; min-width: 0; }
   .updates { max-width: 44rem; font-size: .9rem; }
   header, label { display: flex; align-items: center; gap: .6rem; }
   header { justify-content: space-between; flex-wrap: wrap; }

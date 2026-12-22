@@ -1,10 +1,8 @@
-<script :setup="{ api, skew = 0 }">
+<script :setup="{ api, requestStep }">
   // The tunnel: its state, lan-c0d3r' key for it (and a new one, to rotate),
   // setting it up (intergate or another sish server), removing it, and TOTP
   // over it with the self-check. Emits `changed` with each new view, for the
   // warning App shows on every page.
-  const CodeForm = await import("./CodeForm.html")
-  const CodeModal = await import("./CodeModal.html")
   const { copyText } = await import("./clipboard")
   const { isConnectionMessage } = await import("./api")
   const { showToast } = await import("./toast")
@@ -28,9 +26,6 @@
   let scanned = null
   // The user compared the sish server's fingerprint.
   let matches = false
-  let confirmingSave = false
-  let removing = false
-  let turningOff = false
   // What was just copied, or `<what>-failed`.
   let copied = ""
 
@@ -114,28 +109,23 @@
 
   const turnOff = async (code) => {
     show(await api.setTunnelTotp(false, code))
-    turningOff = false
     say("TOTP is off for the tunnel. lan-c0d3r checks that strangers cannot get in, and warns if they can.")
   }
 
   const remove = async (code) => {
     show(await api.removeTunnel(code))
-    removing = false
     say("The tunnel is removed. Its key stays, so setting it up again needs nothing new on the server.")
   }
 
-  const askToRemove = () => {
-    removing = true
-  }
-  const stopRemoving = () => {
-    removing = false
-  }
-  const askToTurnOff = () => {
-    turningOff = true
-  }
-  const stopTurningOff = () => {
-    turningOff = false
-  }
+  const askToRemove = () => requestStep({
+    title:"Remove tunnel", message:view.via==="tunnel" ? "This page came through the tunnel: removing it disconnects this page too. The LAN still works." : "Remove the tunnel? The LAN still works.",
+    button:"Remove the tunnel", label:"A code, to confirm", submit:remove
+  })
+  const askToTurnOff = () => requestStep({
+    title:"Turn off tunnel TOTP",
+    message:"With it off, lan-c0d3r lets in whoever the tunnel server lets through. Turn it off only if the server keeps strangers out, such as a private or signed-in-only intergate subdomain. lan-c0d3r then checks, now and every 15 minutes, that a stranger cannot get in, and warns if one can. The LAN always asks for a code.",
+    button:"Turn it off", label:"A code, to confirm", submit:turnOff
+  })
   const setMatches = (event) => {
     matches = event.target.checked
   }
@@ -179,7 +169,6 @@
   }
   const stopEditing = () => {
     editing = false
-    confirmingSave = false
     errors = {}
   }
 
@@ -246,6 +235,12 @@
     editing = false
     say(`Saved. lan-c0d3r connects to ${view.settings.server} now.`)
   }
+
+  const askToSave = () => requestStep({
+    title:"Confirm tunnel setup",
+    message:url ? `lan-c0d3r will save these settings and connect at ${url}.` : "Enter a 6-digit code to save these tunnel settings and connect.",
+    button:"Save and connect", submit:save
+  })
 
   const copy = async (what, text) => {
     copied = (await copyText(text)) ? what : `${what}-failed`
@@ -443,7 +438,7 @@
     </label>
 
     <div class="actions">
-      <button type="button" class="primary" :disabled="!ready || !!busy" @click="confirmingSave = true">
+      <button type="button" class="primary" :disabled="!ready || !!busy" @click="askToSave">
         Save and connect
       </button>
       <button :if="view.settings" type="button" @click="stopEditing">Cancel</button>
@@ -462,13 +457,7 @@
       <dt>Address</dt>
       <dd>{{ view.settings.url }}</dd>
     </dl>
-    <div :if="removing" class="confirm">
-      <p :if="view.via === 'tunnel'" class="warn">
-        This page came through the tunnel: removing it disconnects this page too. The LAN still works.
-      </p>
-      <CodeForm :submit="remove" button="Remove the tunnel" label="A code, to confirm" :skew :cancel="stopRemoving" />
-    </div>
-    <div :else class="actions">
+    <div class="actions">
       <button type="button" @click="startEditing">Change…</button>
       <button type="button" class="danger" @click="askToRemove">Remove…</button>
     </div>
@@ -478,16 +467,7 @@
     <h3>Signing in over the tunnel</h3>
     <div :if="view.totp">
       <p>On: visitors through the tunnel sign in with a code, as on the LAN.</p>
-      <div :if="turningOff" class="confirm">
-        <p class="warn">
-          With it off, lan-c0d3r lets in whoever the tunnel server lets through. Turn it off only if the server
-          keeps strangers out, such as an intergate subdomain that is private or only for signed-in users.
-          lan-c0d3r then checks, now and every 15 minutes, that a stranger cannot get in, and warns if one can.
-          The LAN always asks for a code.
-        </p>
-        <CodeForm :submit="turnOff" button="Turn it off" label="A code, to confirm" :skew :cancel="stopTurningOff" />
-      </div>
-      <div :else class="actions">
+      <div class="actions">
         <button type="button" @click="askToTurnOff">Turn it off…</button>
       </div>
     </div>
@@ -510,15 +490,6 @@
       </div>
     </div>
   </div>
-  <CodeModal
-    :if="confirmingSave"
-    title="Confirm tunnel setup"
-    :message="url ? `lan-c0d3r will save these settings and connect at ${url}.` : 'Enter a 6-digit code to save these tunnel settings and connect.'"
-    button="Save and connect"
-    :skew
-    :submit="save"
-    @close="confirmingSave = false"
-  />
 </section>
 
 <style scoped>
@@ -623,9 +594,6 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 0.5rem;
-    margin-top: 0.75rem;
-  }
-  .confirm {
     margin-top: 0.75rem;
   }
   .warn {

@@ -268,3 +268,25 @@ describe("gateway connection notification", () => {
     expect(seen).toEqual(["POST", "GET", "GET"])
   })
 })
+
+describe("passkey display metadata", () => {
+  it("keeps older credential status usable without metadata", async () => {
+    const { fetchFn } = recorder(() => jsonResponse({ origin: "https://gateway.example", signedIn: true }))
+    expect(await createApi(fetchFn).passkeyStatus()).toEqual({ origin: "https://gateway.example", signedIn: true, metadata: null })
+  })
+  it("retains enrollment hints but ignores invalid metadata", async () => {
+    const metadata = { provider: "1Password", os: "macOS", registered_at: 1700000000, attachment: "platform", transports: ["internal"] }
+    const { fetchFn } = recorder(() => jsonResponse({ origin: "https://gateway.example", signedIn: true, metadata }))
+    expect((await createApi(fetchFn).passkeyStatus()).metadata).toEqual(metadata)
+    const malformed = recorder(() => jsonResponse({ origin: "https://gateway.example", signedIn: true, metadata: { ...metadata, attachment: "invalid" } }))
+    expect((await createApi(malformed.fetchFn).passkeyStatus()).metadata).toBeNull()
+  })
+  it("sends an optional provider label only with the registration step-up", async () => {
+    const { seen, fetchFn } = recorder(() => jsonResponse({ publicKey: {} }))
+    const api = createApi(fetchFn)
+    await api.beginPasskey("123456", "1Password")
+    expect(seen[0]?.body).toEqual({ code: "123456", provider: "1Password" })
+    await api.beginPasskey("654321")
+    expect(seen[1]?.body).toEqual({ code: "654321" })
+  })
+})
