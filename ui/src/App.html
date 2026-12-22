@@ -30,6 +30,7 @@
   let machines = []
   let loaded = false
   let loadError = ""
+  const disconnected = () => !!loadError
   let now = Date.now() / 1000
   let selectedId = null
   // null, "new", or the machine object being edited in the modal.
@@ -55,7 +56,7 @@
       .catch(() => {})
 
   const refreshSessions = async (id, { background = false } = {}) => {
-    if (!id || id === LOCAL_HOST_ID || inFlightSessions.has(id)) return
+    if (disconnected() || !id || id === LOCAL_HOST_ID || inFlightSessions.has(id)) return
     inFlightSessions.add(id)
     const prev = sessionsByMachine[id] ?? { sessions: [], loaded: false, loading: false, error: "", updatedAt: 0 }
     if (!background || !prev.loaded) {
@@ -121,14 +122,18 @@
     else document.title = "lan-c0d3r"
   }
 
-  const refreshMachines = () =>
-    api
+  let machineRefresh = null
+  const refreshMachines = () => {
+    if (machineRefresh) return machineRefresh
+    machineRefresh = $raw(api
       .listMachines()
       .then((list) => {
+        const recovering = disconnected()
         machines = list
         loaded = true
         loadError = ""
         now = Date.now() / 1000
+        if (recovering && !version) loadHealth()
         if (!selectedId || !list.some((m) => m.id === selectedId)) {
           selectedId = (sessionsFor && list.some((m) => m.id === sessionsFor) ? sessionsFor : list[0]?.id) ?? null
         }
@@ -140,16 +145,22 @@
           editing = list.find((m) => m.id === editing.id) ?? editing
         }
         retitle()
-        refreshReadySessions(list)
+        refreshReadySessions(list, { force: recovering })
       })
       .catch((error) => {
-        loadError = error.message
+        // A failed gateway read says nothing about the remote machines. Preserve
+        // the cached list and mark its observations unverified until the next success.
+        loadError = error.message || "the machine status could not be refreshed"
+        now = Date.now() / 1000
       })
+      .finally(() => { machineRefresh = null }))
+    return machineRefresh
+  }
 
   let waking = {}
   const wakeFromTerminal = async (id) => {
     const target = machineById(id)
-    if (!target || waking[id] || target.status.waking || wakeBlocker(target)) return
+    if (disconnected() || !target || waking[id] || target.status.waking || wakeBlocker(target)) return
     waking = { ...waking, [id]: true }
     try {
       const report = await api.wakeMachine(id)
@@ -169,10 +180,12 @@
 
   const poller = (() => {
     let timer = null
+    let ageTimer = null
     let running = false
     const tick = async () => {
       if (!document.hidden) await refreshMachines()
       if (!running) return
+      clearTimeout(timer)
       const fast = machines.some((m) => m.status.waking || m.ssh.tmux_install === "running")
       timer = setTimeout(tick, fast ? 2000 : 5000)
     }
@@ -187,12 +200,15 @@
         running = true
         document.addEventListener("visibilitychange", onVisible)
         clearTimeout(timer)
+        clearInterval(ageTimer)
+        ageTimer = setInterval(() => { if (!document.hidden) now = Date.now() / 1000 }, 5000)
         tick()
       },
       stop: () => {
         running = false
         document.removeEventListener("visibilitychange", onVisible)
         clearTimeout(timer)
+        clearInterval(ageTimer)
       },
     }
   })()
@@ -420,6 +436,7 @@
   }
 
   const openEditor = async (target, tab = "general") => {
+    if (disconnected()) return
     editing = null
     editingTab = target === "new" ? "general" : tab
     await $tick()
@@ -535,14 +552,16 @@
       : theme === "light"
         ? "Theme: light (click for dark)"
         : "Theme: dark (click for auto)"
-  api
+  const loadHealth = () => api
     .health()
     .then((health) => {
       version = health.version
+      serverDown = false
     })
     .catch(() => {
       serverDown = true
     })
+  loadHealth()
 
   const sessionByTab = (tab) => {
     if (tab.kind) return null
@@ -552,7 +571,7 @@
 
   const isWindows = (tab) => !tab.kind && machineById(tab.machine)?.ssh.capabilities?.os === "windows"
   const bookRunning = (tab) =>
-    tab.kind === "direct" || isWindows(tab) ? toneFor(tab.key) === "open" : !!sessionByTab(tab)?.running
+    tab.kind === "direct" || isWindows(tab) ? toneFor(tab.key) === "open" : !disconnected() && !!sessionByTab(tab)?.running
 
   const tabServiceIcon = (tab) => {
     if (tab.kind === "screen") return "screen"
@@ -615,7 +634,7 @@
   }
   const spineTitle = (tab) => {
     const session = sessionByTab(tab)
-    const status = session ? (session.running ? "Running" : "Standby") : ""
+    const status = session ? (disconnected() ? "Unverified" : session.running ? "Running" : "Standby") : ""
     return tabLabel(tab) + (status ? " · " + status : "")
   }
 
@@ -643,13 +662,13 @@
         class="m-tab"
         :class.selected="active === MACHINES && machine.id === selectedId"
         :aria-current="active === MACHINES && machine.id === selectedId ? 'page' : null"
-        :aria-label="`${machine.name} · ${statusView(machine.status).label}`"
-        :title="`${machine.name} · ${statusView(machine.status).label}`"
+        :aria-label="`${machine.name} · ${statusView(machine.status, !disconnected()).label}`"
+        :title="`${machine.name} · ${statusView(machine.status, !disconnected()).label}`"
         @click="selectMachine(machine)"
       >
         <span class="m-icon">
           <OsIcon :kind="osKind(machine)" />
-          <span class="m-dot" :data-tone="statusView(machine.status).tone" aria-hidden="true"></span>
+          <span class="m-dot" :data-tone="statusView(machine.status, !disconnected()).tone" aria-hidden="true"></span>
         </span>
       </button>
     </nav>
@@ -675,12 +694,13 @@
           class="group-os"
           :class.selected="active === MACHINES && group.machineId === selectedId"
           :aria-current="active === MACHINES && group.machineId === selectedId ? 'page' : null"
-          :title="group.name"
-          :aria-label="`Select machine ${group.name}`"
+          :title="group.machine ? group.name + ' · ' + statusView(group.machine.status, !disconnected()).label : group.name"
+          :aria-label="'Select machine ' + group.name + (group.machine ? ' · ' + statusView(group.machine.status, !disconnected()).label : '')"
           @click="group.machine && selectMachine(group.machine)"
         >
           <OsIcon :kind="group.os" />
           <span class="machine-label">{{ group.name }}</span>
+          <span :if="group.machine" class="group-status" :data-tone="statusView(group.machine.status, !disconnected()).tone" aria-hidden="true"></span>
         </button>
         <span
           :each="tab in group.tabs"
@@ -737,7 +757,7 @@
       </div>
     </nav>
 
-    <button type="button" class="sq-btn add-machine" aria-label="Add machine" title="Add machine" @click="openEditor('new')">
+    <button type="button" class="sq-btn add-machine" aria-label="Add machine" title="Add machine" :disabled="disconnected()" @click="openEditor('new')">
       <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
         <path d="M10 3v14M3 10h14" />
       </svg>
@@ -785,10 +805,11 @@
           </button>
         </div>
       </nav>
-      <a :if="version" class="version" :href="UPDATES_HREF" :title="updateAvailable ? 'Update available' : 'Updates'">
+      <span :if="disconnected()" class="version down" role="status" title="Machine status cannot be verified">Disconnected</span>
+      <a :elseif="version" class="version" :href="UPDATES_HREF" :title="updateAvailable ? 'Update available' : 'Updates'">
         v{{ version }}<span :if="updateAvailable" class="update-dot" aria-label="Update available"></span>
       </a>
-      <span :elseif="serverDown" class="version down">offline</span>
+      <span :elseif="serverDown && !loaded" class="version down">Unknown</span>
       <button
         type="button"
         class="sq-btn theme-btn"
@@ -820,7 +841,7 @@
           </svg>
           Machines
         </a>
-        <button type="button" class="nav-item mobile-add" @click="addFromMenu">
+        <button type="button" class="nav-item mobile-add" :disabled="disconnected()" @click="addFromMenu">
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
             <path d="M10 3v14M3 10h14" />
           </svg>
@@ -855,7 +876,7 @@
     <div class="stage-slot">
       <main class="stage" :class.turn-right="alwaysRight" :class.edges="atEdges" :class.stage-terminal="active === HOST || !!currentMachine()" :class.stage-multi="visibleCount() > 1">
       <div :if="active === MACHINES && !selectedId" class="stage-scroll">
-        <MachinesPage :api :machines :loaded :loadError @add="openEditor('new')" @refresh="refreshMachines()" />
+        <MachinesPage :api :machines :loaded :loadError :now @add="openEditor('new')" @refresh="refreshMachines()" />
       </div>
       <div :elseif="active === PROFILES" class="stage-scroll pad">
         <ProfilesPage :api @changed="refreshProfiles()" />
@@ -894,6 +915,8 @@
           :icon="bookIcon(tab)"
           :machine="isPage(tab.key)"
           :running="bookRunning(tab)"
+          :unverified="disconnected() && !!sessionByTab(tab)"
+          :gatewayDisconnected="disconnected()"
           :api
           :tab
           :profiles
@@ -950,6 +973,7 @@
           :machine="tab.machine"
           :session="tab.session"
           :target="machineById(tab.machine)"
+          :gatewayDisconnected="disconnected()"
           :sendingWake="!!waking[tab.machine]"
           @wake="wakeFromTerminal(tab.machine)"
           :direct="tab.kind === 'direct'"
@@ -977,6 +1001,7 @@
     :api
     :machine="editing === 'new' ? null : editing"
     :initialTab="editingTab"
+    :gatewayDisconnected="disconnected()"
     @saved="onMachineSaved($event.detail)"
     @changed="refreshMachines()"
     @deleted="editing = null; onMachineDeleted($event.detail)"
@@ -1083,6 +1108,11 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .group-status { width: .4375rem; height: .4375rem; background: #94a3b8; border-radius: 50%; flex: none; }
+  .group-status[data-tone="ok"] { background: var(--ok-dot); }
+  .group-status[data-tone="warn"] { background: var(--warn-dot); }
+  .group-status[data-tone="bad"] { background: var(--bad-dot); }
+  .group-status[data-tone="busy"] { background: var(--accent); }
   .group-os:hover:not(.selected) {
     background: var(--surface-hover);
   }

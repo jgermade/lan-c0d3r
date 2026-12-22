@@ -1,4 +1,4 @@
-<script :setup="{ api, machine, session, agent, sample = null }">
+<script :setup="{ api, machine, session, agent, sample = null, disabled = false }">
   const label = agent === "claude" ? "Claude" : agent === "codex" ? "Codex" : "Antigravity"
   const REFRESH_MS = 10 * 60 * 1000
   const popId = `usage-pop-${machine}-${session}`
@@ -13,6 +13,7 @@
   $: if (agent === "claude") usage = sample
 
   const load = async () => {
+    if (disabled) return
     if (agent === "claude") {
       $emit("refresh")
       return
@@ -117,6 +118,7 @@
     class="toggle"
     :style="`anchor-name: --usage-trigger-${machine}-${session}`"
     :popovertarget="popId"
+    :disabled
     :title="triggerTitle()"
     :aria-label="triggerTitle()"
   >
@@ -148,7 +150,7 @@
   >
     <div class="top">
       <span>{{ label }} quota remaining</span>
-      <button type="button" class="refresh" :disabled="busy" @click="load()">{{ busy ? "Checking…" : "Refresh" }}</button>
+      <button type="button" class="refresh" :disabled="busy || disabled" @click="load()">{{ busy ? "Checking…" : "Refresh" }}</button>
     </div>
 
     <p :if="error" class="bad" role="alert">{{ error }}</p>

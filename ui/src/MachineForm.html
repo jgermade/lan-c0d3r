@@ -1,4 +1,4 @@
-<script :setup="{ api, machine = null, initialTab = 'general' }">
+<script :setup="{ api, machine = null, initialTab = 'general', gatewayDisconnected = false }">
   const SshPanel = await import("./SshPanel.html")
   const { afterDialogClose, confirmDialog, wireLightDismiss } = await import("./dialog")
   const { MACHINE_COLORS, canRemoveLine, emptyForm, formFromMachine, inputFromForm } = await import("./machines")
@@ -50,6 +50,7 @@
   }
 
   const save = async () => {
+    if (gatewayDisconnected) return
     errors = {}
     formError = ""
     const result = inputFromForm(form)
@@ -81,7 +82,7 @@
   }
 
   const remove = async () => {
-    if (!machine || busy()) return
+    if (!machine || busy() || gatewayDisconnected) return
     const withLine = canRemoveLine(machine)
     const ok = await confirmDialog({
       title: `Delete ${machine.name}?`,
@@ -91,7 +92,7 @@
       confirmLabel: "Delete machine",
       danger: true,
     })
-    if (!ok) return
+    if (!ok || gatewayDisconnected) return
     deleting = true
     formError = ""
     try {
@@ -373,13 +374,13 @@
         :if="machine"
         type="button"
         class="btn btn-ghost btn-danger delete-btn"
-        :disabled="busy()"
+        :disabled="busy() || gatewayDisconnected"
         @click="remove"
       >
         {{ deleting ? "Deleting…" : "Delete machine" }}
       </button>
       <button type="button" class="btn btn-ghost" :disabled="busy()" @click="dismiss">Cancel</button>
-      <button type="submit" class="btn btn-primary" :disabled="busy()">
+      <button type="submit" class="btn btn-primary" :disabled="busy() || gatewayDisconnected">
         {{ saving ? "Saving…" : machine ? "Save changes" : "Continue to SSH" }}
       </button>
     </div>
@@ -387,6 +388,7 @@
 
     <div :else class="ssh-tab">
       <SshPanel
+        :gatewayDisconnected
         :api
         :machine
         @changed="$emit('changed')"

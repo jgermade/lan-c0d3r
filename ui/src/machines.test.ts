@@ -78,6 +78,18 @@ describe("statuses", () => {
     expect(statusView(status({ state: "unknown" })).tone).toBe("muted")
   })
 
+  it("does not mistake an unreachable gateway for an offline machine", () => {
+    const cached = status({ state: "online", checked_at: 100, latency_ms: 3, ssh_banner: "ssh" })
+    expect(statusView(cached, false)).toEqual({ label: "unknown", tone: "muted" })
+    expect(statusView(status({ state: "offline", waking: true }), false)).toEqual({ label: "unknown", tone: "muted" })
+    expect(statusDetail(cached, 125, false)).toBe("Last checked 25 s ago")
+    expect(statusDetail(cached, 165, false)).toBe("Last checked 1 min ago")
+    expect(statusDetail(status({}), 125, false)).toBe("Not verified")
+    expect(cached.state).toBe("online")
+    expect(cached.checked_at).toBe(100)
+    expect(statusView(cached, true)).toEqual({ label: "online", tone: "ok" })
+  })
+
   it("describe the last probe", () => {
     const now = 1_000
     expect(statusDetail(status({}), now)).toBe("")

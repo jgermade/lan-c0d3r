@@ -38,6 +38,8 @@
     selectedTool = null
   }
 
+  const disconnected = () => !!loadError
+  const verifiedAvailable = (m, r) => !disconnected() && available(m, r)
   const selected = () => machines.find((m) => m.id === selectedId) ?? machines[0] ?? null
 
   // Auto-open log panel while a tmux install is running (e.g. after reload),
@@ -64,6 +66,7 @@
   }
 
   const track = async (machine, action, work) => {
+    if (disconnected()) return
     busy = { ...busy, [machine.id]: action }
     try {
       await work()
@@ -132,7 +135,7 @@
   const isInstallingTmux = (machine) =>
     busy[machine.id] === "tmux" || machine.ssh.tmux_install === "running"
 
-  const cardBusy = (machine) => !!busy[machine.id] || machine.ssh.tmux_install === "running"
+  const cardBusy = (machine) => disconnected() || !!busy[machine.id] || machine.ssh.tmux_install === "running"
   const hasInstallLog = (machine) => !!logOpen[machine.id] || machine.ssh.tmux_install !== null
   const logToggleLabel = (machine) =>
     logOpen[machine.id] ? "Hide log" : isInstallingTmux(machine) ? "Show log" : "Show last log"
@@ -214,12 +217,13 @@
   }
 
   const openSsh = (machine) => {
+    if (disconnected()) return
     $emit("ssh", machine)
   }
 </script>
 
 <section class="detail">
-  <p :if="loadError" class="notice error" role="alert">Could not load the machines: {{ loadError }}</p>
+  <p :if="loadError" class="notice error" role="alert">Could not refresh machines: {{ loadError }}. {{ loaded ? "Showing last known data. Status and SSH are unverified." : "Machine status is unknown." }} Reconnecting automatically…</p>
 
   <div :if="loaded && !selected()" class="empty-state">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -228,7 +232,7 @@
     </svg>
     <h2>No machines yet</h2>
     <p>Add a Mac or Linux host on your LAN to connect over SSH and launch coding-agent sessions.</p>
-    <button type="button" class="btn btn-primary" @click="$emit('add')">Add your first machine</button>
+    <button type="button" class="btn btn-primary" :disabled="disconnected()" @click="$emit('add')">Add your first machine</button>
   </div>
 
   <div :elseif="selected()" class="machine-view" :style="`--machine-color: ${machineColor(selected())}`">
@@ -240,7 +244,7 @@
           <a
             :if="selected().ssh.state === 'ready' && selected().status.state === 'online'"
             class="btn btn-sm"
-            :href="screenHref(selected().id)"
+            :href="disconnected() ? null : screenHref(selected().id)" :aria-disabled="disconnected()"
             title="Open the machine's desktop (noVNC over SSH)"
           >
             <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -250,7 +254,7 @@
             Screen
           </a>
           <FilesButton :if="selected().ssh.state === 'ready' && selected().status.state === 'online'"
-            :api :machine="selected().id" :machineName="selected().name" />
+            :api :machine="selected().id" :machineName="selected().name" :disabled="disconnected()" />
         </div>
 
         <div class="facts">
@@ -270,25 +274,25 @@
             <span class="sep">·</span>
             <span>{{ selected().power_method === "wol" ? "Wake-on-LAN" : "Manual power" }}</span>
           </span>
-          <span :if="statusDetail(selected().status, now)" class="fact probe">
+          <span :if="statusDetail(selected().status, now, !disconnected())" class="fact probe">
             <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="10" cy="10" r="7.5" />
               <path d="M10 6v4l2.5 1.5" />
             </svg>
-            {{ statusDetail(selected().status, now) }}
+            {{ statusDetail(selected().status, now, !disconnected()) }}
           </span>
         </div>
       </div>
 
       <div class="header-right">
         <div class="pills">
-          <span class="pill" :class="sshView(selected().ssh).tone">
+          <span class="pill" :class="sshView(selected().ssh, !disconnected()).tone">
             <span class="dot" aria-hidden="true"></span>
-            {{ sshView(selected().ssh).label }}
+            {{ sshView(selected().ssh, !disconnected()).label }}
           </span>
-          <span class="pill" :class="statusView(selected().status).tone">
+          <span class="pill" :class="statusView(selected().status, !disconnected()).tone">
             <span class="dot" aria-hidden="true"></span>
-            {{ statusView(selected().status).label }}
+            {{ statusView(selected().status, !disconnected()).label }}
           </span>
         </div>
 
@@ -324,6 +328,7 @@
           :if="selected().ssh.state !== 'ready'"
           type="button"
           class="btn btn-sm btn-primary"
+          :disabled="disconnected()"
           @click="openSsh(selected())"
         >
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -378,7 +383,7 @@
       </div>
     </div>
 
-    <div :if="selected().ssh.state === 'host_key_changed'" class="callout bad">
+    <div :if="!disconnected() && selected().ssh.state === 'host_key_changed'" class="callout bad">
       <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <circle cx="10" cy="10" r="8" />
         <path d="M10 6v4M10 14h.01" />
@@ -386,15 +391,15 @@
       <span>This machine showed a different host key, so lan-c0d3r refuses to connect. Open SSH to verify it.</span>
     </div>
 
-    <div :if="macHint(selected())?.kind === 'suggest'" class="callout">
+    <div :if="!disconnected() && macHint(selected())?.kind === 'suggest'" class="callout">
       <span>
         Gateway sees <code class="inline-code">{{ macHint(selected()).mac }}</code> at this address.
-        <button type="button" class="btn-link" :disabled="!!busy[selected().id]" @click="useMac(selected(), macHint(selected()).mac)">
+        <button type="button" class="btn-link" :disabled="cardBusy(selected())" @click="useMac(selected(), macHint(selected()).mac)">
           Use this MAC address
         </button>
       </span>
     </div>
-    <div :elseif="macHint(selected())?.kind === 'mismatch'" class="callout warn">
+    <div :elseif="!disconnected() && macHint(selected())?.kind === 'mismatch'" class="callout warn">
       <span>
         Gateway sees <code class="inline-code">{{ macHint(selected()).mac }}</code> here instead of the registered MAC.
       </span>
@@ -413,9 +418,9 @@
       <h2>Sessions</h2>
       <div :if="windows(selected()) && selected().ssh.state === 'ready'" class="windows-shell" aria-label="PowerShell sessions">
         <ToolIcon name="shell" />
-        <a :if="available(selected(),windowsRunners[0])" class="btn btn-sm" :href="terminalHref(selected().id,windowsRunners[0].session)">PowerShell</a>
-        <a :if="available(selected(),windowsRunners[0]) && selected().ssh.capabilities.windows_helper" class="btn btn-sm" :href="terminalHref(selected().id,windowsRunners[0].session + '-saved')">Attach persistent</a>
-        <small :if="!available(selected(),windowsRunners[0])">Offline</small>
+        <a :if="verifiedAvailable(selected(),windowsRunners[0])" class="btn btn-sm" :href="terminalHref(selected().id,windowsRunners[0].session)">PowerShell</a>
+        <a :if="verifiedAvailable(selected(),windowsRunners[0]) && selected().ssh.capabilities.windows_helper" class="btn btn-sm" :href="terminalHref(selected().id,windowsRunners[0].session + '-saved')">Attach persistent</a>
+        <small :if="!verifiedAvailable(selected(),windowsRunners[0])">{{ disconnected() ? "Unverified" : "Offline" }}</small>
       </div>
       <button
         type="button"
@@ -437,9 +442,9 @@
           <article :each="runner in group.runners" :key="runner.name" :data-runner="runner.name">
             <strong><ToolIcon :name="runner.name" />{{ runner.label }}</strong>
             <div class="windows-actions">
-              <a :if="available(selected(), runner)" class="btn btn-sm" :href="terminalHref(selected().id,runner.session)">Open direct</a>
-              <small :else>{{ selected().status.state === 'online' ? "Not detected" : "Offline" }}</small>
-              <a :if="available(selected(),runner) && selected().ssh.capabilities.windows_helper && (runner.name !== 'opencode' || selected().ssh.capabilities.windows_opencode_helper)" class="btn btn-sm" :href="terminalHref(selected().id,runner.session + '-saved')">Attach persistent</a>
+              <a :if="verifiedAvailable(selected(), runner)" class="btn btn-sm" :href="terminalHref(selected().id,runner.session)">Open direct</a>
+              <small :else>{{ disconnected() ? "Unverified" : selected().status.state === 'online' ? "Not detected" : "Offline" }}</small>
+              <a :if="verifiedAvailable(selected(),runner) && selected().ssh.capabilities.windows_helper && (runner.name !== 'opencode' || selected().ssh.capabilities.windows_opencode_helper)" class="btn btn-sm" :href="terminalHref(selected().id,runner.session + '-saved')">Attach persistent</a>
             </div>
           </article>
         </div>
@@ -472,13 +477,14 @@
       :now
       :checking="busy[selected().id] === 'check'"
       :checkDisabled="cardBusy(selected())"
+      :gatewayDisconnected="disconnected()"
       @check="check(selected())"
       @tool="selectedTool = $event.detail"
       @refresh="$emit('refresh-sessions', $event.detail)"
     />
     <div :elseif="selected().ssh.state !== 'ready'" class="setup-cta">
       <p>Set up SSH to manage terminal and agent sessions on <strong>{{ selected().name }}</strong>.</p>
-      <button type="button" class="btn btn-primary btn-sm" @click="openSsh(selected())">Set up SSH</button>
+      <button type="button" class="btn btn-primary btn-sm" :disabled="disconnected()" @click="openSsh(selected())">Set up SSH</button>
     </div>
 
     <ToolDetailModal
@@ -487,7 +493,7 @@
       :toolName="selectedTool"
       :busy="cardBusy(selected())"
       :profiles
-      :canStart="selected().status.state === 'online' && selected().ssh.state === 'ready' && !!selected().ssh.capabilities?.tools?.tmux"
+      :canStart="!disconnected() && selected().status.state === 'online' && selected().ssh.state === 'ready' && !!selected().ssh.capabilities?.tools?.tmux"
       @detect="testAgain(selected())"
       @install-tmux="installTmux(selected())"
       @start="quickStart(selected(), $event.detail)"
@@ -497,6 +503,7 @@
 </section>
 
 <style scoped>
+  .btn[aria-disabled="true"] { opacity: .5; cursor: not-allowed; pointer-events: none; }
   .windows-group + .windows-group { margin-top: 1rem; }
   .windows-group h3 { font-size: .9375rem; margin: 0 0 .625rem; }
   .windows-runners { display: grid; grid-template-columns: repeat(auto-fill,minmax(min(100%, 9.25rem),1fr)); gap: .5rem; }

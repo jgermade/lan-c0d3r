@@ -138,7 +138,8 @@ export interface StatusView {
   tone: Tone
 }
 
-export function statusView(status: MachineStatus): StatusView {
+export function statusView(status: MachineStatus, verified = true): StatusView {
+  if (!verified) return { label: "unknown", tone: "muted" }
   if (status.waking && status.state !== "online") return { label: "waking…", tone: "busy" }
   switch (status.state) {
     case "online":
@@ -155,7 +156,8 @@ export function statusView(status: MachineStatus): StatusView {
 }
 
 /** One line about the last probe: what answered, or what went wrong. */
-export function statusDetail(status: MachineStatus, nowSeconds: number): string {
+export function statusDetail(status: MachineStatus, nowSeconds: number, verified = true): string {
+  if (!verified) return status.checked_at === null ? "Not verified" : `Last checked ${ago(status.checked_at, nowSeconds)}`
   if (status.checked_at === null) return ""
   const parts: string[] = []
   if (status.state === "online") {
@@ -208,7 +210,8 @@ export function sshTarget(machine: Machine): string {
   return `${machine.ssh_user}@${host}${port}`
 }
 
-export function sshView(ssh: SshSummary): StatusView {
+export function sshView(ssh: SshSummary, verified = true): StatusView {
+  if (!verified) return { label: "SSH unverified", tone: "muted" }
   switch (ssh.state) {
     case "ready":
       return { label: "SSH ready", tone: "ok" }
