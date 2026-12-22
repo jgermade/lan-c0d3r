@@ -4,6 +4,7 @@
 pub mod access;
 pub mod agents;
 pub mod auth;
+pub mod ci;
 pub mod cli;
 pub mod db;
 pub mod detect;

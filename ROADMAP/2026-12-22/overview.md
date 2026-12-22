@@ -63,6 +63,14 @@ details are in [`milestones.md`](./milestones.md).
 - **In a sandbox,** `make test-setup` needs root and systemd, and shellcheck is not
   installed: record `2026-12-17.m6-installer` says how both were run.
 
+## CI runner extension (2026-12-22)
+
+M14 adds an optional GitHub Actions runner to each registered machine, independent
+of interactive agent sessions. Start with explicit enable/drain, one-job JIT
+registrations and isolated containers; native mode is opt-in for dedicated
+accounts. Other CI providers and automatic power management are later phases.
+See [CI setup](../../docs/ci-runners.md).
+
 ## Goal
 
 Manage the coding-agent machines of a home LAN from one web UI served by a Raspberry Pi

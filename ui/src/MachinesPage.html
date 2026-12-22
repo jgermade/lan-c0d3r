@@ -1,5 +1,6 @@
-<script :setup="{ api, machines = [], selectedId = null, loaded = false, loadError = '', now = Date.now() / 1000, openSessionsFor = null, sessionsByMachine = {}, profiles = [] }">
+<script :setup="{ api, machines = [], selectedId = null, loaded = false, loadError = '', now = Date.now() / 1000, openSessionsFor = null, sessionsByMachine = {}, profiles = [], ciAuthorized = false }">
   const FilesButton = await import("./FilesButton.html")
+  const CiRunnerPanel = await import("./CiRunnerPanel.html")
   // Details for the machine selected in the top bar.
   const SessionsPanel = await import("./SessionsPanel.html")
   const InstallLogPanel = await import("./InstallLogPanel.html")
@@ -351,6 +352,9 @@
         </button>
       </div>
     </div>
+
+    <CiRunnerPanel :api :machine="selected()" :authorized="ciAuthorized" :disconnected="disconnected()"
+      @replace="$emit('replace', $event.detail)" @refresh="$emit('refresh')" />
 
     <div :if="missingTmux(selected())" class="callout warn">
       <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

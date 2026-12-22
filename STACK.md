@@ -23,6 +23,16 @@ local app data; the helper owner is never started automatically.
 Remote target access still goes through SSH. The gateway itself has an isolated
 local PTY service (approved 2026-12-22).
 
+Optional CI runners (approved 2026-12-22) are separate from agents: GitHub's
+official one-job JIT runner is started on an SSH-verified machine, in a fresh
+Linux container by default or from a separately prepared native template under
+a dedicated non-administrator SSH account. The gateway only holds the scoped
+API token in process memory, uses a fixed HTTPS endpoint without redirects
+or proxies, and sends JIT credentials through raw SSH standard input. The
+initial scope is trusted private repositories or restricted organization groups;
+no automatic wake or suspend. Enable and immediate revocation require a signed-in
+device and fresh TOTP. Disable drains the current one-job slot without killing it.
+
 The current plan is in the latest [`ROADMAP/`](./ROADMAP/) directory; the design
 decisions behind it are in `RECORD/2026-12-16.project-design`.
 
@@ -224,7 +234,7 @@ binary.
     only on explicit Windows helper installation, with signature and digest verification;
   - the default session folder `~/c0d3r` on demand when starting a session in it if it
     does not exist yet.
-- **Installing tools: only tmux and the optional Windows session helper.** When the user asks
+- **Installing tools: tmux, the optional Windows session helper, and the official GitHub CI runner container.** When the user asks
   for it ("Install tmux with Homebrew" on the machine's card), lan-c0d3r runs
   `brew install tmux` as the machine's SSH user, with the `brew` detection found
   (`/opt/homebrew`, or `/home/linuxbrew/.linuxbrew` on Linux). Never with sudo, and it
@@ -234,7 +244,9 @@ binary.
   request downloads the gateway version's architecture-specific EXE and authenticates
   the Sigstore manifest and digest before transmitting it via a pinned SSH connection.
   The script verifies again, atomically writes only the managed file in local app data,
-  and neither changes PATH nor creates a service. Nothing else is installed.
+  and neither changes PATH nor creates a service. On explicit CI enable, the
+  official GitHub runner container may be pulled; native templates and Docker
+  itself must be prepared by the user. Nothing else is installed.
 - **Agent credentials stay on their machine**, in per-account container volumes (or the
   host's own configuration in host mode). The gateway never stores or relays them.
 - **No external resources at runtime.** The UI is served only from the embedded build:

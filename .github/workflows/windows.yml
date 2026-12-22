@@ -9,6 +9,8 @@ on:
       - 'crates/lan-c0d3r/src/windows_helper.rs'
       - 'crates/lan-c0d3r/src/release.rs'
       - 'crates/lan-c0d3r/src/remote.rs'
+      - 'crates/lan-c0d3r/src/ci.rs'
+      - 'scripts/test-ci-runner.ps1'
       - 'scripts/test-windows-helper.ps1'
       - '.github/workflows/release.yml'
       - '.github/workflows/windows.yml'
@@ -61,6 +63,10 @@ jobs:
             Write-Output "::error::$diagnostic"
             exit 1
           }
+
+      - name: Verify native CI runner command syntax
+        shell: powershell
+        run: ../scripts/test-ci-runner.ps1
 
       - name: Build native release executable
         run: cargo build --release --locked

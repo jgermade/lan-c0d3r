@@ -142,3 +142,25 @@ it("browses directories first and submits edits with their original revision", a
   await api.files(3, update)
   expect(seen[1]).toMatchObject({ input: "/api/machines/3/files", method: "POST", body: update })
 })
+
+it("reports a CI runner without leaking credentials, and accepts older gateways", () => {
+  const runner = { state: "running_job", enabled: true, mode: "container", name: "lan-c0d3r-1-test", message: null }
+  expect(parseMachine(machineJson({ ci_runner: runner })).ci_runner).toEqual(runner)
+  expect(parseMachine(machineJson()).ci_runner).toBeUndefined()
+  expect(() => parseMachine(machineJson({ ci_runner: { ...runner, state: "bogus" } }))).toThrow()
+})
+
+it("sends the CI credential only with the explicit enable request", async () => {
+  const requests: { input: string, method?: string, body?: BodyInit | null }[] = []
+  const fetcher: Fetch = async (input, init) => {
+    requests.push({ input: String(input), method: init?.method, body: init?.body })
+    return jsonResponse({ state: "starting", enabled: true, mode: "container", name: null, message: null })
+  }
+  const api = createApi(fetcher)
+  await api.enableCiRunner(7, { config: { scope: { kind: "repository", owner: "owner", repository: "repo" }, mode: "container", labels: [], docker_context: "default" }, token: "fake_token_only", code: "123456", trusted_workflows: true })
+  await api.disableCiRunner(7)
+  expect(requests[0].input).toBe("/api/machines/7/ci")
+  expect(JSON.parse(String(requests[0].body)).token).toBe("fake_token_only")
+  expect(requests[1].input).toBe("/api/machines/7/ci/disable")
+  expect(requests[1].body).toBeUndefined()
+})
