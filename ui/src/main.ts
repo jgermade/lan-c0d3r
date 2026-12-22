@@ -3,6 +3,7 @@ import Gate from "./Gate.html"
 import { createApi } from "./api"
 import { continueIntegration } from "./integrations"
 import { showToast, showConnectionToast } from "./toast"
+import { watchRecovery } from "./reconnect"
 
 try {
   const saved = window.localStorage.getItem("lan-c0d3r.theme")
@@ -14,18 +15,7 @@ try {
 }
 
 const api = createApi()
-let retry: ReturnType<typeof setTimeout> | null = null
-const reconnect = async () => {
-  retry = null
-  if (!api.connectionLost()) return
-  try { await api.health() } catch { /* Continue probing, never replay a write. */ }
-  if (api.connectionLost() && retry === null) retry = setTimeout(reconnect, 3000)
-}
-api.onConnectionChange(connected => {
-  showConnectionToast(connected)
-  if (retry !== null) clearTimeout(retry)
-  retry = connected ? null : setTimeout(reconnect, 3000)
-})
+watchRecovery(api, showConnectionToast)
 if (window.location.pathname === "/ci-integration-callback") {
   const args=new URLSearchParams(location.search)
   const state=args.get("state") ?? ""

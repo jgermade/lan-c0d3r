@@ -1,3 +1,4 @@
+import { intergateRenewURL, renewIntergateAccess, RENEW_FAILURE_COOLDOWN_MS } from "./intergateRenew"
 // Client for the lan-c0d3r HTTP API. Responses are checked, not trusted:
 // a shape the UI does not expect fails loudly here instead of rendering
 // half a page.
@@ -386,10 +387,23 @@ export class ApiError extends Error {
 export const CONNECTION_ERROR = "the server is unreachable"
 export const UNCONFIRMED_REQUEST = "Request not confirmed. Check its result before retrying."
 export const isConnectionError = (error: unknown): boolean => error instanceof ApiError && error.status === 0
-export const isConnectionMessage = (message: string): boolean => message === CONNECTION_ERROR
+export const ACCESS_ERROR = "gateway access needs to be restored"
+export const isConnectionMessage = (message: string): boolean => message === CONNECTION_ERROR || message === ACCESS_ERROR
 
 /** The codes that mean this browser must sign in (or set lan-c0d3r up) again. */
 export const SIGNED_OUT_CODES: readonly string[] = ["signed_out", "setup_required"]
+
+export type ConnectionIssue = "network" | "access"
+export const HEALTH_TIMEOUT_MS = 5_000
+export const STATUS_TIMEOUT_MS = 12_000
+export const READ_TIMEOUT_MS = 30_000
+const ACCESS_CODE = "gateway_access_required"
+
+class GatewayAccessChallenge extends ApiError {
+  constructor(message: string, readonly renewUrl: string | null) {
+    super(0, message, null, ACCESS_CODE)
+  }
+}
 
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>
 
@@ -910,19 +924,54 @@ async function send<T>(
   signedOut: () => void = () => undefined,
 ): Promise<T> {
   const headers: Record<string, string> = { accept: "application/json" }
-  const init: RequestInit = { method, headers }
+  const reading = method === "GET" || method === "HEAD"
+  if (reading) headers["X-Intergate-Renew"] = "1"
+  // An API request is not a browser navigation. Do not follow an access
+  // proxy's cross-origin sign-in redirect (or send a mutation to a new URL).
+  const init: RequestInit = { method, headers, redirect: "manual", credentials: "same-origin", ...(reading ? { cache: "no-store" } : {}) }
   if (body !== undefined) {
     headers["content-type"] = "application/json"
     init.body = JSON.stringify(body)
   }
+  const unavailable = (issue: ConnectionIssue = "network") => new ApiError(
+    0, reading ? issue === "access" ? ACCESS_ERROR : CONNECTION_ERROR : UNCONFIRMED_REQUEST,
+    null, issue === "access" ? ACCESS_CODE : null,
+  )
+  // Cap both waiting for headers and consuming the response body. A proxy may
+  // leave a dead tunnel's request open even after the gateway is back.
+  // Never apply a read deadline to a long-running mutation or replay it.
+  const controller = reading ? new AbortController() : null
+  let timer: ReturnType<typeof setTimeout> | undefined
+  if (controller) init.signal = controller.signal
+  const readResponse = async () => {
+    const response = await fetchFn(path, init)
+    if (response.type === "opaqueredirect" || response.redirected || (response.status >= 300 && response.status < 400)) {
+      throw unavailable("access")
+    }
+    return { response, text: await response.text() }
+  }
   let response: Response
   let text: string
-  const unavailable = () => new ApiError(0, method === "GET" || method === "HEAD" ? CONNECTION_ERROR : UNCONFIRMED_REQUEST)
   try {
-    response = await fetchFn(path, init)
-    text = await response.text()
-  } catch {
+    const request = readResponse()
+    const result = controller ? await Promise.race([
+      request,
+      new Promise<never>((_, reject) => {
+        const deadline = path === "/api/health" ? HEALTH_TIMEOUT_MS :
+          path === "/api/machines" || path === "/api/auth" ? STATUS_TIMEOUT_MS : READ_TIMEOUT_MS
+        timer = setTimeout(() => {
+          reject(unavailable())
+          controller.abort()
+        }, deadline)
+      }),
+    ]) : await request
+    response = result.response
+    text = result.text
+  } catch (error) {
+    if (isConnectionError(error)) throw error
     throw unavailable()
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
   }
   let payload: unknown = null
   if (text) {
@@ -933,13 +982,38 @@ async function send<T>(
     }
   }
   if (!response.ok) {
+    // The opt-in protected-tunnel challenge is distinct from the gateway's
+    // own signed_out response. Only safe reads may perform the handshake.
+    if (response.status === 401) {
+      const jsonChallenge = isObject(payload) && payload.code === "intergate_access_required"
+      const headChallenge = method === "HEAD" && response.headers.get("x-intergate-access-required") === "1"
+      if (jsonChallenge || headChallenge) {
+        const url = isObject(payload) && typeof payload.renew_url === "string" ? payload.renew_url : response.headers.get("x-intergate-renew-url")
+        throw new GatewayAccessChallenge(reading ? ACCESS_ERROR : UNCONFIRMED_REQUEST, reading ? url : null)
+      }
+    }
     // A proxy error page is not evidence that the lan-c0d3r gateway answered.
-    if ([502, 503, 504].includes(response.status) && payload === null) throw unavailable()
+    // Preserve structured backend SSH errors. Health itself cannot report one.
+    if ([502, 503, 504].includes(response.status) && (payload === null || path === "/api/health")) throw unavailable()
+    if ([401, 403].includes(response.status) && payload === null &&
+        (response.headers.get("content-type")?.includes("text/html") || /^\s*<!doctype html|^\s*<html/i.test(text))) {
+      throw unavailable("access")
+    }
     const error = errorFrom(response.status, payload)
     if (response.status === 401 && error.code !== null && SIGNED_OUT_CODES.includes(error.code)) signedOut()
     throw error
   }
-  return parse(payload)
+  // Some access proxies serve a login page with HTTP 200 instead of JSON.
+  if (payload === null && (/text\/html/i.test(response.headers.get("content-type") ?? "") || /^\s*(?:<!doctype html|<html)/i.test(text))) {
+    throw unavailable(/sign[- ]?in|log[- ]?in/i.test(text) ? "access" : "network")
+  }
+  try {
+    return parse(payload)
+  } catch (error) {
+    // An unexpected response from the health endpoint is not a live gateway.
+    if (path === "/api/health") throw unavailable()
+    throw error
+  }
 }
 
 const nothing = (): void => undefined
@@ -1076,7 +1150,7 @@ export interface Api {
   discardTunnelKey(): Promise<TunnelView>
   /** Called when a request finds this browser signed out (or lan-c0d3r not set up). */
   onSignedOut(listener: () => void): () => void
-  onConnectionChange(listener: (connected: boolean) => void): () => void
+  onConnectionChange(listener: (connected: boolean, issue: ConnectionIssue | null) => void): () => void
   connectionLost(): boolean
 }
 
@@ -1085,32 +1159,82 @@ const device = (value: unknown) => {
   return parseDevice((value as { device?: unknown }).device)
 }
 
-export function createApi(rawFetch: Fetch = browserFetch): Api {
+export function createApi(rawFetch: Fetch = browserFetch, origin = typeof location === "undefined" ? "" : location.origin): Api {
   const listeners = new Set<() => void>()
   const signedOut = () => {
     for (const listener of listeners) listener()
   }
-  const connectionListeners = new Set<(connected: boolean) => void>()
+  const connectionListeners = new Set<(connected: boolean, issue: ConnectionIssue | null) => void>()
   let connected = true
+  let issue: ConnectionIssue | null = null
   let requestId = 0
   let recoveryAfter = 0
-  const report = (next: boolean, id: number) => {
-    // A response from a request already in flight before a loss may be stale.
-    // Wait for a new request to succeed before announcing recovery.
-    if (!next) recoveryAfter = requestId
-    else if (id <= recoveryAfter) return
-    if (connected === next) return
-    connected = next
-    for (const listener of connectionListeners) listener(next)
+  let lastVerified = 0
+  const report = (next: boolean, id: number, failure: ConnectionIssue = "network") => {
+    const previousIssue = issue
+    const previousConnected = connected
+    if (next) {
+      // Only a request begun after a detected loss can restore connection.
+      if (id <= recoveryAfter) return
+      lastVerified = Math.max(lastVerified, id)
+      connected = true
+      issue = null
+    } else {
+      // A stale timeout must not override a newer verified gateway response.
+      if (id <= lastVerified) return
+      recoveryAfter = Math.max(recoveryAfter, connected ? requestId : id)
+      connected = false
+      // An observed access redirect needs a browser navigation; subsequent
+      // network failures must not hide that information before recovery.
+      issue = issue === "access" ? issue : failure
+    }
+    if (previousConnected === connected && previousIssue === issue) return
+    for (const listener of connectionListeners) listener(connected, issue)
+  }
+  let renewal: Promise<boolean> | null = null
+  let renewalGeneration = 0
+  let renewAfter = 0
+  const tryRenew = (url: string | null): Promise<boolean> => {
+    if (!url || !intergateRenewURL(url, origin)) return Promise.resolve(false)
+    if (renewal) return renewal
+    if (Date.now() < renewAfter) return Promise.resolve(false)
+    renewal = renewIntergateAccess(rawFetch, url, origin).then(ok => {
+      if (ok) renewalGeneration++
+      else renewAfter = Date.now() + RENEW_FAILURE_COOLDOWN_MS
+      return ok
+    }).finally(() => { renewal = null })
+    return renewal
   }
   const call = async <T>(method: string, path: string, parse: (value: unknown) => T, body?: unknown) => {
-    const id = ++requestId
+    let id = ++requestId
+    const startedGeneration = renewalGeneration
     try {
-      const result = await send(rawFetch, method, path, parse, body, signedOut)
+      let result: T
+      try {
+        result = await send(rawFetch, method, path, parse, body, signedOut)
+      } catch (error) {
+        // A cookie may expire while the dashboard remains authenticated.
+        // Join one renewal for all concurrent safe reads, then retry each
+        // read at most once. Never send a mutation a second time.
+        if (!(error instanceof GatewayAccessChallenge) || (method !== "GET" && method !== "HEAD") ||
+            !error.renewUrl || !intergateRenewURL(error.renewUrl, origin) ||
+            !(startedGeneration !== renewalGeneration || await tryRenew(error.renewUrl))) throw error
+        id = ++requestId
+        try {
+          result = await send(rawFetch, method, path, parse, body, signedOut)
+        } catch (retryError) {
+          // A browser may reject the renewed cookie. Avoid continuously
+          // minting grants when one exchange did not restore API access.
+          if (retryError instanceof ApiError && retryError.code === ACCESS_CODE) {
+            renewAfter = Date.now() + RENEW_FAILURE_COOLDOWN_MS
+          }
+          throw retryError
+        }
+      }
       report(true, id)
       return result
     } catch (error) {
-      if (isConnectionError(error)) report(false, id)
+      if (error instanceof ApiError && isConnectionError(error)) report(false, id, error.code === ACCESS_CODE ? "access" : "network")
       // Authentication and application errors still prove the gateway answered,
       // but an unrecognized proxy response does not.
       else if (error instanceof ApiError && error.code !== null) report(true, id)

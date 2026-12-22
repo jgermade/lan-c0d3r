@@ -17,10 +17,60 @@ use super::assets::{Asset, Assets};
 /// `safeEval`, so scripts need neither `'unsafe-eval'` nor `'unsafe-inline'`.
 /// Styles allow inline: xterm.js draws with `<style>` elements and `style`
 /// attributes (approved in M3). `connect-src 'self'` covers the terminal's
-/// same-origin WebSocket.
+/// same-origin WebSocket. On a configured Intergate tunnel only, add the
+/// exact validated dashboard renewal path, never a wildcard or LAN-supplied host.
 pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; \
 style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; \
 object-src 'none'; base-uri 'none'; form-action 'self' https://github.com; frame-ancestors 'none'";
+
+/// The same parent HTTPS origin is validated independently by the browser UI.
+/// Do not extend CSP for a LAN listener, another sish provider, or a stale
+/// tunnel host that no longer matches the persisted configuration.
+pub(super) fn intergate_renew_endpoint(
+    settings: &crate::tunnel::settings::Settings,
+    headers: &HeaderMap,
+) -> Option<String> {
+    use crate::tunnel::settings::{Kind, dashboard};
+    if settings.kind != Kind::Intergate {
+        return None;
+    }
+    let dashboard = reqwest::Url::parse(&dashboard(settings.dashboard.as_deref()?).ok()?).ok()?;
+    let host = headers.get(header::HOST)?.to_str().ok()?;
+    let current = reqwest::Url::parse(&format!("https://{host}")).ok()?;
+    if !current.username().is_empty()
+        || current.password().is_some()
+        || current.path() != "/"
+        || current.query().is_some()
+        || current.fragment().is_some()
+    {
+        return None;
+    }
+    let current_host = current.host_str()?;
+    if !current_host.eq_ignore_ascii_case(&settings.public_host())
+        || current_host.split_once('.')?.1 != dashboard.host_str()?
+        || current.port() != dashboard.port()
+        || !dashboard.host_str()?.contains('.')
+    {
+        return None;
+    }
+    Some(format!(
+        "{}/__intergate/renew",
+        dashboard.origin().ascii_serialization()
+    ))
+}
+
+fn content_security_policy(renew_endpoint: Option<&str>) -> HeaderValue {
+    if let Some(endpoint) = renew_endpoint {
+        let policy = CONTENT_SECURITY_POLICY.replace(
+            "connect-src 'self';",
+            &format!("connect-src 'self' {endpoint};"),
+        );
+        if let Ok(value) = HeaderValue::from_str(&policy) {
+            return value;
+        }
+    }
+    HeaderValue::from_static(CONTENT_SECURITY_POLICY)
+}
 
 pub const CACHE_IMMUTABLE: &str = "public, max-age=31536000, immutable";
 pub const CACHE_REVALIDATE: &str = "no-cache";
@@ -54,6 +104,16 @@ impl Encoding {
 
 /// Answers a request for the embedded UI.
 pub fn serve(assets: &Assets, method: &Method, path: &str, headers: &HeaderMap) -> Response<Body> {
+    serve_with_renew_endpoint(assets, method, path, headers, None)
+}
+
+pub(super) fn serve_with_renew_endpoint(
+    assets: &Assets,
+    method: &Method,
+    path: &str,
+    headers: &HeaderMap,
+    renew_endpoint: Option<&str>,
+) -> Response<Body> {
     if method != Method::GET && method != Method::HEAD {
         return Response::builder()
             .status(StatusCode::METHOD_NOT_ALLOWED)
@@ -92,6 +152,18 @@ pub fn serve(assets: &Assets, method: &Method, path: &str, headers: &HeaderMap) 
         response = response.header(header::VARY, "Accept-Encoding");
     }
 
+    if asset.content_type.starts_with("text/html") {
+        response = response
+            .header(
+                header::CONTENT_SECURITY_POLICY,
+                content_security_policy(renew_endpoint),
+            )
+            .header(
+                header::REFERRER_POLICY,
+                HeaderValue::from_static("no-referrer"),
+            );
+    }
+
     let if_none_match = headers.get_all(header::IF_NONE_MATCH);
     if if_none_match
         .iter()
@@ -110,14 +182,6 @@ pub fn serve(assets: &Assets, method: &Method, path: &str, headers: &HeaderMap) 
         .header(header::CONTENT_LENGTH, body.len());
     if let Some(coding) = encoding.header_value() {
         response = response.header(header::CONTENT_ENCODING, coding);
-    }
-    if asset.content_type.starts_with("text/html") {
-        response = response
-            .header(header::CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY)
-            .header(
-                header::REFERRER_POLICY,
-                HeaderValue::from_static("no-referrer"),
-            );
     }
     let body = if method == Method::HEAD {
         Body::empty()
@@ -419,6 +483,61 @@ mod tests {
             header(&response, header::REFERRER_POLICY),
             Some("no-referrer")
         );
+    }
+
+    #[test]
+    fn intergate_renew_csp_is_only_the_configured_parent_path() {
+        use crate::tunnel::settings::{Kind, Settings};
+        let mut settings = Settings {
+            kind: Kind::Intergate,
+            dashboard: Some("https://gate.example.com".into()),
+            server_host: "gate.example.com".into(),
+            server_port: 2222,
+            host_key: "SHA256:fixture".into(),
+            domain: "gate.example.com".into(),
+            subdomain: "coder".into(),
+            updated_at: 1,
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::HOST,
+            HeaderValue::from_static("coder.gate.example.com"),
+        );
+        let endpoint = intergate_renew_endpoint(&settings, &headers).unwrap();
+        assert_eq!(endpoint, "https://gate.example.com/__intergate/renew");
+        for method in [Method::GET, Method::HEAD] {
+            let response =
+                serve_with_renew_endpoint(&assets(), &method, "/", &headers, Some(&endpoint));
+            let policy = header(&response, header::CONTENT_SECURITY_POLICY).unwrap();
+            assert!(
+                policy.contains("connect-src 'self' https://gate.example.com/__intergate/renew;")
+            );
+            assert!(policy.contains("script-src 'self';"));
+            assert!(policy.contains("frame-ancestors 'none'"));
+        }
+        headers.insert(header::IF_NONE_MATCH, HeaderValue::from_static("\"1111\""));
+        let response =
+            serve_with_renew_endpoint(&assets(), &Method::GET, "/", &headers, Some(&endpoint));
+        assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+        assert!(
+            header(&response, header::CONTENT_SECURITY_POLICY)
+                .unwrap()
+                .contains(&endpoint)
+        );
+        headers.insert(
+            header::HOST,
+            HeaderValue::from_static("unrelated.example.com"),
+        );
+        assert!(intergate_renew_endpoint(&settings, &headers).is_none());
+        headers.insert(
+            header::HOST,
+            HeaderValue::from_static("coder.gate.example.com"),
+        );
+        settings.dashboard = Some("https://unrelated.example.com".into());
+        assert!(intergate_renew_endpoint(&settings, &headers).is_none());
+        settings.dashboard = Some("https://gate.example.com".into());
+        settings.kind = Kind::Sish;
+        assert!(intergate_renew_endpoint(&settings, &headers).is_none());
     }
 
     #[test]
