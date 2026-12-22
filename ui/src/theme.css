@@ -1348,9 +1348,13 @@ dialog.lc-modal[open]::backdrop {
   object-fit: fill;
 }
 
-/* The moving image pair holds the temporary leading-corner wedges. Its
- * image is present only for a book that changes face. */
+/* Only the temporary viewport seam snapshot overlays the two book faces. */
 :root:active-view-transition-type(books)::view-transition-image-pair(*) {
   background-size: 100% 100%;
   background-repeat: no-repeat;
+}
+
+:root:active-view-transition-type(books)::view-transition-group(.book-seams) {
+  z-index: 2147483647;
+  pointer-events: none;
 }
