@@ -3,8 +3,8 @@
 Manage the coding-agent machines of your LAN from one small gateway.
 
 A single Rust binary on a Raspberry Pi Zero 2 W serves a web UI to register machines
-(Mac mini, Linux mini PCs), wake them with Wake-on-LAN, and run Claude Code, Antigravity CLI
-and Codex CLI sessions in tmux, isolated in containers, from the LAN or from anywhere
+(Mac mini, Linux mini PCs), wake them with Wake-on-LAN, and run Claude Code, Antigravity CLI,
+Codex CLI and [OpenCode](docs/opencode.md) sessions in tmux, from the LAN or from anywhere
 through a sish-compatible tunnel such as [intergate](https://github.com/jgermade/intergate).
 
 Experimental [native Windows targets](docs/windows.md) support direct PowerShell, CLI launchers and an optional ConPTY helper.
@@ -146,6 +146,7 @@ Actions. Details in [`STACK.md`](STACK.md), Commands.
 
 ## Documents
 
+- [`docs/opencode.md`](docs/opencode.md): OpenCode installation, detection and sessions.
 - [`STACK.md`](STACK.md): stack, commands, boundaries and security invariants.
 - [`ROADMAP/`](ROADMAP/): the plan; the latest dated directory is the current one.
 - [`RECORD/`](RECORD/): project memory (decisions, progress, findings).

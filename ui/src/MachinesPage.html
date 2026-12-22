@@ -106,6 +106,7 @@
     { name: "agy", label: "Antigravity", session: "ag-antigravity" },
     { name: "claude", label: "Claude", session: "cc-claude" },
     { name: "codex", label: "Codex", session: "cx-codex" },
+    { name: "opencode", label: "OpenCode", session: "oc-opencode" },
   ]
   const windows = (m) => m.ssh.capabilities?.os === "windows"
   const available = (m, r) => m.status.state === "online" && (r.name === "shell" || !!m.ssh.capabilities.tools[r.name])
@@ -413,10 +414,10 @@
           <strong><ToolIcon :name="runner.name" />{{ runner.label }}</strong>
           <a :if="available(selected(), runner)" class="btn btn-sm" :href="terminalHref(selected().id,runner.session)">Open direct</a>
           <small :else>{{ selected().status.state === 'online' ? "Not detected" : "Offline" }}</small>
-          <a :if="available(selected(),runner) && selected().ssh.capabilities.windows_helper" class="btn btn-sm" :href="terminalHref(selected().id,runner.session + '-saved')">Attach persistent</a>
+          <a :if="available(selected(),runner) && selected().ssh.capabilities.windows_helper && (runner.name !== 'opencode' || selected().ssh.capabilities.windows_opencode_helper)" class="btn btn-sm" :href="terminalHref(selected().id,runner.session + '-saved')">Attach persistent</a>
         </article>
       </div>
-      <p class="windows-note">Direct sessions end on disconnect. <span :if="selected().ssh.capabilities.windows_helper">For persistence, run lan-c0d3r-session.exe serve followed by shell, agy, claude or codex on Windows first.</span></p>
+      <p class="windows-note">Direct sessions end on disconnect. <span :if="selected().ssh.capabilities.windows_helper">For persistence, run lan-c0d3r-session.exe serve followed by shell, agy, claude, codex or opencode on Windows first. OpenCode requires the updated helper.</span></p>
     </section>
     <SessionsPanel
       :elseif="!sessionsBlocker(selected())"

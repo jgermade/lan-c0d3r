@@ -1,8 +1,8 @@
 //! Agent profiles: how to start an agent in a tmux session.
 //!
 //! Profiles are data, not code (the agents' flags change faster than
-//! releases), with built-in ones for Claude Code, the Antigravity CLI and
-//! Codex CLI.
+//! releases), with built-in ones for Claude Code, the Antigravity CLI,
+//! Codex CLI and OpenCode.
 //! Every field is checked before it is stored, and reaches the machine only
 //! as a quoted argument (STACK.md, security invariant 11): the agent's
 //! command is an argument list that tmux runs without a shell.
@@ -20,12 +20,12 @@ use crate::machines::FieldError;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Profile {
     pub id: i64,
-    /// `claude`, `agy` or `codex` for a built-in profile, which can be reset
+    /// `claude`, `agy`, `codex` or `opencode` for a built-in profile, which can be reset
     /// but not deleted.
     pub builtin: Option<String>,
     pub name: String,
     /// An absolute path, or a command name the login shell finds. `claude`
-    /// `agy` and `codex` run the path detection found.
+    /// `agy`, `codex` and `opencode` run the path detection found.
     pub program: String,
     /// `{session}` and `{machine}` stand for the session's and the machine's
     /// names.
@@ -74,7 +74,7 @@ const MAX_VALUE: usize = 1000;
 const MAX_HINT: usize = 1000;
 const PLACEHOLDERS: [&str; 2] = ["{session}", "{machine}"];
 /// Tools detection finds by name: a profile naming one runs its path.
-const DETECTED: [&str; 3] = ["claude", "agy", "codex"];
+const DETECTED: [&str; 4] = ["claude", "agy", "codex", "opencode"];
 /// Login shells that read `-l -c SCRIPT PROGRAM ARGS…` the POSIX way; any
 /// other shell is replaced by `/bin/sh`.
 const POSIX_SHELLS: [&str; 6] = ["sh", "bash", "zsh", "ksh", "dash", "mksh"];
@@ -286,7 +286,7 @@ fn unknown_placeholder(arg: &str) -> Option<String> {
 }
 
 /// The built-in profiles, by key.
-pub const BUILTINS: [&str; 3] = ["claude", "agy", "codex"];
+pub const BUILTINS: [&str; 4] = ["claude", "agy", "codex", "opencode"];
 
 pub fn builtin(key: &str) -> Option<ProfileFields> {
     let fields = match key {
@@ -335,6 +335,21 @@ pub fn builtin(key: &str) -> Option<ProfileFields> {
                          terminal. lan-c0d3r never receives or stores its credentials."
                 .into(),
             remote_hint: "Codex CLI stays in this tmux session: reconnect from this browser \
+                          terminal to continue the same conversation."
+                .into(),
+        },
+        "opencode" => ProfileFields {
+            name: "OpenCode".into(),
+            program: "opencode".into(),
+            args: vec![],
+            folder: DEFAULT_FOLDER.into(),
+            env: BTreeMap::new(),
+            keep_awake: true,
+            login_hint: "In OpenCode, use /connect to configure a model provider. \
+                         Complete the provider login on the target machine. lan-c0d3r \
+                         does not manage OpenCode accounts."
+                .into(),
+            remote_hint: "OpenCode stays in this tmux session: reconnect from this browser \
                           terminal to continue the same conversation."
                 .into(),
         },
@@ -589,7 +604,7 @@ impl Awake {
 /// Why an agent cannot start on a machine.
 #[derive(Debug, PartialEq, Eq)]
 pub enum LaunchError {
-    /// The profile runs `claude`, `agy` or `codex`, and detection did not find it.
+    /// The profile runs `claude`, `agy`, `codex` or `opencode`, and detection did not find it.
     NotFound(String),
 }
 
@@ -795,6 +810,7 @@ pub fn launch(
             "claude" => capabilities.tools.claude.as_ref(),
             "agy" => capabilities.tools.agy.as_ref(),
             "codex" => capabilities.tools.codex.as_ref(),
+            "opencode" => capabilities.tools.opencode.as_ref(),
             _ => unreachable!("only detected programs reach this branch"),
         };
         tool.map(|tool| tool.path.clone())
@@ -1150,6 +1166,7 @@ mod tests {
         }
         assert_eq!(builtin("claude").unwrap().args[0], "--remote-control");
         assert_eq!(builtin("agy").unwrap().args, ["--remote-control"]);
+        assert!(builtin("opencode").unwrap().args.is_empty());
     }
 
     fn profile(program: &str) -> Profile {
@@ -1248,6 +1265,30 @@ mod tests {
     }
 
     #[test]
+    fn opencode_launch_uses_detected_path_and_no_remote_control() {
+        let fields = builtin("opencode").unwrap();
+        let profile = Profile {
+            builtin: Some("opencode".into()),
+            args: fields.args,
+            ..profile("opencode")
+        };
+        let mut caps = mac();
+        assert_eq!(
+            launch(&profile, "mini", "oc-work", &caps).unwrap_err(),
+            LaunchError::NotFound("opencode".into())
+        );
+        caps.tools.opencode = Some(Tool {
+            path: "/Users/coder/.opencode/bin/opencode".into(),
+            version: None,
+        });
+        let launched = launch(&profile, "mini", "oc-work", &caps).unwrap();
+        assert_eq!(launched.argv[6], "/Users/coder/.opencode/bin/opencode");
+        assert!(!launched.argv.iter().any(|arg| arg == "--remote-control"));
+        assert!(!supports_remote_control(&profile));
+        assert_eq!(launched.awake, Awake::Full);
+    }
+
+    #[test]
     fn programs_shells_and_environment() {
         let error = launch(&profile("agy"), "mini", "w", &mac()).unwrap_err();
         assert_eq!(error, LaunchError::NotFound("agy".into()));
@@ -1295,7 +1336,7 @@ mod tests {
         let profiles = db.list_profiles().await.unwrap();
         assert_eq!(
             profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
-            ["Antigravity CLI", "Claude Code", "Codex CLI"]
+            ["Antigravity CLI", "Claude Code", "Codex CLI", "OpenCode"]
         );
         let claude = profiles.iter().find(|p| p.program == "claude").unwrap();
         assert_eq!(db.delete_profile(claude.id).await.unwrap(), Some(false));
@@ -1326,7 +1367,7 @@ mod tests {
         db.call(|connection| add_missing_builtins(connection))
             .await
             .unwrap();
-        assert_eq!(db.list_profiles().await.unwrap().len(), 3);
+        assert_eq!(db.list_profiles().await.unwrap().len(), 4);
     }
 
     #[tokio::test]
@@ -1357,6 +1398,7 @@ mod tests {
                 "Antigravity CLI (2)",
                 "Claude Code",
                 "Codex CLI",
+                "OpenCode",
                 "Antigravity CLI"
             ]
         );

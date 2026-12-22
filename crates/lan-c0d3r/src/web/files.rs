@@ -78,6 +78,7 @@ fn allowed(name: &str) -> bool {
             | ".claude.json"
             | ".claude"
             | ".codex"
+            | ".opencode"
             | ".gemini"
             | ".config"
             | ".kube"
@@ -89,6 +90,21 @@ fn allowed(name: &str) -> bool {
     ) && !name.starts_with(".lc-save-")
         && !name.contains('/')
         && !name.contains(char::is_control)
+}
+
+// OpenCode stores provider credentials and session history below XDG share/state
+// directories (including legacy auth.json and the newer SQLite database).
+// Preserve ordinary project directories named opencode.
+fn opencode_private_path(path: &str, windows: bool) -> bool {
+    let path = if windows {
+        path.to_ascii_lowercase()
+    } else {
+        path.to_owned()
+    };
+    let components: Vec<_> = path.split('/').collect();
+    components
+        .windows(2)
+        .any(|pair| matches!(pair[0], "share" | "state") && pair[1] == "opencode")
 }
 
 // Windows paths are case insensitive, support alternate streams and have
@@ -217,6 +233,7 @@ async fn access(client: &Sftp, cwd: &str, req: Request, windows: bool) -> ApiRes
         || !root.starts_with('/')
         || root == "/"
         || !root[1..].split('/').all(allowed)
+        || opencode_private_path(&root, windows)
     {
         return Err(invalid("Choose a non-restricted working folder."));
     }
@@ -228,6 +245,9 @@ async fn access(client: &Sftp, cwd: &str, req: Request, windows: bool) -> ApiRes
     for name in req.path.split('/').filter(|s| !s.is_empty()) {
         path.push('/');
         path.push_str(name);
+        if opencode_private_path(&path, windows) {
+            return Err(invalid("Invalid or restricted path."));
+        }
         mode = kind(&client.lstat(&path).await?.attrs);
         if !matches!(mode, 0o040000 | 0o100000) {
             return Err(invalid("Links and special files cannot be opened."));
@@ -237,7 +257,7 @@ async fn access(client: &Sftp, cwd: &str, req: Request, windows: bool) -> ApiRes
         return Err(conflict());
     }
     if mode == 0o040000 && req.save.is_none() {
-        let handle = client.opendir(path).await?.handle;
+        let handle = client.opendir(&path).await?.handle;
         let mut entries = Vec::new();
         loop {
             match client.readdir(&handle).await {
@@ -247,6 +267,7 @@ async fn access(client: &Sftp, cwd: &str, req: Request, windows: bool) -> ApiRes
                         let mode = kind(&file.attrs);
                         if (!windows || windows_component(&file.filename))
                             && allowed(&file.filename)
+                            && !opencode_private_path(&format!("{path}/{}", file.filename), windows)
                             && matches!(mode, 0o040000 | 0o100000)
                         {
                             entries.push(json!({"name":file.filename,"directory":mode==0o040000}));
@@ -423,6 +444,27 @@ mod tests {
             assert!(!windows_component(bad), "{bad}");
         }
         assert!(windows_component("company.txt"));
+    }
+
+    #[test]
+    fn restrict_opencode_credentials_without_hiding_project_names() {
+        assert!(opencode_private_path(
+            "/home/coder/.local/share/opencode",
+            false
+        ));
+        assert!(opencode_private_path(
+            "/home/coder/.local/state/opencode/service.json",
+            false
+        ));
+        assert!(opencode_private_path(
+            "/C:/Users/Coder/.LOCAL/SHARE/OpenCode/auth.json",
+            true
+        ));
+        assert!(!opencode_private_path(
+            "/home/coder/projects/opencode",
+            false
+        ));
+        assert!(!allowed(".opencode"));
     }
 
     #[test]

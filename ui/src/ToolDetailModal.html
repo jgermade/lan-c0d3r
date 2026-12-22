@@ -43,6 +43,11 @@
       required: false,
       summary: "Google's Antigravity CLI (agy). Launch interactive coding-agent sessions using the Antigravity profile.",
     },
+    opencode: {
+      role: "Coding agent",
+      required: false,
+      summary: "Open-source coding agent with an interactive terminal interface and configurable model providers.",
+    },
     codex: {
       role: "Coding agent",
       required: false,
@@ -91,6 +96,9 @@
     if (toolName === "colima" && view()?.found && c.colima_running === false) {
       return "Colima is installed but currently stopped. Start it with colima start on the machine."
     }
+    if (toolName === "opencode") {
+      return "Install OpenCode using its official instructions (opencode.ai/docs) as the target user. Ensure opencode is on PATH, then re-run detection."
+    }
     if ((toolName === "agy" || toolName === "codex") && !installCommand()) {
       return `Install ${toolName === "agy" ? "Antigravity CLI" : "Codex CLI"} on the machine and make sure ${toolName} is on the login shell PATH, then re-run detection.`
     }
@@ -135,13 +143,13 @@
     if (toolName === "shell") {
       return { profile: null, folder: "~/c0d3r", label: "sh:~/c0d3r" }
     }
-    if (toolName === "claude" || toolName === "agy" || toolName === "codex") {
+    if (toolName === "claude" || toolName === "agy" || toolName === "codex" || toolName === "opencode") {
       const profile =
         profiles.find((p) => p.builtin === toolName) ??
         profiles.find((p) => p.program === toolName) ??
         null
       if (!profile) return null
-      const prefix = toolName === "claude" ? "cc" : toolName === "agy" ? "ag" : "cx"
+      const prefix = toolName === "claude" ? "cc" : toolName === "agy" ? "ag" : toolName === "opencode" ? "oc" : "cx"
       const folder = profile.folder || "~/c0d3r"
       return { profile, folder, label: `${prefix}:${folder}` }
     }

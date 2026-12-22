@@ -298,7 +298,7 @@ the machine and follow the three steps:
 
 3. **Test the connection.** lan-c0d3r logs in and runs a read-only script that reports
 the operating system, the architecture, and where tmux, Colima, Docker, Claude Code,
-the Antigravity CLI, Codex CLI and Homebrew are. A non-interactive SSH session does not read
+the Antigravity CLI, Codex CLI, OpenCode and Homebrew are. A non-interactive SSH session does not read
    `~/.zprofile`, so Homebrew's tools are not on its `PATH`: the script looks in
    `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin`, and in the `PATH` the
    user's login shell sets up. Run it again after installing something: "Check now" on
@@ -368,7 +368,7 @@ letter or digit.
 ### Agent sessions
 
 A session can run an agent instead of the login shell: in "Sessions", pick it under
-"Run". What it runs comes from a **profile** (the "Profiles" tab). Three are built in:
+"Run". What it runs comes from a **profile** (the "Profiles" tab). Four are built in:
 
 - **Claude Code**: `claude --remote-control "<session> on <machine>"`. The session shows
   up under that name in the Claude app and at claude.ai/code, and you can also work in
@@ -376,6 +376,8 @@ A session can run an agent instead of the login shell: in "Sessions", pick it un
 - **Antigravity CLI**: `agy --remote-control`.
 - **Codex CLI**: `codex`. It stays interactive in the browser terminal and can be
   reattached through its tmux session.
+- **OpenCode**: `opencode`. Its interactive TUI runs in the selected project folder;
+  reconnect to the tmux session to continue. See [OpenCode setup](opencode.md).
 
 Agents run on the machine itself, as its dedicated user, in the folder you choose (the
 profile's, `~` by default). Containers come in a later milestone.
@@ -383,9 +385,8 @@ profile's, `~` by default). Containers come in a later milestone.
 1. **Install the agent as the machine's user**, following its own documentation (the
    sign-in is per user, so install and sign in as the dedicated user, not your admin
    user). Then select "Test and detect again" in lan-c0d3r: the machine lists Claude
-   Code, Antigravity CLI or Codex CLI once detection finds them, in the login shell's
-   `PATH` or
-   in the usual places (`~/.local/bin`, Homebrew). Until then, the profile shows as
+   Code, Antigravity CLI, Codex CLI or OpenCode once detection finds them, in the login
+   shell's `PATH` or in the usual places (`~/.local/bin`, `~/.opencode/bin`, Homebrew). Until then, the profile shows as
    "not installed" and cannot start.
 2. **Sign in the first time, from the web terminal.** Start the session: the agent asks
    you to sign in and shows a link. The terminal does not open links: select **Links**
@@ -399,6 +400,8 @@ profile's, `~` by default). Containers come in a later milestone.
      has to allow Remote Control.
    - Codex CLI asks to sign in on its first run; complete that flow as the machine's
      dedicated user. Its credentials remain on that machine.
+   - OpenCode: type `/connect` to configure your chosen model provider. Keep its credentials
+     on the machine, not in lan-c0d3r profile environment fields.
 3. **When the agent exits**, its session stays, with the agent's last output and
    "Pane is dead" at the bottom. The sessions list shows "exited (status N)", and
    **Restart** runs it again in the same session. "Kill" ends the session.
@@ -409,7 +412,7 @@ Profiles:
   It cannot be deleted. Profiles you add can be deleted; their sessions keep running.
 - A profile runs one program with its arguments, one per line, passed as they are: no
   shell reads them. `{session}` and `{machine}` stand for the session's and the
-  machine's names. A program named `claude`, `agy` or `codex` runs where detection found it;
+  machine's names. A program named `claude`, `agy`, `codex` or `opencode` runs where detection found it;
   another one is an absolute path, or a command the login shell finds.
 - **Environment variables** are not for keys or tokens: the gateway stores them as they
   are, and the machine's process list shows them. Sign in on the machine instead.
