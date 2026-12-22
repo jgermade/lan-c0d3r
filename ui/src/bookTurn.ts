@@ -51,37 +51,24 @@ export function seamCorners(turn: BookTurn, progress: number, alwaysRight = fals
   return [top, top.map(([px, py]) => [px, 2 * y + height - py])]
 }
 
-// A single transparent viewport snapshot is stacked above the book groups.
-// Its image pair paints only the tiny seam triangles, tracking the same
-// group clock; it does not fill or change the projected outline of a book.
-export function seamFrames(turns: BookTurn[], width: number, height: number, alwaysRight = false): Keyframe[] {
+// Paint the triangular insert inside the moving book, underneath both
+// captured faces. Only the exposed rounded seam shows the edge color.
+export function seamFrames(turn: BookTurn, alwaysRight = false): Keyframe[] {
+  const { before, after } = turn
+  const side = before.front ? after : before
+  const local = { before: { ...before, left: 0, top: 0 }, after: { ...after, left: 0, top: 0 } }
   return Array.from({ length: 33 }, (_, i) => {
     if (i === 0 || i === 32) return { backgroundImage: "none" }
-    const polygons = turns.map(turn => {
-      const side = turn.before.front ? turn.after : turn.before
-      return seamCorners(turn, i / 32, alwaysRight).map(points => {
-        const coords = points.map(pair => pair.map(value => value.toFixed(3)).join(",")).join(" ")
-        return `<polygon points="${coords}" fill="${side.edgeColor}"/>`
-      }).join("")
+    const progress = i / 32
+    const width = mix(before.width, after.width, progress)
+    const height = mix(before.height, after.height, progress)
+    const polygons = seamCorners(local, progress, alwaysRight).map(points => {
+      const coords = points.map(pair => pair.map(value => value.toFixed(3)).join(",")).join(" ")
+      return `<polygon points="${coords}" fill="${side.edgeColor}"/>`
     }).join("")
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none">${polygons}</svg>`
     return { backgroundImage: `url("data:image/svg+xml,${encodeURIComponent(svg)}")`, backgroundSize: "100% 100%", backgroundRepeat: "no-repeat" }
   })
-}
-
-let seamOverlay: HTMLElement | null = null
-let seamSequence = 0
-
-function newSeamOverlay() {
-  seamOverlay?.remove()
-  const overlay = document.createElement("div")
-  overlay.setAttribute("aria-hidden", "true")
-  Object.assign(overlay.style, { position: "fixed", inset: "0", pointerEvents: "none", zIndex: "2147483647" })
-  overlay.style.viewTransitionName = `book-seams-${++seamSequence}`
-  overlay.style.setProperty("view-transition-class", "book-seams")
-  document.body.append(overlay)
-  seamOverlay = overlay
-  return overlay
 }
 
 // Both snapshots pivot around the same vertical edge. Keep their projected
@@ -137,20 +124,11 @@ export function turnBooks(stage: Element, update: () => Promise<void>, alwaysRig
     return update()
   }
   const before = positions(stage)
-  const overlay = newSeamOverlay()
-  const overlayName = overlay.style.viewTransitionName
   const transition = document.startViewTransition({ types: ["books"], update })
-  const removeOverlay = () => {
-    overlay.remove()
-    if (seamOverlay === overlay) seamOverlay = null
-  }
-  transition.finished.then(removeOverlay, removeOverlay)
   transition.ready.then(() => {
     // Use the browser's clock for the group and both faces, even on a slow frame.
     const groups = document.getAnimations().filter(a =>
       (a.effect as KeyframeEffect)?.pseudoElement?.startsWith("::view-transition-group("))
-    const turns: BookTurn[] = []
-    let clock: Animation | undefined
     for (const [name, next] of positions(stage)) {
       const prev = before.get(name)
       if (!prev || prev.front === next.front) continue
@@ -161,32 +139,21 @@ export function turnBooks(stage: Element, update: () => Promise<void>, alwaysRig
       const cover = next.front ? next : prev
       const side = next.front ? prev : next
       const frames = turnFrames(cover.width, side.width, side.onLeft, alwaysRight)
-      turns.push({ before: prev, after: next })
-      clock ??= group
-      const animate = (keyframes: Keyframe[], pseudoElement: string) => {
+      const animate = (keyframes: Keyframe[], pseudoElement: string, direction: PlaybackDirection = next.front ? "reverse" : "normal") => {
         const animation = document.documentElement.animate(keyframes, {
           pseudoElement,
-          direction: next.front ? "reverse" : "normal",
+          direction,
           duration, easing,
           fill: "both",
         })
         if (group.startTime !== null) animation.startTime = group.startTime
         transition.finished.then(() => animation.cancel(), () => animation.cancel())
       }
+      animate(seamFrames({ before: prev, after: next }, alwaysRight), `::view-transition-image-pair(${name})`, "normal")
       for (const snapshot of ["old", "new"]) {
         const front = snapshot === "old" ? prev.front : next.front
         animate(front ? frames.front : frames.spine, `::view-transition-${snapshot}(${name})`)
       }
-    }
-    if (clock?.effect && turns.length) {
-      const { duration } = clock.effect.getTiming()
-      const easing = (clock.effect as KeyframeEffect).getKeyframes()[0].easing
-      const { width, height } = overlay.getBoundingClientRect()
-      const animation = document.documentElement.animate(seamFrames(turns, width, height, alwaysRight), {
-        pseudoElement: `::view-transition-image-pair(${overlayName})`, duration, easing, fill: "both",
-      })
-      if (clock.startTime !== null) animation.startTime = clock.startTime
-      transition.finished.then(() => animation.cancel(), () => animation.cancel())
     }
   }, () => { /* A newer navigation skipped this turn. */ })
 }

@@ -27,7 +27,7 @@ it("keeps the front left hinge for right turns on either side of the shelf", () 
   }
 })
 
-it("draws seam triangles over the spine and front, mirrored and absent at rest", () => {
+it("draws inside seam triangles beneath the spine and front, mirrored and absent at rest", () => {
   const left = { left: 100, top: 50, width: 739, height: 800, radius: 14, front: true, onLeft: true, edgeColor: "#111827" }
   const side = { ...left, width: 40, front: false }
   const turn = { before: left, after: side }
@@ -53,9 +53,12 @@ it("draws seam triangles over the spine and front, mirrored and absent at rest",
     expect(seamCorners(right, p, true)).toEqual(seamCorners(turn, p))
     expect(seamCorners({ before: side, after: left }, 1 - p)).toEqual(seamCorners(turn, p))
   }
-  const frames = seamFrames([turn], 1363, 936)
+  const frames = seamFrames(turn)
   expect(frames).toHaveLength(33)
   expect(frames[0].backgroundImage).toBe("none")
   expect(frames.at(-1)?.backgroundImage).toBe("none")
-  expect(decodeURIComponent(String(frames[16].backgroundImage))).toContain('fill="#111827"')
+  const img = decodeURIComponent(String(frames[16].backgroundImage))
+  expect(img).toContain('fill="#111827"')
+  expect(img).toContain('viewBox="0 0 389.5 800"')
+  expect(seamFrames({ before: { ...left, left: 400, top: 200 }, after: { ...side, left: 500, top: 250 } })).toEqual(frames)
 })
