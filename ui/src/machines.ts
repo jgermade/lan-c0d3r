@@ -264,6 +264,7 @@ const TOOL_LABELS: [ToolName, string][] = [
   ["claude", "Claude"],
   ["agy", "Antigravity"],
   ["codex", "Codex"],
+  ["opencode", "OpenCode"],
 ]
 
 export function toolViews(capabilities: Capabilities): ToolView[] {
@@ -278,7 +279,7 @@ export function toolViews(capabilities: Capabilities): ToolView[] {
   })
 }
 
-export const agentOrder = ["agy", "claude", "codex"] as const
+export const agentOrder = ["agy", "claude", "codex", "opencode"] as const
 
 /** Keep the same runner order regardless of installation state. */
 export function toolGroups(capabilities: Capabilities) {

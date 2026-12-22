@@ -45,18 +45,21 @@ describe("sessions", () => {
     const cap = parseCapabilities(capabilitiesJson())!
     const profiles = [
       parseProfile(profileJson({ id: 8, builtin: "codex", program: "codex" })),
+      parseProfile(profileJson({ id: 10, builtin: "opencode", program: "opencode", args: [] })),
       parseProfile(profileJson({ id: 9, builtin: null, program: "/usr/bin/claude", name: "Review" })),
     ]
     const cards = sessionCards(cap, [
       session("cx-web", { profile: 8 }), session("cc-main", { profile: 9 }),
-      session("sh-work"), session("work"), session("ag-script", { profile: 42 }),
+      session("oc-review", { profile: 10 }), session("sh-work"), session("work"), session("ag-script", { profile: 42 }),
     ], profiles)
-    expect(cards.map(card => card.name)).toEqual(["shell", "agy", "claude", "codex"])
+    expect(cards.map(card => card.name)).toEqual(["shell", "agy", "claude", "codex", "opencode"])
     expect(cards[0].rows.map(row => row.label)).toEqual(["sh-work", "work", "ag-script"])
     expect(cards[1]).toMatchObject({ found: false, rows: [] })
     expect(cards[2].rows[0]).toMatchObject({ label: "main", custom: "Review" })
     expect(cards[3].profile?.id).toBe(8)
     expect(cards[3].rows[0]).toMatchObject({ label: "web", session: { name: "cx-web" } })
+    expect(cards[4].rows[0]).toMatchObject({ label: "review", remote: null })
+    expect(cards[4].profile?.id).toBe(10)
   })
 
   it("groups the shelf by runner while keeping each card's row order", () => {
@@ -69,7 +72,7 @@ describe("sessions", () => {
 
   it("only requests account percentages for the matching running profile", () => {
     const profile = (program: string, id: number) => parseProfile(profileJson({ id, program, builtin: program, args: [] }))
-    const profiles = [profile("claude", 1), profile("agy", 2), profile("codex", 3)]
+    const profiles = [profile("claude", 1), profile("agy", 2), profile("codex", 3), profile("opencode", 4)]
     const agent = (id: number | null) => quotaAgent(session("cc-main", { profile: id }), profiles)
     expect([agent(null), agent(1), agent(2), agent(3), agent(4)]).toEqual([null, null, "agy", "codex", null])
     expect(quotaAgent(session("agy", { profile: 2, running: false }), profiles)).toBeNull()

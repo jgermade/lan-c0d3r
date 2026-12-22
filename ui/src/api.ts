@@ -61,7 +61,7 @@ export interface Tool {
   version: string | null
 }
 
-export const TOOL_NAMES = ["tmux", "colima", "kiri", "docker", "claude", "agy", "codex", "brew"] as const
+export const TOOL_NAMES = ["tmux", "colima", "kiri", "docker", "claude", "agy", "codex", "opencode", "brew"] as const
 export type ToolName = (typeof TOOL_NAMES)[number]
 
 export type SleepCommand =
@@ -88,6 +88,7 @@ export interface ScreenInfo {
 /** What detection found on a machine. */
 export interface Capabilities {
   windows_helper?: boolean
+  windows_opencode_helper?: boolean
   detected_at: number
   os: string
   os_name: string | null
@@ -238,7 +239,7 @@ export interface AgentUsage {
 /** A command that runs in a session: an agent, or anything else. */
 export interface Profile {
   id: number
-  /** `claude`, `agy` or `codex` for a built-in profile, which can be reset but not deleted. */
+  /** `claude`, `agy`, `codex` or `opencode` for a built-in profile, which can be reset but not deleted. */
   builtin: string | null
   name: string
   /** An absolute path, or a command name the login shell finds. */
@@ -534,6 +535,7 @@ export function parseCapabilities(value: unknown): Capabilities | null {
     os: field(value, "os", isString, "a string"),
     os_name: text("os_name"),
     windows_helper: value.windows_helper === true,
+    windows_opencode_helper: value.windows_opencode_helper === true,
     os_version: text("os_version"),
     kernel: text("kernel"),
     arch: field(value, "arch", isString, "a string"),

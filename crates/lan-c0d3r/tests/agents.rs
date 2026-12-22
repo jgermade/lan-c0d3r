@@ -95,6 +95,11 @@ async fn built_in_profiles_can_be_edited_and_reset_not_deleted() {
     assert_eq!(codex["builtin"], "codex");
     assert_eq!(codex["program"], "codex");
     assert_eq!(codex["args"], json!([]));
+    let opencode = named(&all, "OpenCode");
+    assert_eq!(opencode["builtin"], "opencode");
+    assert_eq!(opencode["program"], "opencode");
+    assert_eq!(opencode["args"], json!([]));
+    assert_eq!(opencode["keep_awake"], true);
     let id = claude["id"].as_i64().unwrap();
 
     let (status, edited) = app
@@ -176,7 +181,7 @@ async fn custom_profiles_are_checked_stored_and_deleted() {
     assert_eq!(created["builtin"], Value::Null);
     assert_eq!(created["folder"], "~/c0d3r");
     let id = created["id"].as_i64().unwrap();
-    assert_eq!(profiles(&app).await.len(), 4);
+    assert_eq!(profiles(&app).await.len(), 5);
     let (status, body) = app
         .json(Method::POST, &format!("/api/profiles/{id}/reset"), None)
         .await;
@@ -241,6 +246,62 @@ async fn expected_keep_awake(app: &TestApp, id: i64) -> &'static str {
         (Some("systemd_inhibit"), Some("idle")) => "idle",
         _ => panic!("unexpected keep-awake: {detected}"),
     }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn opencode_profile_runs_the_detected_cli_in_the_project() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    if !have_tmux() {
+        return;
+    }
+    let app = start().await;
+    let sshd = TestSshd::start("opencode").await;
+    let bin = sshd.home.join(".opencode/bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(sshd.home.join("project")).unwrap();
+    let program = bin.join("opencode");
+    fs::write(
+        &program,
+        r#"#!/bin/sh
+if [ "$1" = --version ]; then echo 2.0.0; exit; fi
+[ "$#" -eq 0 ] || exit 90
+[ "${PWD##*/}" = project ] || exit 91
+echo 'https://example.com/opencode-test'
+exit 24
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    let id = ready_machine(&app, &sshd).await;
+    let mut caps = app.db.capabilities(id).await.unwrap().unwrap().capabilities;
+    assert!(caps.tools.opencode.is_some(), "OpenCode should be detected");
+    // Never start a real globally installed agent if it takes precedence in PATH.
+    caps.tools.opencode = Some(lan_c0d3r::detect::Tool {
+        path: program.to_string_lossy().into_owned(),
+        version: Some("2.0.0".into()),
+    });
+    app.db.store_capabilities(id, &caps).await.unwrap();
+    let profile = named(&profiles(&app).await, "OpenCode")["id"].clone();
+    let (status, body) = start_session(
+        &app,
+        id,
+        json!({ "name": "oc-project", "profile": profile, "folder": "~/project" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["profile"], profile);
+    assert_eq!(exited(&app, id, "oc-project").await["exit_status"], 24);
+    let (status, links) = app
+        .json(
+            Method::GET,
+            &format!("/api/machines/{id}/sessions/oc-project/links"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{links}");
+    assert_eq!(links["links"], json!(["https://example.com/opencode-test"]));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -376,6 +437,7 @@ async fn agent_sessions_are_checked_before_they_start() {
         ("agy", "Antigravity CLI"),
         ("claude", "Claude Code"),
         ("codex", "Codex CLI"),
+        ("opencode", "OpenCode"),
     ] {
         if ssh["capabilities"]["tools"][tool].is_null() {
             let profile = named(&all, name)["id"].clone();

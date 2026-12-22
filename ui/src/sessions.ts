@@ -78,7 +78,7 @@ export function sessionsBlocker(machine: Machine): string | null {
   return null
 }
 
-const prefixes: Record<string, string> = { shell: "sh-", agy: "ag-", claude: "cc-", codex: "cx-" }
+const prefixes: Record<string, string> = { shell: "sh-", agy: "ag-", claude: "cc-", codex: "cx-", opencode: "oc-" }
 
 function runnerFor(profile?: Profile | null) {
   const program = profile?.builtin || profile?.program.split("/").pop()
@@ -87,7 +87,7 @@ function runnerFor(profile?: Profile | null) {
 
 export function inRunnerOrder(sessions: TmuxSession[], profiles: Profile[]) {
   const byId = new Map(profiles.map(profile => [profile.id, profile]))
-  const groups = { shell: [], agy: [], claude: [], codex: [] } as Record<string, TmuxSession[]>
+  const groups = { shell: [], agy: [], claude: [], codex: [], opencode: [] } as Record<string, TmuxSession[]>
   for (const session of sessions) {
     const profile = session.profile === null ? null : byId.get(session.profile)
     groups[runnerFor(profile)].push(session)

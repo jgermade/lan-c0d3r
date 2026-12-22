@@ -15,7 +15,7 @@ use crate::net::MacAddress;
 /// The detection script, run with `/bin/sh -s`. It avoids variable names
 /// that zsh reserves (`path`, `status`), in case `/bin/sh` is zsh.
 pub const SCRIPT: &str = r#"
-PATH="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin:$HOME/.linuxbrew/bin:$HOME/.local/bin:$HOME/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
+PATH="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin:$HOME/.linuxbrew/bin:$HOME/.local/bin:$HOME/.opencode/bin:$HOME/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
 export PATH
 
 # name=value, the value on one line, printable, at most 200 characters.
@@ -102,6 +102,7 @@ tool docker --version
 tool claude --version
 tool agy --version
 tool codex --version
+tool opencode --version
 tool brew --version
 
 if colima=$(found colima); then
@@ -312,6 +313,7 @@ pub struct Tools {
     pub claude: Option<Tool>,
     pub agy: Option<Tool>,
     pub codex: Option<Tool>,
+    pub opencode: Option<Tool>,
     pub brew: Option<Tool>,
 }
 
@@ -377,6 +379,7 @@ pub struct Capabilities {
     /// `macos`, `linux`, or `uname -s` in lower case.
     pub os: String,
     pub windows_helper: bool,
+    pub windows_opencode_helper: bool,
     pub os_name: Option<String>,
     pub os_version: Option<String>,
     pub kernel: Option<String>,
@@ -506,7 +509,7 @@ pub fn parse(output: &str) -> Result<Capabilities, ParseError> {
     let windows = os == "windows";
     let tool = |name: &str| {
         if windows {
-            return (matches!(name, "agy" | "codex" | "claude")
+            return (matches!(name, "agy" | "codex" | "claude" | "opencode")
                 && get(&format!("win.{name}")).as_deref() == Some("yes"))
             .then(|| Tool {
                 path: name.to_owned(),
@@ -548,6 +551,7 @@ pub fn parse(output: &str) -> Result<Capabilities, ParseError> {
 
     Ok(Capabilities {
         windows_helper: windows && get("win.helper").as_deref() == Some("yes"),
+        windows_opencode_helper: windows && get("win.opencode_helper").as_deref() == Some("yes"),
         os,
         os_name: get("os_name"),
         os_version: get("os_version"),
@@ -566,6 +570,7 @@ pub fn parse(output: &str) -> Result<Capabilities, ParseError> {
             claude: tool("claude"),
             agy: tool("agy"),
             codex: tool("codex"),
+            opencode: tool("opencode"),
             brew: tool("brew"),
         },
         colima_running: get("colima.running").map(|value| value == "yes"),
@@ -667,6 +672,8 @@ tool.claude.path=/Users/coder/.local/bin/claude
 tool.claude.version=2.0.31 (Claude Code)
 tool.codex.path=/Users/coder/.local/bin/codex
 tool.codex.version=codex-cli 0.80.0
+tool.opencode.path=/Users/coder/.opencode/bin/opencode
+tool.opencode.version=2.0.0
 colima.running=no
 docker.context=colima
 docker.contexts=colima default
@@ -697,6 +704,13 @@ done=yes
             Some(Tool {
                 path: "/Users/coder/.local/bin/codex".into(),
                 version: Some("codex-cli 0.80.0".into())
+            })
+        );
+        assert_eq!(
+            capabilities.tools.opencode,
+            Some(Tool {
+                path: "/Users/coder/.opencode/bin/opencode".into(),
+                version: Some("2.0.0".into())
             })
         );
         assert_eq!(capabilities.colima_running, Some(false));

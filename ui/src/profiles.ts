@@ -123,7 +123,7 @@ export function inputFromProfileForm(form: ProfileForm): ProfileFormResult {
 }
 
 /** The tools detection looks for: a profile naming one runs the path it found. */
-const DETECTED = ["claude", "agy", "codex"] as const
+const DETECTED = ["claude", "agy", "codex", "opencode"] as const
 
 /** The detected tool `profile` runs when the machine lacks it, else null. */
 export function missingProgram(profile: Profile, capabilities: Capabilities | null): string | null {
@@ -180,6 +180,7 @@ export function nameBase(profile: Profile | null, folder = ""): string {
   else if (profile.builtin === "agy") prefix = "ag"
   else if (profile.builtin === "claude") prefix = "cc"
   else if (profile.builtin === "codex") prefix = "cx"
+  else if (profile.builtin === "opencode") prefix = "oc"
   else prefix = slugify(profile.name).slice(0, 20).replace(/[-_]+$/, "") || "agent"
 
   const effectiveFolder = folder.trim() || profile?.folder || ""

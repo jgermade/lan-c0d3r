@@ -25,10 +25,13 @@ pub fn launcher(caps: &Capabilities, name: &str) -> Option<RemoteCommand> {
         "ag-antigravity" if caps.tools.agy.is_some() => "agy",
         "cc-claude" if caps.tools.claude.is_some() => "claude",
         "cx-codex" if caps.tools.codex.is_some() => "codex",
+        "oc-opencode" if caps.tools.opencode.is_some() => "opencode",
         _ => return None,
     };
     if saved {
-        return caps.windows_helper.then(|| {
+        let available =
+            caps.windows_helper && (program != "opencode" || caps.windows_opencode_helper);
+        return available.then(|| {
             RemoteCommand::program("lan-c0d3r-session.exe")
                 .flag("attach")
                 .flag(base_program(program))
@@ -58,7 +61,7 @@ mod tests {
     #[test]
     fn only_detected_windows_runners_can_launch() {
         let c = crate::detect::parse(
-            "os=windows\r\narch=AMD64\r\nwin.codex=yes\r\nwin.helper=yes\r\ndone=yes\r\n",
+            "os=windows\r\narch=AMD64\r\nwin.codex=yes\r\nwin.opencode=yes\r\nwin.helper=yes\r\nwin.opencode_helper=yes\r\ndone=yes\r\n",
         )
         .unwrap();
         assert_eq!(
@@ -69,8 +72,24 @@ mod tests {
             launcher(&c, "cx-codex-saved").unwrap().as_str(),
             "lan-c0d3r-session.exe attach codex"
         );
+        assert_eq!(
+            launcher(&c, "oc-opencode").unwrap().as_str(),
+            "powershell.exe -NoLogo -NoProfile -Command opencode"
+        );
+        assert_eq!(
+            launcher(&c, "oc-opencode-saved").unwrap().as_str(),
+            "lan-c0d3r-session.exe attach opencode"
+        );
+        let mut old = c.clone();
+        old.windows_opencode_helper = false;
+        assert!(launcher(&old, "oc-opencode-saved").is_none());
+        assert!(launcher(&old, "oc-opencode").is_some());
+        assert!(launcher(&old, "cx-codex-saved").is_some());
+        let missing = crate::detect::parse("os=windows\r\narch=AMD64\r\ndone=yes\r\n").unwrap();
+        assert!(launcher(&missing, "oc-opencode").is_none());
         for name in [
             "cx-codex;dir",
+            "oc-opencode;dir",
             "cc-claude",
             "host",
             "sh-powershell-saved-saved",

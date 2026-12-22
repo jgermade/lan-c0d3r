@@ -91,6 +91,17 @@
 />
 
 <svg
+  :elseif="name === 'opencode'"
+  class="tool-icon"
+  :class.muted="muted"
+  viewBox="0 0 24 24"
+  aria-hidden="true"
+>
+  <path d="M4 3h16v18H4zM8 7v10h8V7z" fill="#8b77c7" fill-rule="evenodd" />
+  <path d="M8 17h8v4H8z" fill="#bba9e8" />
+</svg>
+
+<svg
   :elseif="name === 'docker'"
   class="tool-icon"
   :class.muted="muted"

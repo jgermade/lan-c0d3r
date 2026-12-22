@@ -204,6 +204,12 @@ describe("profiles on a machine", () => {
     expect(missingProgram(codex, mac())).toBeNull()
     const withoutCodex = parseCapabilities(capabilitiesJson({ tools: { ...capabilitiesJson().tools, codex: null } }))!
     expect(missingProgram(codex, withoutCodex)).toBe("codex")
+    const opencode = parseProfile(profileJson({ id: 4, builtin: "opencode", program: "opencode", args: [] }))
+    expect(missingProgram(opencode, mac())).toBe("opencode")
+    const withOpenCode = parseCapabilities(capabilitiesJson({ tools: {
+      ...capabilitiesJson().tools, opencode: { path: "/Users/coder/.opencode/bin/opencode", version: "2.0.0" },
+    } }))!
+    expect(missingProgram(opencode, withOpenCode)).toBeNull()
     expect(profileBlocker(agy, mac())).toMatch(/^agy was not found on this machine/)
     const other = parseProfile(profileJson({ builtin: null, program: "/usr/bin/htop" }))
     expect(missingProgram(other, mac())).toBeNull()
@@ -229,6 +235,8 @@ describe("profiles on a machine", () => {
     expect(nameBase(null, "/")).toBe("sh-root")
     expect(nameBase(agy)).toBe("ag-c0d3r")
     expect(nameBase(codex)).toBe("cx-c0d3r")
+    const opencode = parseProfile(profileJson({ builtin: "opencode", name: "OpenCode", program: "opencode", folder: "~/c0d3r" }))
+    expect(nameBase(opencode)).toBe("oc-c0d3r")
     expect(nameBase(claude())).toBe("cc-home")
     expect(nameBase(claude(), "~/c0d3r/lan-c0d3r/")).toBe("cc-lan-c0d3r")
     const named = (name: string) => parseProfile(profileJson({ builtin: null, name, folder: "~/c0d3r" }))
