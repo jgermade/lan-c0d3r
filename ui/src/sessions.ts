@@ -116,19 +116,24 @@ export function sessionCards(cap: Capabilities, sessions: TmuxSession[], profile
   }))
 }
 
-/** Split shell and agent sessions by their actual profile identity, not their names
- * or display runner. An unrecognised or deleted profile is still an agent. */
-export function sessionSections(cap: Capabilities, sessions: TmuxSession[], profiles: Profile[]) {
+// Keep the original agent cards, but reserve the Shell runner for the heading.
+// Custom/deleted agent profiles never leak into the Shell toolbar.
+export function sessionLayout(cap: Capabilities, sessions: TmuxSession[], profiles: Profile[]) {
   const cards = sessionCards(cap, sessions, profiles)
-  const rows = cards.flatMap(card => card.rows.map(row => ({
-    ...row,
-    icon: row.session.profile !== null && row.runner === "shell" ? "custom" : row.runner,
-    agent: row.session.profile === null ? "" : row.custom || card.label,
-  })))
-  return [
-    { name: "shell", label: "Shell", launchers: cards.slice(0, 1),
-      rows: rows.filter(row => row.session.profile === null) },
-    { name: "agents", label: "Agents", launchers: cards.slice(1),
-      rows: rows.filter(row => row.session.profile !== null) },
-  ]
+  const shell = cards.find(card => card.name === "shell")!
+  const other = shell.rows.filter(row => row.session.profile !== null)
+  return {
+    shell: { ...shell, rows: shell.rows.filter(row => row.session.profile === null) },
+    agents: [
+      ...cards.filter(card => card.name !== "shell"),
+      ...(other.length ? [{ ...shell, name: "custom", label: "Other", title: "Other agent profiles", detail: "", profile: null, found: true, rows: other }] : []),
+    ],
+  }
+}
+
+export const VISIBLE_AGENT_SLOTS = 3
+
+/** Blank slots keep the cards aligned; additional real sessions scroll, never vanish. */
+export function emptyAgentSlots(count: number) {
+  return Array.from({ length: Math.max(0, VISIBLE_AGENT_SLOTS - count) }, (_, index) => index)
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { DEVICES_HREF, PROFILES_HREF, parseRoute, screenHref, sessionsHref, terminalHref } from "./routes"
-import { inRunnerOrder, quotaAgent, agentState, remoteControlState, runsLabel, sessionCards, sessionSections, sessionInfo, sessionsBlocker, suggestName } from "./sessions"
+import { inRunnerOrder, quotaAgent, agentState, remoteControlState, runsLabel, sessionCards, sessionLayout, emptyAgentSlots, VISIBLE_AGENT_SLOTS, sessionInfo, sessionsBlocker, suggestName } from "./sessions"
 import { capabilitiesJson, profileJson } from "./fixtures"
 import { parseCapabilities, parseProfile, type Machine, type TmuxSession } from "./api"
 
@@ -62,24 +62,29 @@ describe("sessions", () => {
     expect(cards[4].profile?.id).toBe(10)
   })
 
-  it("separates shell and agent cells regardless of their prefix or deleted/custom runner", () => {
+  it("keeps shells in the toolbar and grouped agent cards, including custom/deleted profiles", () => {
     const cap = parseCapabilities(capabilitiesJson())!
     const profiles = [
       parseProfile(profileJson({ id: 8, builtin: "codex", program: "codex" })),
       parseProfile(profileJson({ id: 10, builtin: null, program: "my-agent", name: "Custom review" })),
     ]
-    const groups = sessionSections(cap, [
+    const layout = sessionLayout(cap, [
       session("cx-shell"), session("sh-agent", { profile: 8 }), session("cx-custom", { profile: 10 }),
       session("unknown", { profile: 42, running: false, exit_status: 1 }),
-      session("cx-work", { profile: 8 }),
+      session("cx-work", { profile: 8 }), session("cx-third", { profile: 8 }),
+      session("cx-fourth", { profile: 8 }),
     ], profiles)
-    expect(groups.map(group => group.label)).toEqual(["Shell", "Agents"])
-    expect(groups[0].rows.map(row => row.session.name)).toEqual(["cx-shell"])
-    expect(groups[1].rows.map(row => row.session.name)).toEqual(["cx-custom", "unknown", "sh-agent", "cx-work"])
-    expect(groups[1].rows[0]).toMatchObject({ icon: "custom", agent: "Custom review" })
-    expect(groups[1].rows[1]).toMatchObject({ icon: "custom", state: { exited: true } })
-    expect(groups[1].rows[3]).toMatchObject({ icon: "codex", agent: "Codex", label: "work" })
-    expect(groups[1].launchers.map(card => card.name)).toEqual(["agy", "claude", "codex", "opencode"])
+    expect(layout.shell.rows.map(row => row.session.name)).toEqual(["cx-shell"])
+    expect(layout.agents.map(card => card.name)).toEqual(["agy", "claude", "codex", "opencode", "custom"])
+    expect(layout.agents[2].rows.map(row => row.session.name)).toEqual(["sh-agent", "cx-work", "cx-third", "cx-fourth"])
+    expect(layout.agents[4].rows.map(row => row.session.name)).toEqual(["cx-custom", "unknown"])
+    expect(layout.agents[4].rows[0].custom).toBe("Custom review")
+    expect(layout.agents[4].rows[1].state?.exited).toBe(true)
+    expect(VISIBLE_AGENT_SLOTS).toBe(3)
+    expect(emptyAgentSlots(0)).toEqual([0, 1, 2])
+    expect(emptyAgentSlots(2)).toEqual([0])
+    expect(emptyAgentSlots(3)).toEqual([])
+    expect(emptyAgentSlots(4)).toEqual([])
   })
 
   it("groups the shelf by runner while keeping each card's row order", () => {

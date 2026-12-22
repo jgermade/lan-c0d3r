@@ -109,7 +109,6 @@
     { name: "opencode", label: "OpenCode", session: "oc-opencode" },
   ]
   const windowsGroups = [
-    { name: "shell", label: "Shell", runners: windowsRunners.slice(0, 1) },
     { name: "agents", label: "Agents", runners: windowsRunners.slice(1) },
   ]
   const windows = (m) => m.ssh.capabilities?.os === "windows"
@@ -397,8 +396,14 @@
       @close="closeLog(selected())"
     />
 
-    <div class="sessions-heading">
+    <div :if="windows(selected()) || !!sessionsBlocker(selected())" class="sessions-heading">
       <h2>Sessions</h2>
+      <div :if="windows(selected()) && selected().ssh.state === 'ready'" class="windows-shell" aria-label="PowerShell sessions">
+        <ToolIcon name="shell" />
+        <a :if="available(selected(),windowsRunners[0])" class="btn btn-sm" :href="terminalHref(selected().id,windowsRunners[0].session)">PowerShell</a>
+        <a :if="available(selected(),windowsRunners[0]) && selected().ssh.capabilities.windows_helper" class="btn btn-sm" :href="terminalHref(selected().id,windowsRunners[0].session + '-saved')">Attach persistent</a>
+        <small :if="!available(selected(),windowsRunners[0])">Offline</small>
+      </div>
       <button
         type="button"
         class="btn btn-sm btn-ghost"
@@ -435,6 +440,9 @@
       :state="sessionsByMachine[selected().id] ?? null"
       :profiles
       :now
+      :checking="busy[selected().id] === 'check'"
+      :checkDisabled="cardBusy(selected())"
+      @check="check(selected())"
       @tool="selectedTool = $event.detail"
       @refresh="$emit('refresh-sessions', $event.detail)"
     />
@@ -555,6 +563,8 @@
     padding-top: 1rem;
   }
   .sessions-heading h2 { font-size: 1rem; margin: 0; }
+  .windows-shell { display: flex; flex: 1; align-items: center; flex-wrap: wrap; gap: .375rem; padding-inline: .75rem; min-width: 0; }
+  .windows-shell small { color: var(--ink-3); }
   .tool-groups {
     gap: .5rem;
     margin-top: .875rem;
