@@ -6,13 +6,77 @@ export function rightTurns() {
   }
 }
 
+interface BookPosition {
+  left: number
+  top: number
+  width: number
+  height: number
+  front: boolean
+  onLeft: boolean
+  radius: number
+  edgeColor: string
+}
+
+interface BookTurn { before: BookPosition, after: BookPosition }
+
+const distance = 3200
+const mix = (a: number, b: number, t: number) => a + (b - a) * t
+
+// Place the three vertices *on* the two faces, rather than in the empty
+// silhouette outside them: half the projected spine's top edge, a point
+// below the rounded joint, then the front's top edge beyond its corner.
+// The lower joint receives the vertically mirrored triangle.
+export function seamCorners(turn: BookTurn, progress: number, alwaysRight = false) {
+  if (progress === 0 || progress === 1) return []
+  const { before, after } = turn
+  const cover = before.front ? before : after
+  const side = before.front ? after : before
+  const t = before.front ? progress : 1 - progress
+  const angle = Math.acos(1 - t)
+  const left = alwaysRight || side.onLeft
+  const sign = left ? 1 : -1
+  const width = mix(before.width, after.width, progress)
+  const height = mix(before.height, after.height, progress)
+  const x = mix(before.left, after.left, progress)
+  const y = mix(before.top, after.top, progress)
+  const edge = Math.min(width, side.width * Math.sin(angle))
+  const hinge = x + (left ? edge : width - edge)
+  const frontWidth = Math.max(0, width - edge)
+  const inset = (z: number) => height / 2 * (1 - 1 / (1 + z / distance))
+  const spineInset = inset(side.width * Math.cos(angle)) / 2
+  const afterCurve = Math.min(frontWidth, Math.max(cover.radius * 1.4, 8))
+  const frontInset = frontWidth ? inset(cover.width * Math.sin(angle)) * afterCurve / frontWidth : 0
+  const dip = Math.min(height / 2, cover.radius * 1.15, edge * 1.25, frontWidth * 1.25)
+  const top = [[hinge - sign * edge / 2, y + spineInset], [hinge, y + dip], [hinge + sign * afterCurve, y + frontInset]]
+  return [top, top.map(([px, py]) => [px, 2 * y + height - py])]
+}
+
+// Paint the triangular insert inside the moving book, underneath both
+// captured faces. Only the exposed rounded seam shows the edge color.
+export function seamFrames(turn: BookTurn, alwaysRight = false): Keyframe[] {
+  const { before, after } = turn
+  const side = before.front ? after : before
+  const local = { before: { ...before, left: 0, top: 0 }, after: { ...after, left: 0, top: 0 } }
+  return Array.from({ length: 33 }, (_, i) => {
+    if (i === 0 || i === 32) return { backgroundImage: "none" }
+    const progress = i / 32
+    const width = mix(before.width, after.width, progress)
+    const height = mix(before.height, after.height, progress)
+    const polygons = seamCorners(local, progress, alwaysRight).map(points => {
+      const coords = points.map(pair => pair.map(value => value.toFixed(3)).join(",")).join(" ")
+      return `<polygon points="${coords}" fill="${side.edgeColor}"/>`
+    }).join("")
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none">${polygons}</svg>`
+    return { backgroundImage: `url("data:image/svg+xml,${encodeURIComponent(svg)}")`, backgroundSize: "100% 100%", backgroundRepeat: "no-repeat" }
+  })
+}
+
 // Both snapshots pivot around the same vertical edge. Keep their projected
 // widths inside the moving box so adjacent books can slide past without gaps.
 export function turnFrames(width: number, depth: number, onLeft: boolean, alwaysRight = false) {
   const left = alwaysRight || onLeft
   const sign = left ? 1 : -1
   const front: Keyframe[] = [], spine: Keyframe[] = []
-  const distance = 3200
   for (let i = 0; i <= 32; i++) {
     const t = i / 32
     const angle = Math.acos(1 - t)
@@ -39,12 +103,16 @@ export function turnFrames(width: number, depth: number, onLeft: boolean, always
 }
 
 function positions(stage: Element) {
-  const books = new Map<string, { width: number, front: boolean, left: boolean }>()
+  const books = new Map<string, BookPosition>()
   for (const book of stage.querySelectorAll<HTMLElement>(".book:not(.offstage)")) {
+    const spine = book.querySelector(".spine")
+    const { left, top, width, height } = book.getBoundingClientRect()
     books.set(book.style.viewTransitionName, {
-      width: book.getBoundingClientRect().width,
+      left, top, width, height,
       front: book.classList.contains("front"),
-      left: book.classList.contains("left"),
+      onLeft: book.classList.contains("left"),
+      radius: Number.parseFloat(getComputedStyle(book).borderTopLeftRadius) || 10,
+      edgeColor: spine ? getComputedStyle(spine).borderTopColor : "#111827",
     })
   }
   return books
@@ -70,17 +138,21 @@ export function turnBooks(stage: Element, update: () => Promise<void>, alwaysRig
       const easing = (group.effect as KeyframeEffect).getKeyframes()[0].easing
       const cover = next.front ? next : prev
       const side = next.front ? prev : next
-      const frames = turnFrames(cover.width, side.width, side.left, alwaysRight)
-      for (const snapshot of ["old", "new"]) {
-        const front = snapshot === "old" ? prev.front : next.front
-        const animation = document.documentElement.animate(front ? frames.front : frames.spine, {
-          pseudoElement: `::view-transition-${snapshot}(${name})`,
-          direction: next.front ? "reverse" : "normal",
+      const frames = turnFrames(cover.width, side.width, side.onLeft, alwaysRight)
+      const animate = (keyframes: Keyframe[], pseudoElement: string, direction: PlaybackDirection = next.front ? "reverse" : "normal") => {
+        const animation = document.documentElement.animate(keyframes, {
+          pseudoElement,
+          direction,
           duration, easing,
           fill: "both",
         })
         if (group.startTime !== null) animation.startTime = group.startTime
-        transition.finished.then(() => animation.cancel())
+        transition.finished.then(() => animation.cancel(), () => animation.cancel())
+      }
+      animate(seamFrames({ before: prev, after: next }, alwaysRight), `::view-transition-image-pair(${name})`, "normal")
+      for (const snapshot of ["old", "new"]) {
+        const front = snapshot === "old" ? prev.front : next.front
+        animate(front ? frames.front : frames.spine, `::view-transition-${snapshot}(${name})`)
       }
     }
   }, () => { /* A newer navigation skipped this turn. */ })

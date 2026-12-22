@@ -1347,3 +1347,10 @@ dialog.lc-modal[open]::backdrop {
   height: 100%;
   object-fit: fill;
 }
+
+/* The small seam insert sits in the image pair, behind both snapshots. */
+:root:active-view-transition-type(books)::view-transition-image-pair(*) {
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+}
+
