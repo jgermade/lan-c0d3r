@@ -11,6 +11,7 @@
   const SettingsPage = await import("./SettingsPage.html")
   const Terminal = await import("./Terminal.html")
   const ToolIcon = await import("./ToolIcon.html")
+  const { LOCAL_HOST_ID } = await import("./api")
   const { showToast } = await import("./toast")
   const { machineColor, platformLabel, statusView, wakeBlocker } = await import("./machines")
   const { DEVICES_HREF, SETTINGS_HREF, TUNNEL_HREF, UPDATES_HREF, directHref, parseRoute, screenHref, sessionsHref, terminalHref } = await import("./routes")
@@ -34,7 +35,6 @@
   // null, "new", or the machine object being edited in the modal.
   let editing = null
   let editingTab = "general"
-  let hostSetup = ""
   let openSessionsFor = null
 
   // Cached sessions per machine id and shared agent profiles, kept across
@@ -55,7 +55,7 @@
       .catch(() => {})
 
   const refreshSessions = async (id, { background = false } = {}) => {
-    if (!id || inFlightSessions.has(id)) return
+    if (!id || id === LOCAL_HOST_ID || inFlightSessions.has(id)) return
     inFlightSessions.add(id)
     const prev = sessionsByMachine[id] ?? { sessions: [], loaded: false, loading: false, error: "", updatedAt: 0 }
     if (!background || !prev.loaded) {
@@ -97,8 +97,9 @@
   const tabFor = (key) => tabs.find((tab) => tab.key === key)
   const toneFor = (key) => tones[key] ?? "idle"
   const machineById = (id) => machines.find((m) => m.id === id) ?? null
-  const machineName = (id) => machineById(id)?.name ?? ""
+  const machineName = (id) => id === LOCAL_HOST_ID ? "gateway" : machineById(id)?.name ?? ""
   const machinePlatform = (id) => {
+    if (id === LOCAL_HOST_ID) return "Linux"
     const cap = machineById(id)?.ssh.capabilities
     return cap ? platformLabel(cap) : ""
   }
@@ -211,12 +212,10 @@
   let alongside = []
   const savedFronts = $raw(new Map())
 
-  const { hostTarget } = await import("./host")
-  const gateway = () => hostTarget(machines)?.id
+  const gateway = () => LOCAL_HOST_ID
   const currentMachine = () => active === HOST ? gateway() : active === MACHINES ? selectedId : tabFor(active)?.machine
-  const openHostShell = async (machine) => {
-    if (machine.id !== gateway()) return
-    const href = directHref(machine.id)
+  const openHostShell = async () => {
+    const href = directHref(gateway())
     // Give the new shell a spine before capturing the opening transition.
     tabs = follow(tabs, parseRoute(href)).tabs
     await $tick()
@@ -254,7 +253,7 @@
     const keys = visibleTabKeys()
     alongside = [...keys].filter((key) => key !== tab.key)
     active = tab.key
-    selectedId = tab.machine
+    if (tab.machine !== LOCAL_HOST_ID) selectedId = tab.machine
     retitle()
     const href = bookHref(tab)
     if (window.location.hash !== href) window.history.replaceState(null, "", href)
@@ -326,7 +325,7 @@
     const saved = savedFronts.get(id)
     alongside = saved?.has(key) ? [...saved].filter((other) => other !== key) : []
     active = key
-    if (tabFor(key)) selectedId = tabFor(key).machine
+    if (tabFor(key) && tabFor(key).machine !== LOCAL_HOST_ID) selectedId = tabFor(key).machine
     if (!isPage(key) && !started[key]) started = { ...started, [key]: true }
     retitle()
     $tick().then(revealTab)
@@ -420,9 +419,8 @@
     if (active !== MACHINES) bringForward(MACHINES)
   }
 
-  const openEditor = async (target, tab = "general", localName = "") => {
+  const openEditor = async (target, tab = "general") => {
     editing = null
-    hostSetup = localName
     editingTab = target === "new" ? "general" : tab
     await $tick()
     editing = target
@@ -438,7 +436,6 @@
     editing = null
     selectedId = machine.id
     refreshMachines()
-    if (isNew && hostSetup) return openEditor(machine, "ssh")
     if (isNew) {
       const href = sessionsHref(machine.id)
       if (window.location.hash !== href) window.location.hash = href
@@ -731,7 +728,7 @@
             type="button"
             class="close"
             :aria-label="`Close ${tab.session}`"
-            :title="tab.kind === 'direct' || (isWindows(tab) && !tab.session.endsWith('-saved')) ? 'Close and end this SSH shell'  : 'Close: detaches from the session, which keeps running'"
+            :title="tab.kind === 'direct' || (isWindows(tab) && !tab.session.endsWith('-saved')) ? 'Close and end this shell'  : 'Close: detaches from the session, which keeps running'"
             @click="closeTab(tab)"
           >
             ×
@@ -908,10 +905,7 @@
           @split="openBook(tab, true)"
         />
         <div :if="tab.key === HOST && isTabVisible(HOST)" class="stage-scroll machine-book" @pointerdown="focusPane(tab)">
-          <HostPage :api :machines :loaded @terminal="openHostShell($event.detail)"
-            @setup="openEditor('new', 'general', $event.detail)"
-            @ssh="openEditor($event.detail, 'ssh')"
-            />
+          <HostPage :api @terminal="openHostShell()" />
         </div>
         <div :if="tab.key === MACHINES && isTabVisible(tab.key)" class="stage-scroll machine-book" @pointerdown="focusPane(tab)">
         <MachinesPage
@@ -983,7 +977,6 @@
     :api
     :machine="editing === 'new' ? null : editing"
     :initialTab="editingTab"
-    :hostSetup
     @saved="onMachineSaved($event.detail)"
     @changed="refreshMachines()"
     @deleted="editing = null; onMachineDeleted($event.detail)"

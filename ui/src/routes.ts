@@ -2,7 +2,7 @@
 // machine's sessions open), the profiles, devices or tunnel page, or a
 // terminal's tab.
 
-import { SESSION_NAME } from "./api"
+import { LOCAL_HOST_ID, SESSION_NAME } from "./api"
 
 export type Route =
   | { page: "host" }
@@ -31,6 +31,7 @@ const MACHINE = /^#\/m\/(\d{1,9})$/
 /** Anything it does not know is the machines page. */
 export function parseRoute(hash: string): Route {
   if (hash === "" || hash === "#/") return { page: "host" }
+  if (hash === "#/host/shell") return { page: "direct", machine: LOCAL_HOST_ID }
   if (hash === "#/machines") return { page: "machines", sessionsFor: null }
   if (hash === PROFILES_HREF) return { page: "profiles" }
   if (hash === DEVICES_HREF) return { page: "devices" }
@@ -63,7 +64,7 @@ export function terminalHref(machine: number, session: string): string {
 }
 
 export function directHref(machine: number): string {
-  return `#/m/${machine}/host-shell`
+  return machine === LOCAL_HOST_ID ? "#/host/shell" : `#/m/${machine}/host-shell`
 }
 
 /** The remote screen (noVNC) tab for a machine. */

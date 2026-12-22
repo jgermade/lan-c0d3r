@@ -1,4 +1,4 @@
-//! A browser terminal for a loopback SSH shell or a tmux session:
+//! A browser terminal for a local gateway shell, a legacy loopback SSH shell, or a tmux session:
 //! `GET /api/machines/{id}/sessions/{name}/attach?cols=C&rows=R`, upgraded to
 //! a WebSocket.
 //!
@@ -11,7 +11,7 @@
 //! Each side waits for the other instead of buffering: input waits until
 //! the machine takes it, output until the browser does. Closing the
 //! WebSocket closes the SSH connection, which detaches the tmux client; the
-//! session goes on. A direct host shell ends with the SSH connection.
+//! session goes on. A local shell ends when its private broker socket closes.
 //!
 //! A terminal opened by a device closes when that device is revoked, at
 //! once, or within a minute if another process removed it (`lan-c0d3r totp
@@ -27,9 +27,14 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use russh::{ChannelMsg, ChannelWriteHalf, client};
+use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf, client};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{
+    UnixStream,
+    unix::{OwnedReadHalf, OwnedWriteHalf},
+};
 use tokio::sync::{broadcast, mpsc};
 use tokio::time::Instant;
 
@@ -113,6 +118,116 @@ pub async fn host_shell(
         return Err(ApiError::NotFound);
     }
     start(state, caller, machine, Target::Host(headers), size, upgrade).await
+}
+
+/// Local gateway shell: no machine registration, SSH key or SSH server.
+pub async fn local_host_shell(
+    headers: axum::http::HeaderMap,
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    size: Result<Query<Size>, QueryRejection>,
+    upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
+) -> ApiResult<Response> {
+    let Query(size) = size?;
+    if !valid_size(size.cols, size.rows) {
+        return Err(ApiError::BadRequest {
+            status: StatusCode::BAD_REQUEST,
+            message: format!("cols must be 1 to {MAX_COLS}, rows 1 to {MAX_ROWS}"),
+        });
+    }
+    let upgrade = upgrade.map_err(|rejection| ApiError::BadRequest {
+        status: rejection.status(),
+        message: rejection.body_text(),
+    })?;
+    let permit = Arc::clone(&state.terminals)
+        .try_acquire_owned()
+        .map_err(|_| ApiError::Coded {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: "too_many_terminals",
+            message: format!("{MAX_TERMINALS} terminals are open already: close one first"),
+        })?;
+    let watch = caller
+        .device
+        .map(|device| DeviceWatch::new(state.auth.clone(), device.id));
+    Ok(upgrade
+        .max_message_size(MAX_MESSAGE)
+        .max_frame_size(MAX_MESSAGE)
+        .on_upgrade(move |mut socket| async move {
+            let _permit = permit;
+            if let Err(error) = super::passkeys::authorize(&state, &headers, &mut socket).await {
+                let (_, body) = error.parts();
+                finish(&mut socket, with_type(body, "error"), close_code::POLICY).await;
+                return;
+            }
+            if let Some(watch) = &watch
+                && !matches!(watch.auth.is_device(watch.device).await, Ok(true))
+            {
+                return;
+            }
+            run_local(socket, watch, size, state.host_terminal_socket).await;
+        }))
+}
+
+async fn connect_local(size: Size, path: &std::path::Path) -> std::io::Result<UnixStream> {
+    // A fixed root-managed socket, never a path or command from the browser.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut stream = UnixStream::connect(path).await?;
+        stream
+            .write_all(&pipe_frame(Input::Resize {
+                cols: size.cols,
+                rows: size.rows,
+            }))
+            .await?;
+        if stream.read_u8().await? != crate::host_terminal::READY {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        Ok(stream)
+    })
+    .await
+    .map_err(std::io::Error::other)?
+}
+
+async fn run_local(
+    mut socket: WebSocket,
+    watch: Option<DeviceWatch>,
+    size: Size,
+    path: std::path::PathBuf,
+) {
+    // Revocation also cancels a connection whose broker is still starting.
+    let mut watch = std::pin::pin!(signed_out(watch));
+    let stream = tokio::select! {
+        result = connect_local(size, &path) => match result {
+            Ok(stream) => stream,
+            Err(error) => {
+                tracing::warn!(%error, "local host terminal unavailable");
+                finish(&mut socket, json!({
+                    "type": "error", "code": "host_terminal_unavailable",
+                    "error": "Local terminal unavailable. Reinstall with setup.sh to provision its isolated service and try again."
+                }), close_code::ERROR).await;
+                return;
+            }
+        },
+        () = &mut watch => {
+            finish(&mut socket, json!({"type":"error","code":"signed_out","error":"this device was signed out"}), close_code::POLICY).await;
+            return;
+        }
+    };
+    let (reader, writer) = stream.into_split();
+    let (end, _) = bridge_io(
+        &mut socket,
+        Reader::Local(reader),
+        Writer::Local(writer),
+        Vec::new(),
+        &mut watch,
+        None,
+    )
+    .await;
+    match end {
+        End::Browser(_) => {},
+        End::BadMessage => finish(&mut socket, json!({"type":"error","code":"bad_message","error":"the browser sent a message the terminal does not understand"}), close_code::POLICY).await,
+        End::SignedOut => finish(&mut socket, json!({"type":"error","code":"signed_out","error":"this device was signed out"}), close_code::POLICY).await,
+        End::Machine => finish(&mut socket, json!({"type":"exit","ended":true,"status":null}), close_code::NORMAL).await,
+    }
 }
 
 enum Backend {
@@ -425,12 +540,58 @@ async fn bridge(
     signed_out: impl Future<Output = ()>,
     pipe: Option<Size>,
 ) -> (End, Option<u32>) {
-    let mut signed_out = std::pin::pin!(signed_out);
     let Terminal {
-        mut reader,
+        reader,
         writer,
         early,
     } = terminal;
+    bridge_io(
+        socket,
+        Reader::Ssh(reader),
+        Writer::Ssh(writer),
+        early,
+        signed_out,
+        pipe,
+    )
+    .await
+}
+
+enum Reader {
+    Ssh(ChannelReadHalf),
+    Local(OwnedReadHalf),
+}
+
+impl Reader {
+    async fn wait(&mut self) -> Option<ChannelMsg> {
+        match self {
+            Self::Ssh(reader) => reader.wait().await,
+            Self::Local(reader) => {
+                let mut buf = [0; 16 * 1024];
+                match reader.read(&mut buf).await {
+                    Ok(n) if n > 0 => Some(ChannelMsg::Data {
+                        data: Bytes::copy_from_slice(&buf[..n]),
+                    }),
+                    _ => None,
+                }
+            }
+        }
+    }
+}
+
+enum Writer {
+    Ssh(ChannelWriteHalf<client::Msg>),
+    Local(OwnedWriteHalf),
+}
+
+async fn bridge_io(
+    socket: &mut WebSocket,
+    mut reader: Reader,
+    writer: Writer,
+    early: Vec<ChannelMsg>,
+    signed_out: impl Future<Output = ()>,
+    pipe: Option<Size>,
+) -> (End, Option<u32>) {
+    let mut signed_out = std::pin::pin!(signed_out);
     let (queue, inputs) = mpsc::channel(INPUT_QUEUE);
     let writer = tokio::spawn(write_inputs(writer, inputs, pipe));
     let mut status = None;
@@ -503,6 +664,9 @@ async fn bridge(
         }
     };
     writer.abort();
+    // In particular, release the local socket write half before sending the
+    // closing frame to a stalled browser.
+    let _ = writer.await;
     (end, status)
 }
 
@@ -523,11 +687,18 @@ fn pipe_frame(input: Input) -> Vec<u8> {
     frame
 }
 
-async fn write_inputs(
-    writer: ChannelWriteHalf<client::Msg>,
-    mut inputs: mpsc::Receiver<Input>,
-    pipe: Option<Size>,
-) {
+async fn write_inputs(writer: Writer, mut inputs: mpsc::Receiver<Input>, pipe: Option<Size>) {
+    let writer = match writer {
+        Writer::Local(mut stream) => {
+            while let Some(input) = inputs.recv().await {
+                if stream.write_all(&pipe_frame(input)).await.is_err() {
+                    break;
+                }
+            }
+            return;
+        }
+        Writer::Ssh(writer) => writer,
+    };
     if let Some(size) = pipe {
         if writer
             .data_bytes(pipe_frame(Input::Resize {

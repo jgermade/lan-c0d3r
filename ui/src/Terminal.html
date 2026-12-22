@@ -119,7 +119,7 @@
         type="button"
         class="close-btn"
         aria-label="Close terminal"
-        :title="ephemeral() ? 'Close and end this SSH shell' : 'Close: detaches from the session, which keeps running'"
+        :title="ephemeral() ? 'Close and end this shell' : 'Close: detaches from the session, which keeps running'"
         @pointerdown="$event.stopPropagation()"
         @click.stop="$emit('close')"
       >

@@ -18,7 +18,8 @@ Zero 2 W) and serves a web UI to:
 Native Windows targets use OpenSSH. The user may manually run the optional
 `windows-session/` ConPTY helper (Rust `windows` dependency approved 2026-12-21).
 It exposes a local user-only pipe. The gateway never installs or starts the owner process.
-All gateway access to targets still goes through SSH.
+Remote target access still goes through SSH. The gateway itself has an isolated
+local PTY service (approved 2026-12-22).
 
 The current plan is in the latest [`ROADMAP/`](./ROADMAP/) directory; the design
 decisions behind it are in `RECORD/2026-12-16.project-design`.
@@ -297,7 +298,7 @@ each one needs tests.
    everything they render, so inline styles do not open a way in by themselves.
 10. **SSH keys and host keys.**
     - If a host passkey is configured, verify a fresh assertion on that direct
-      host shell socket before opening SSH. Require the exact registered
+      host shell socket before opening the local broker or legacy SSH. Require the exact registered
       origin and user verification. Refuse malformed records. Registration
       and removal require a signed-in device and fresh TOTP. Removal also
       requires the registered passkey. Do not log challenges or credentials.
@@ -320,6 +321,10 @@ each one needs tests.
     - A host key that does not match refuses the connection until the user pins it
       again.
     - lan-c0d3r never asks for, sends or stores the passwords of target machines.
+    - The local gateway PTY is started only via a root-owned Unix socket restricted
+      to the gateway service group; its separate dynamic user cannot read the
+      web service state, use its update socket, or elevate privileges. Closing
+      its connection ends the shell and its service cgroup.
 11. **Remote commands.** Values that come from users (names, paths, images) are checked
    against strict patterns and quoted for the remote shell. They are never pasted into a
    command string unchecked.

@@ -775,6 +775,8 @@ export function parseLinks(value: unknown): string[] {
  * The WebSocket address that attaches a terminal of `cols` × `rows` to a
  * session, on the server the page came from.
  */
+export const LOCAL_HOST_ID = -1
+
 export function attachUrl(
   page: { protocol: string; host: string },
   machineId: number,
@@ -783,7 +785,7 @@ export function attachUrl(
   rows: number,
 ): string {
   const scheme = page.protocol === "https:" ? "wss:" : "ws:"
-  const path =
+  const path = machineId === LOCAL_HOST_ID && name === null ? "/api/host/shell" :
     `/api/machines/${encodeURIComponent(String(machineId))}` +
     (name === null ? "/host-shell" : `/sessions/${encodeURIComponent(name)}/attach`)
   return `${scheme}//${page.host}${path}?cols=${cols}&rows=${rows}`

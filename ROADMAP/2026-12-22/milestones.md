@@ -204,6 +204,14 @@ OpenCode is an additional M4 agent profile (2026-12-22), using the existing
 interactive host terminal and optional Windows helper. Its container runtime
 support remains part of M7.
 
+## Local gateway terminal (2026-12-22)
+
+A private, socket-activated PTY broker runs under a separate unprivileged Linux
+user. Host overview opens it without enrollment or SSH, with the existing
+optional passkey and device revocation checks. Installer and gateway API tests
+cover isolation and lifetime; verify on Raspberry Pi hardware before relying
+on it. Remote machines still use SSH.
+
 ## M7: Containers with Colima, accounts and workspaces (MVP)
 
 Runs after M11, or before it if M11's approvals are not given. Check first, on a Mac

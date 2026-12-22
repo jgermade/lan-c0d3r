@@ -368,3 +368,8 @@ describe("terminal Wake-on-LAN", () => {
     }
   })
 })
+
+it("uses the gateway socket route, not a machine SSH route, for the local shell", () => {
+  expect(attachUrl({ protocol: "https:", host: "gateway.local" }, -1, null, 100, 30))
+    .toBe("wss://gateway.local/api/host/shell?cols=100&rows=30")
+})

@@ -64,6 +64,7 @@ pub enum Command {
     TotpReset { yes: bool, data_dir: PathBuf },
     RemoveMachines { yes: bool, data_dir: PathBuf },
     VerifyRelease(String),
+    HostTerminalHelper,
     Version,
     Help,
 }
@@ -86,6 +87,14 @@ pub fn parse(
         RemoveMachines,
     }
     let which = match args.peek().map(String::as_str) {
+        Some("host-terminal-helper") => {
+            args.next();
+            return if args.next().is_none() {
+                Ok(Command::HostTerminalHelper)
+            } else {
+                Err("host-terminal-helper takes no arguments".into())
+            };
+        }
         Some("verify-release") => {
             args.next();
             return match (args.next(), args.next()) {

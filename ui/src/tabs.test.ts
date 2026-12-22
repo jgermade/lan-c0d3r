@@ -151,3 +151,11 @@ it("keeps a temporary host shell separate from tmux tabs of the same name", () =
   saveTabs(storage, direct.tabs)
   expect(loadTabs(storage)).toEqual(original)
 })
+
+it("opens a local gateway shell without a registered machine", () => {
+  const route = parseRoute(directHref(-1))
+  expect(route).toEqual({ page: "direct", machine: -1 })
+  const opened = follow([], route)
+  expect(opened.active).toBe("direct:-1")
+  expect(opened.tabs).toEqual([{ key: "direct:-1", kind: "direct", machine: -1, session: "Shell" }])
+})
