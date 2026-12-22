@@ -1,5 +1,3 @@
-mod release;
-
 use std::io::{BufRead, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -12,7 +10,7 @@ use lan_c0d3r::lan::Lan;
 use lan_c0d3r::power::WolSender;
 use lan_c0d3r::probe::{self, StatusBoard};
 use lan_c0d3r::service::{self, SYSTEM_DATA_DIR};
-use lan_c0d3r::{keys, net, tls, web};
+use lan_c0d3r::{keys, net, release, tls, web};
 use tokio::net::TcpListener;
 use tracing::Level;
 

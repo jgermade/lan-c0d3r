@@ -108,7 +108,7 @@ flowchart LR
 - **One binary on the gateway:** embedded UI, REST and WebSocket API, SQLite, Wake-on-LAN,
   SSH client, sish-compatible tunnel client, first-run setup page.
 - **Agentless targets:** they only need SSH, tmux, a container runtime and the agent
-  CLIs. lan-coders installs only tmux, with the machine's Homebrew, when asked.
+  CLIs. lan-coders installs only tmux with the machine's Homebrew, or the signed optional Windows session helper, when asked.
 - **Sessions:** a long-lived container per (account, workspace) runs tmux; each session
   is a tmux session running an agent in remote-control mode. The web terminal is
   xterm.js ↔ WebSocket ↔ SSH PTY ↔ `docker exec -it … tmux attach`, one browser tab

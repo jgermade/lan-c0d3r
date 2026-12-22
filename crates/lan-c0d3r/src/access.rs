@@ -649,6 +649,52 @@ impl Access {
         Ok(session)
     }
 
+    /// Explicit install, as the already verified Windows SSH user. Download
+    /// and authenticate the exact gateway release before any remote write.
+    pub async fn install_windows_helper(&self, machine: &Machine) -> Result<(), AccessError> {
+        let _guard = self.lock(machine.id).await;
+        let detected = self.db.capabilities(machine.id).await?.ok_or_else(|| {
+            AccessError::Unsupported("Test and detect the Windows machine first.".into())
+        })?;
+        if detected.capabilities.os != "windows"
+            || matches!(machine.host.as_str(), "127.0.0.1" | "::1")
+        {
+            return Err(AccessError::Unsupported(
+                "The session helper is for native Windows targets only.".into(),
+            ));
+        }
+        let (session, key) = self.connect(machine).await?;
+        let result = async {
+            if key.verified_at.is_none() {
+                return Err(AccessError::Unsupported("Test the Windows SSH key first.".into()));
+            }
+            // Revalidate the actual target and architecture under the pinned
+            // key; a stale cached tool list cannot pick an arbitrary asset.
+            let probe = |output: ssh::Output| {
+                detect::parse(&output.stdout_text()).ok()
+                    .filter(|caps| caps.os == "windows" && output.success() && !output.truncated)
+                    .ok_or_else(|| AccessError::Remote("Could not verify the Windows target.".into()))
+            };
+            let output = session.exec(&crate::windows::probe(), Some(crate::windows::PROBE.as_bytes()), DETECT_TIMEOUT).await?;
+            let caps = probe(output)?;
+            let payload = crate::windows_helper::verified_payload(&caps.arch).await?;
+            let output = session.exec(&crate::windows::install_helper(), Some(&payload), Duration::from_secs(90)).await?;
+            if !output.success() || output.truncated || !output.stdout_text().lines().any(|line| line.trim() == "installed=yes") {
+                return Err(AccessError::Remote("Windows could not install the verified helper. Check the user-local directory permissions; close any running managed helper and retry.".into()));
+            }
+            let output = session.exec(&crate::windows::probe(), Some(crate::windows::PROBE.as_bytes()), DETECT_TIMEOUT).await?;
+            let installed = probe(output)?;
+            if !installed.windows_managed_helper || !installed.windows_opencode_helper {
+                return Err(AccessError::Remote("The helper was copied, but Windows could not detect the new executable. Check now before retrying.".into()));
+            }
+            self.db.store_capabilities(machine.id, &installed).await?;
+            tracing::info!(machine = machine.name, "installed verified Windows session helper");
+            Ok(())
+        }.await;
+        session.close().await;
+        result
+    }
+
     /// Where detection found tmux on the machine.
     pub async fn tmux_path(&self, machine: &Machine) -> Result<String, AccessError> {
         Ok(self.tmux_and_capabilities(machine).await?.0)

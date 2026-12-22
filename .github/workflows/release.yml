@@ -62,9 +62,14 @@ jobs:
       ref: ${{ github.sha }}
       version: ${{ needs.version.outputs.version }}
 
+  windows-helper:
+    name: Windows session helper
+    needs: version
+    uses: ./.github/workflows/windows.yml
+
   release:
     name: Release
-    needs: [version, build]
+    needs: [version, build, windows-helper]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -85,6 +90,8 @@ jobs:
       - name: Checksums
         working-directory: target/dist
         run: |
+          test -f lan-c0d3r-session-windows-amd64.exe
+          test -f lan-c0d3r-session-windows-arm64.exe
           sh ../../scripts/package-release.sh ../..
           cat SHA256SUMS
 
@@ -93,6 +100,7 @@ jobs:
         with:
           subject-path: |
             target/dist/lan-c0d3r-*.tar.gz
+            target/dist/lan-c0d3r-session-windows-*.exe
             target/dist/setup.sh
             target/dist/SHA256SUMS
 
@@ -123,7 +131,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PRERELEASE: ${{ inputs.prerelease }}
         run: |
-          set -- target/dist/lan-c0d3r-*.tar.gz target/dist/setup.sh target/dist/SHA256SUMS
+          set -- target/dist/lan-c0d3r-*.tar.gz target/dist/lan-c0d3r-session-windows-*.exe target/dist/setup.sh target/dist/SHA256SUMS
           set -- "$@" target/dist/VERSION target/dist/SHA256SUMS.sigstore.json
           if [ "$PRERELEASE" = "true" ]; then set -- "$@" --prerelease; fi
           gh release create "v$VERSION" "$@" \

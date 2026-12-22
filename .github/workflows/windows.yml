@@ -4,14 +4,33 @@ on:
     paths:
       - 'windows-session/**'
       - 'crates/lan-c0d3r/src/windows-probe.ps1'
+      - 'crates/lan-c0d3r/src/windows-install-helper.ps1'
+      - 'crates/lan-c0d3r/src/windows.rs'
+      - 'crates/lan-c0d3r/src/windows_helper.rs'
+      - 'crates/lan-c0d3r/src/release.rs'
+      - 'crates/lan-c0d3r/src/remote.rs'
+      - 'scripts/test-windows-helper.ps1'
+      - '.github/workflows/release.yml'
       - '.github/workflows/windows.yml'
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 jobs:
   conpty:
-    runs-on: windows-latest
-    timeout-minutes: 10
+    name: Windows helper (${{ matrix.asset }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset: lan-c0d3r-session-windows-amd64.exe
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            asset: lan-c0d3r-session-windows-arm64.exe
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: windows-session
@@ -19,6 +38,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Native Rust toolchain
+        run: |
+          rustup toolchain install stable-${{ matrix.target }} --profile minimal --component rustfmt,clippy
+          rustup default stable-${{ matrix.target }}
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - name: Verify native PowerShell discovery
@@ -38,3 +61,15 @@ jobs:
             Write-Output "::error::$diagnostic"
             exit 1
           }
+
+      - name: Build native release executable
+        run: cargo build --release --locked
+      - name: Test installing the executable and managed launch
+        run: ../scripts/test-windows-helper.ps1 -Helper target/release/lan-c0d3r-session.exe
+      - name: Stage helper for the signed release
+        run: Copy-Item target/release/lan-c0d3r-session.exe ${{ matrix.asset }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.asset }}
+          path: windows-session/${{ matrix.asset }}
+          if-no-files-found: error

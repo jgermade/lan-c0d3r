@@ -42,6 +42,7 @@ pub struct AppState {
     pub access: Access,
     /// One permit per open terminal.
     pub terminals: Arc<Semaphore>,
+    pub(super) windows_helper_install: Arc<Semaphore>,
     /// Root-managed local broker socket. Not a web setting; injectable by tests.
     pub host_terminal_socket: std::path::PathBuf,
     /// The tunnel, and the HTTPS client it uses.
@@ -64,6 +65,7 @@ impl AppState {
             status,
             wol,
             terminals: Arc::new(Semaphore::new(terminal::MAX_TERMINALS)),
+            windows_helper_install: Arc::new(Semaphore::new(1)),
             host_terminal_socket: crate::host_terminal::SOCKET.into(),
         }
     }
@@ -169,6 +171,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/machines/{id}/host-shell", get(terminal::host_shell))
         .route("/host/shell", get(terminal::local_host_shell))
+        .route(
+            "/machines/{id}/ssh/install-windows-helper",
+            post(install_windows_helper),
+        )
         .fallback(not_found)
         .with_state(state)
         .layer(middleware::map_response(no_store))
@@ -709,6 +715,24 @@ async fn detect(
             state.status.status(&machine).ssh_banner.as_deref(),
         )
         .await?;
+    Ok(Json(state.access.enrollment(&machine).await?))
+}
+
+/// Explicit user request to install the version-matched signed Windows helper.
+async fn install_windows_helper(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> ApiResult<Json<Enrollment>> {
+    let machine = state.machine(id).await?;
+    let _permit = state
+        .windows_helper_install
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| ApiError::Conflict {
+            message: "Another Windows helper installation is already running.".into(),
+            field: None,
+        })?;
+    state.access.install_windows_helper(&machine).await?;
     Ok(Json(state.access.enrollment(&machine).await?))
 }
 

@@ -240,7 +240,7 @@ need neither WSL, tmux nor an extra lan-c0d3r helper.
    is on that user's PATH. Direct sessions run on the Windows host, outside
    containers, and end when the connection closes. For a manually started,
    reconnectable console, see the [optional Windows session helper](windows.md#optional-persistence).
-   The gateway never installs or starts it.
+   Use **Install session helper** to install the signed optional executable as the Windows user. The gateway never starts it automatically.
 
 **Other Windows limitations:** key rotation and removal are manual. **Files** can
 browse the user's home read-only via SFTP, but writable session workspaces are

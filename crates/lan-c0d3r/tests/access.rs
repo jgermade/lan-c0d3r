@@ -635,3 +635,31 @@ async fn updates_are_opt_in_and_cannot_install_an_arbitrary_release() {
         .await;
     assert_eq!(status, StatusCode::CONFLICT);
 }
+
+#[tokio::test]
+async fn installing_windows_helper_requires_auth_and_a_detected_windows_target() {
+    let app = start().await;
+    let (status, body) = app
+        .json(
+            Method::POST,
+            "/api/machines",
+            Some(json!({
+                "name": "new-pc", "host": "192.0.2.1", "ssh_user": "coder", "power_method": "none"
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["id"].as_i64().unwrap();
+    let path = format!("/api/machines/{id}/ssh/install-windows-helper");
+    let unauthenticated = send(&app, Method::POST, &path, "", None).await;
+    assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
+    let (status, response) = app.json(Method::POST, &path, None).await;
+    assert!(status.is_client_error(), "{response}");
+    assert!(
+        response["error"]
+            .as_str()
+            .unwrap()
+            .contains("detect the Windows machine"),
+        "{response}"
+    );
+}

@@ -7,7 +7,7 @@ A single Rust binary on a Raspberry Pi Zero 2 W serves a web UI to register mach
 Codex CLI and [OpenCode](docs/opencode.md) sessions in tmux, from the LAN or from anywhere
 through a sish-compatible tunnel such as [intergate](https://github.com/jgermade/intergate).
 
-Experimental [native Windows targets](docs/windows.md) support direct PowerShell, CLI launchers and an optional ConPTY helper.
+Experimental [native Windows targets](docs/windows.md) support direct PowerShell, CLI launchers and an optional ConPTY helper, installable from the machine card as a signed release executable.
 
 **Status:** early development: milestone M6 (the one-line installer below, and
 releases built by GitHub Actions), on top of M5 (access control: HTTPS on the LAN, an
@@ -22,8 +22,8 @@ pinned host keys, capability detection, sleep) and M1 (machine registry, Wake-on
 status checks). Each is tested in a sandbox; tests on the real hardware are pending.
 
 lan-c0d3r runs no daemon on the machines it manages and installs nothing on them but
-tmux, with the machine's own Homebrew, when you ask; everything else it needs there is
-listed, with the commands to run, in [`docs/machine-setup.md`](docs/machine-setup.md).
+tmux with the machine's own Homebrew, or the signed optional Windows session helper,
+when you ask. Everything else it needs there is listed, with the commands to run, in [`docs/machine-setup.md`](docs/machine-setup.md).
 
 ## Local gateway terminal
 

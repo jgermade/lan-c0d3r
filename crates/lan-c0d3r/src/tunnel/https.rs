@@ -175,7 +175,7 @@ impl Default for Https {
 
 /// reqwest with `rustls-no-provider` takes the process's default rustls
 /// provider: ring, as for the LAN listener.
-fn install_crypto_provider() {
+pub(crate) fn install_crypto_provider() {
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         // ring has no post-quantum key exchange: record 2026-12-17.m5-access.
         #[allow(deprecated)]

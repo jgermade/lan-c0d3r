@@ -51,14 +51,45 @@ fn check_version(sums: &str, version: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn check(version: &str) -> Result<()> {
-    let sums = std::fs::read_to_string("SHA256SUMS")?;
-    let bundle = Bundle::from_json(&std::fs::read_to_string("SHA256SUMS.sigstore.json")?)?;
+pub fn check_manifest(sums: &str, bundle_json: &str, version: &str) -> Result<()> {
+    let bundle = Bundle::from_json(bundle_json)?;
     authenticate(
         Sha256Hash::new(Sha256::digest(sums.as_bytes()).into()),
         &bundle,
     )?;
-    check_version(&sums, version)
+    check_version(sums, version)
+}
+
+pub fn check(version: &str) -> Result<()> {
+    check_manifest(
+        &std::fs::read_to_string("SHA256SUMS")?,
+        &std::fs::read_to_string("SHA256SUMS.sigstore.json")?,
+        version,
+    )
+}
+
+/// Resolve one exact, canonical asset name in an already authenticated manifest.
+pub fn asset_digest(sums: &str, asset: &str) -> Result<String> {
+    let mut matching = sums.lines().filter_map(|line| {
+        let (hash, name) = line.split_once("  ")?;
+        (name == asset).then_some(hash)
+    });
+    let hash = matching
+        .next()
+        .ok_or("asset is missing from the signed manifest")?;
+    if matching.next().is_some()
+        || hash.len() != 64
+        || !hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err("invalid or duplicate asset digest".into());
+    }
+    Ok(hash.to_owned())
+}
+
+pub fn digest_matches(bytes: &[u8], expected: &str) -> bool {
+    Sha256Hash::new(Sha256::digest(bytes).into()).to_hex() == expected
 }
 
 #[cfg(test)]
@@ -76,6 +107,19 @@ mod tests {
         .unwrap();
         authenticate(digest, &bundle).unwrap();
         assert!(authenticate(Sha256Hash::from_hex(&"00".repeat(32)).unwrap(), &bundle).is_err());
+    }
+
+    #[test]
+    fn exact_asset_digests_are_required() {
+        let hash = Sha256Hash::new(Sha256::digest(b"helper").into()).to_hex();
+        let name = "lan-c0d3r-session-windows-amd64.exe";
+        let sums = format!("{hash}  {name}\n");
+        assert_eq!(asset_digest(&sums, name).unwrap(), hash);
+        assert!(asset_digest(&sums, "lan-c0d3r-session-windows-arm64.exe").is_err());
+        assert!(asset_digest(&sums.repeat(2), name).is_err());
+        assert!(asset_digest(&format!("abc  {name}"), name).is_err());
+        assert!(digest_matches(b"helper", &hash));
+        assert!(!digest_matches(b"tampered", &hash));
     }
 
     #[test]

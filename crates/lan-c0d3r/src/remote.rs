@@ -83,9 +83,55 @@ impl RemoteCommand {
         Ok(self)
     }
 
+    /// Execute a fixed Windows PowerShell script without shell quoting or
+    /// embedding any untrusted arguments. The script may read raw stdin.
+    pub(crate) fn windows_powershell(script: &'static str) -> Self {
+        let bytes: Vec<_> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        Self(format!(
+            "powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand {}",
+            base64(&bytes)
+        ))
+    }
+
+    /// Stock Windows OpenSSH cmd.exe. The location is fixed and only the
+    /// allow-listed runner is interpolated. No PATH or PowerShell pipe rewrite.
+    pub(crate) fn windows_managed_helper(runner: &'static str) -> Self {
+        assert!(matches!(
+            runner,
+            "shell" | "agy" | "claude" | "codex" | "opencode"
+        ));
+        Self(format!(
+            r#"if exist "%LOCALAPPDATA%\lan-c0d3r\bin\lan-c0d3r-session.exe" ("%LOCALAPPDATA%\lan-c0d3r\bin\lan-c0d3r-session.exe" attach {runner}) else (exit /b 1)"#
+        ))
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+// RFC 4648, for Windows PowerShell's UTF-16LE -EncodedCommand only.
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let a = chunk[0] as usize;
+        let b = chunk.get(1).copied().unwrap_or(0) as usize;
+        let c = chunk.get(2).copied().unwrap_or(0) as usize;
+        out.push(ALPHABET[a >> 2] as char);
+        out.push(ALPHABET[(a & 3) << 4 | b >> 4] as char);
+        out.push(if chunk.len() > 1 {
+            ALPHABET[(b & 15) << 2 | c >> 6] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            ALPHABET[c & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
 }
 
 impl fmt::Debug for RemoteCommand {
@@ -750,5 +796,27 @@ mod tests {
             );
             std::fs::remove_dir_all(&home).unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod windows_command_tests {
+    use super::*;
+    #[test]
+    fn powershell_encoding_and_fixed_launcher() {
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert!(
+            RemoteCommand::windows_powershell("Hi")
+                .as_str()
+                .ends_with("SABpAA==")
+        );
+        let cmd = RemoteCommand::windows_managed_helper("codex");
+        assert!(
+            cmd.as_str()
+                .contains(r#"%LOCALAPPDATA%\lan-c0d3r\bin\lan-c0d3r-session.exe"#)
+        );
+        assert!(cmd.as_str().contains("attach codex"));
     }
 }

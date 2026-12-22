@@ -379,6 +379,7 @@ pub struct Capabilities {
     /// `macos`, `linux`, or `uname -s` in lower case.
     pub os: String,
     pub windows_helper: bool,
+    pub windows_managed_helper: bool,
     pub windows_opencode_helper: bool,
     pub os_name: Option<String>,
     pub os_version: Option<String>,
@@ -551,6 +552,7 @@ pub fn parse(output: &str) -> Result<Capabilities, ParseError> {
 
     Ok(Capabilities {
         windows_helper: windows && get("win.helper").as_deref() == Some("yes"),
+        windows_managed_helper: windows && get("win.managed_helper").as_deref() == Some("yes"),
         windows_opencode_helper: windows && get("win.opencode_helper").as_deref() == Some("yes"),
         os,
         os_name: get("os_name"),
