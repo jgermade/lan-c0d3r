@@ -381,3 +381,84 @@ async fn corrupt_passkey_record_denies_host_shell_before_ssh() {
     let mut ws = connect_with(&app, &path, Some(&app.origin())).unwrap();
     assert_eq!(ws.json()["type"], "error");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn local_gateway_shell_requires_no_machine_and_bridges_resize_and_revocation() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut random = [0; 8];
+    getrandom::fill(&mut random).unwrap();
+    let path = std::env::temp_dir().join(format!(
+        "c0d3r-local-{:016x}.sock",
+        u64::from_le_bytes(random)
+    ));
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let app = common::start_with_host_socket(&path).await;
+    let route = "/api/host/shell?cols=99&rows=31";
+    assert!(
+        matches!(connect_with(&app, route, None), Err(tungstenite::Error::Http(response)) if response.status().as_u16() == 403)
+    );
+    assert!(
+        matches!(connect_with(&app, "/api/host/shell?cols=0&rows=31", Some(&app.origin())), Err(tungstenite::Error::Http(response)) if response.status().as_u16() == 400)
+    );
+
+    // Invalid passkey records must fail closed *before* opening the socket.
+    app.db
+        .set_setting("host_passkey", "{}".into())
+        .await
+        .unwrap();
+    let mut refused = connect_with(&app, route, Some(&app.origin())).unwrap();
+    assert_eq!(refused.json()["type"], "error");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), listener.accept())
+            .await
+            .is_err()
+    );
+    app.db
+        .call(|db| {
+            db.execute("DELETE FROM settings WHERE name='host_passkey'", [])?;
+            Ok::<_, lan_c0d3r::db::DbError>(())
+        })
+        .await
+        .unwrap();
+
+    let broker = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        assert_eq!(stream.read_u32_le().await.unwrap(), 0);
+        assert_eq!(stream.read_u16_le().await.unwrap(), 99);
+        assert_eq!(stream.read_u16_le().await.unwrap(), 31);
+        stream.write_all(b"\x01local-ready-text").await.unwrap();
+        assert_eq!(stream.read_u32_le().await.unwrap(), 4);
+        let mut input = [0; 4];
+        stream.read_exact(&mut input).await.unwrap();
+        assert_eq!(&input, b"test");
+        assert_eq!(stream.read_u32_le().await.unwrap(), 0);
+        assert_eq!(stream.read_u16_le().await.unwrap(), 120);
+        assert_eq!(stream.read_u16_le().await.unwrap(), 45);
+        stream.write_all(b"local-resized").await.unwrap();
+        assert_eq!(stream.read(&mut input).await.unwrap(), 0);
+    });
+    let mut ws = connect_with(&app, route, Some(&app.origin())).unwrap();
+    assert_eq!(ws.json()["type"], "ready");
+    ws.wait_for("local-ready-text");
+    ws.type_in("test");
+    ws.control(json!({"type":"resize","cols":120,"rows":45}));
+    ws.wait_for("local-resized");
+
+    let device = app
+        .auth
+        .device(app.cookie.as_ref().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let (status, body) = app
+        .json(
+            Method::POST,
+            &format!("/api/devices/{}/revoke", device.id),
+            Some(json!({"code":app.fresh_code()})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(ws.json()["code"], "signed_out");
+    tokio::time::timeout(WAIT, broker).await.unwrap().unwrap();
+    std::fs::remove_file(path).unwrap();
+}

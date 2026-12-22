@@ -402,6 +402,59 @@ SERVICE
 	as_root systemctl enable --now lan-c0d3r-update.socket
 }
 
+# The local shell runs in a separate, unprivileged socket-activated service.
+# Only the gateway's Unix group can connect; no TCP listener or SSH daemon.
+write_host_terminal() {
+	cat >"$TMP/host-socket" <<'SOCKET'
+[Unit]
+Description=lan-c0d3r local terminal connections
+[Socket]
+ListenStream=/run/lan-c0d3r-host.sock
+Accept=yes
+MaxConnections=16
+SocketUser=root
+SocketGroup=lan-c0d3r
+SocketMode=0660
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target
+SOCKET
+	cat >"$TMP/host-unit" <<EOF
+[Unit]
+Description=lan-c0d3r isolated local terminal
+PartOf=lan-c0d3r.service
+[Service]
+User=lan-c0d3r-host
+DynamicUser=yes
+StateDirectory=lan-c0d3r-host
+StateDirectoryMode=0700
+UMask=0077
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+ExecStart=$BIN host-terminal-helper
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-/var/lib/lan-c0d3r -/var/lib/lan-c0d3r-update -/run/lan-c0d3r-update.sock -/run/lan-c0d3r-host.sock
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+KillMode=control-group
+TimeoutStopSec=5
+EOF
+	as_root install -m 0644 "$TMP/host-socket" /etc/systemd/system/lan-c0d3r-host.socket
+	as_root install -m 0644 "$TMP/host-unit" /etc/systemd/system/lan-c0d3r-host@.service
+	as_root systemctl daemon-reload
+	as_root systemctl enable --now lan-c0d3r-host.socket
+}
+
 write_unit() {
 	cat >"$TMP/unit" <<EOF
 # Written by lan-c0d3r' setup.sh: an update replaces it. For changes of
@@ -459,6 +512,7 @@ WantedBy=multi-user.target
 EOF
 	as_root install -m 0644 "$TMP/unit" "$UNIT"
 	write_updater
+	write_host_terminal
 	as_root systemctl daemon-reload
 }
 
@@ -584,7 +638,7 @@ uninstall_lan_c0d3r() {
 		return
 	fi
 	if [ "$PURGE" = 1 ]; then
-		confirm "Uninstall lan-c0d3r, and delete its data in $DATA_DIR (the machines' keys, the authenticator's secret, the tunnel's key), its options and its user?" ||
+		confirm "Uninstall lan-c0d3r, and delete its data in $DATA_DIR (the machines' keys, the authenticator's secret, the tunnel's key), its local terminal home, its options and its user?" ||
 			die "nothing was changed"
 	elif ! ask "Uninstall lan-c0d3r? Its data stays in $DATA_DIR." y; then
 		die "nothing was changed"
@@ -610,12 +664,17 @@ uninstall_lan_c0d3r() {
 			as_root rm -f /etc/systemd/system/lan-c0d3r-update.socket /etc/systemd/system/lan-c0d3r-update@.service \
 				/usr/local/lib/lan-c0d3r-update /run/lan-c0d3r-update.status
 		fi
+		if [ -f /etc/systemd/system/lan-c0d3r-host.socket ]; then
+			as_root systemctl disable --now lan-c0d3r-host.socket
+			as_root systemctl stop 'lan-c0d3r-host@*.service' || true
+			as_root rm -f /etc/systemd/system/lan-c0d3r-host.socket /etc/systemd/system/lan-c0d3r-host@.service
+		fi
 		as_root rm -f "$UNIT"
 		as_root systemctl daemon-reload
 	fi
 	as_root rm -f "$BIN"
 	if [ "$PURGE" = 1 ]; then
-		as_root rm -rf "$DATA_DIR" /var/lib/lan-c0d3r-update
+		as_root rm -rf "$DATA_DIR" /var/lib/lan-c0d3r-update /var/lib/lan-c0d3r-host /var/lib/private/lan-c0d3r-host
 		as_root rm -f "$OPTIONS_FILE"
 		if id -u "$SERVICE_USER" >/dev/null 2>&1; then as_root userdel "$SERVICE_USER" || true; fi
 		say "Uninstalled lan-c0d3r, and deleted its data, its options and its user."

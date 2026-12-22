@@ -25,6 +25,17 @@ lan-c0d3r runs no daemon on the machines it manages and installs nothing on them
 tmux, with the machine's own Homebrew, when you ask; everything else it needs there is
 listed, with the commands to run, in [`docs/machine-setup.md`](docs/machine-setup.md).
 
+## Local gateway terminal
+
+Select **Terminal** from **Host overview**. The Linux gateway needs no SSH
+server or machine registration for this shell. The installer provisions a
+private systemd socket: the web service forwards terminal bytes to a separate
+unprivileged `lan-c0d3r-host` user with its own home, no sudo and no access to
+the gateway's keys or database. Closing the terminal ends the shell.
+If updating from an older release through the UI, run the signed release's
+installer with `sh -s -- reinstall` once to provision the new systemd units.
+The local shell uses the existing optional passkey check.
+
 ## Host terminal passkey
 
 Open **Settings → Security** from a signed-in device on the stable HTTPS
@@ -35,7 +46,8 @@ code, then follow the browser prompt. The passkey manager shows
 
 Registration is optional. Once enabled, each new direct host terminal
 requires user verification on the registered origin (same scheme, host
-and port). The SSH key and host pin are still required. Other features,
+and port). For the local gateway shell there is no SSH key or host pin. Legacy
+loopback SSH terminals still require both. Other features,
 including ordinary tmux sessions, are outside this check.
 
 Keep a backup with your passkey provider. Only one passkey is supported.

@@ -109,6 +109,50 @@ served=$(openssl x509 -in "$DATA/tls-cert.pem" -noout -fingerprint -sha256 | sed
 [ "$served" = "$fingerprint" ] || fail "printed $fingerprint, the service has $served"
 ok "the data belongs to lan-c0d3r (0700, 0600), and the options and the unit are in place"
 
+# Native gateway PTY: no registered machines or SSH server. Validate the
+# actual unit identity, isolation, terminal sizes and clean disconnect.
+systemctl is-active --quiet lan-c0d3r-host.socket || fail "local terminal socket inactive"
+[ "$(stat -c '%U %G %a' /run/lan-c0d3r-host.sock)" = "root lan-c0d3r 660" ] || fail "local terminal socket ownership"
+runuser -u nobody -- python3 - <<'PYTHON'
+import socket
+with socket.socket(socket.AF_UNIX) as s:
+    try:
+        s.connect("/run/lan-c0d3r-host.sock")
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("unrelated account connected to local terminal")
+PYTHON
+runuser -u lan-c0d3r -- python3 - <<'PYTHON'
+import os, socket, struct
+
+def read_until(s, marker):
+    data = b""
+    while marker not in data:
+        chunk = s.recv(16384)
+        assert chunk, data
+        data += chunk
+    return data
+
+with socket.socket(socket.AF_UNIX) as s:
+    s.settimeout(15)
+    s.connect("/run/lan-c0d3r-host.sock")
+    s.sendall(struct.pack("<IHH", 0, 99, 31))
+    assert s.recv(1) == b"\x01"
+    def command(cmd):
+        s.sendall(struct.pack("<I", len(cmd)) + cmd)
+    # The marker is assembled by printf so the echoed input cannot satisfy it.
+    command(b'printf "UID=%s SIZE=%s\\n" "$(id -u)" "$(stty size)"; if [ -r /var/lib/lan-c0d3r/lan-c0d3r.db ] || [ -w /run/lan-c0d3r-update.sock ]; then echo BAD; else printf "ISOLATED_%s\\n" OK; fi\n')
+    data = read_until(s, b"ISOLATED_OK")
+    import re
+    match = re.search(rb"UID=(\d+) SIZE=31 99", data)
+    assert match and int(match.group(1)) not in (0, os.getuid()), data
+    s.sendall(struct.pack("<IHH", 0, 120, 45))
+    command(b'printf "RESIZED=%s\\n" "$(stty size)"\n')
+    read_until(s, b"RESIZED=45 120")
+PYTHON
+ok "local PTY uses an isolated identity, handles resize, and rejects unrelated users"
+
 # A command typed as root is refused, with the one to type instead.
 if /usr/local/bin/lan-c0d3r setup-url >"$LOG" 2>&1; then fail "setup-url ran as root"; fi
 said "sudo -u lan-c0d3r lan-c0d3r setup-url"
@@ -178,6 +222,7 @@ if [ -e "$UNIT" ] || [ -e /usr/local/bin/lan-c0d3r ]; then fail "the unit or the
 if [ ! -f "$DATA/lan-c0d3r.db" ] || [ ! -f "$OPTIONS" ]; then fail "the data or the options are gone"; fi
 id -u lan-c0d3r >/dev/null || fail "the user is gone"
 if systemctl is-active --quiet lan-c0d3r; then fail "the service still runs"; fi
+[ ! -e /run/lan-c0d3r-host.sock ] || fail "local socket still present"
 ok "uninstall: the service and the binary are gone, the data and the options stay"
 
 setup "$RELEASES/new" install -y || fail "install over the kept data"
@@ -229,7 +274,7 @@ ok "the fixture update runs on the private socket and restarts the gateway"
 setup "$RELEASES/new" uninstall --purge -y || fail "uninstall --purge"
 said "No machines to remove."
 said "Uninstalled lan-c0d3r, and deleted its data, its options and its user."
-for path in "$UNIT" /usr/local/bin/lan-c0d3r /run/lan-c0d3r-update.sock /var/lib/lan-c0d3r-update /usr/local/lib/lan-c0d3r-update "$DATA" "$OPTIONS"; do
+for path in "$UNIT" /usr/local/bin/lan-c0d3r /run/lan-c0d3r-update.sock /run/lan-c0d3r-host.sock /var/lib/lan-c0d3r-host /var/lib/private/lan-c0d3r-host /var/lib/lan-c0d3r-update /usr/local/lib/lan-c0d3r-update "$DATA" "$OPTIONS"; do
 	[ ! -e "$path" ] || fail "$path is still there"
 done
 if id -u lan-c0d3r >/dev/null 2>&1; then fail "the user lan-c0d3r is still there"; fi

@@ -1,5 +1,5 @@
 import { HOST, MACHINES, tabKey, type StorageLike, type Tab } from "./tabs"
-import type { TmuxSession } from "./api"
+import { LOCAL_HOST_ID, type TmuxSession } from "./api"
 
 export function edgeSpines() {
   try {
@@ -45,7 +45,7 @@ export function shelf(
 ) {
   const books = new Map<string, Tab>()
   if (gateway) books.set(HOST, { key: HOST, machine, session: "" })
-  books.set(MACHINES, { key: MACHINES, machine, session: "" })
+  if (machine !== LOCAL_HOST_ID) books.set(MACHINES, { key: MACHINES, machine, session: "" })
   for (const { name, created_at } of sessions) {
     const key = tabKey(machine, name)
     if (key in dismissed && (dismissed[key] === null || dismissed[key] === created_at)) continue

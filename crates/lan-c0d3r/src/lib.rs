@@ -7,6 +7,7 @@ pub mod auth;
 pub mod cli;
 pub mod db;
 pub mod detect;
+pub mod host_terminal;
 pub mod keys;
 pub mod lan;
 pub mod machines;

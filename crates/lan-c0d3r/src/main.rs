@@ -49,6 +49,16 @@ fn main() -> ExitCode {
             .expect("tokio runtime")
     };
     match command {
+        Command::HostTerminalHelper => {
+            let broker = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("local terminal runtime");
+            if let Err(error) = broker.block_on(lan_c0d3r::host_terminal::serve()) {
+                eprintln!("Host terminal helper: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
         Command::VerifyRelease(version) => {
             if let Err(error) = release::check(&version) {
                 eprintln!("Release verification failed: {error}");

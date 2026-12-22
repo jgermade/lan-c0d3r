@@ -42,6 +42,8 @@ pub struct AppState {
     pub access: Access,
     /// One permit per open terminal.
     pub terminals: Arc<Semaphore>,
+    /// Root-managed local broker socket. Not a web setting; injectable by tests.
+    pub host_terminal_socket: std::path::PathBuf,
     /// The tunnel, and the HTTPS client it uses.
     pub tunnel: crate::tunnel::Tunnel,
 }
@@ -62,6 +64,7 @@ impl AppState {
             status,
             wol,
             terminals: Arc::new(Semaphore::new(terminal::MAX_TERMINALS)),
+            host_terminal_socket: crate::host_terminal::SOCKET.into(),
         }
     }
 }
@@ -165,6 +168,7 @@ pub fn router(state: AppState) -> Router {
             get(terminal::attach),
         )
         .route("/machines/{id}/host-shell", get(terminal::host_shell))
+        .route("/host/shell", get(terminal::local_host_shell))
         .fallback(not_found)
         .with_state(state)
         .layer(middleware::map_response(no_store))

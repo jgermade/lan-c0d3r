@@ -4,7 +4,9 @@ lan-c0d3r is agentless: it runs no daemon on the machines it manages, and instal
 nothing on them but tmux, with the machine's own Homebrew, when you ask (see
 [Installing tmux](#installing-tmux)). Each machine
 needs a few settings, done once by hand, so that the gateway can wake it and reach it
-over SSH. The gateway itself always runs on Linux. Choose the instructions for
+over SSH. The gateway itself always runs on Linux. Its **Host overview → Terminal** uses a
+local, isolated shell, so the gateway does not need to be registered or run SSH.
+Choose the instructions for
 an individual target's operating system:
 
 - [macOS (Mac mini)](#mac-mini-macos-26)
