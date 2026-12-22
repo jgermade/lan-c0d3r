@@ -21,9 +21,9 @@ pub(super) fn origin(raw: &str) -> Result<reqwest::Url> {
             .bytes()
             .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
     {
-        return Err("Enter a valid HTTPS Gitea instance origin.".into());
+        return Err("Enter a valid HTTPS CI instance origin.".into());
     }
-    let url = reqwest::Url::parse(raw).map_err(|_| "Enter a valid HTTPS Gitea instance origin.")?;
+    let url = reqwest::Url::parse(raw).map_err(|_| "Enter a valid HTTPS CI instance origin.")?;
     if url.scheme() != "https"
         || !url.username().is_empty()
         || url.password().is_some()
@@ -32,12 +32,12 @@ pub(super) fn origin(raw: &str) -> Result<reqwest::Url> {
         || url.fragment().is_some()
     {
         return Err(
-            "Use the Gitea HTTPS origin only (no credentials, path, query or fragment).".into(),
+            "Use the HTTPS instance origin only (no credentials, path, query or fragment).".into(),
         );
     }
     let host = url
         .host_str()
-        .ok_or("Missing Gitea host.")?
+        .ok_or("Missing CI instance host.")?
         .trim_matches(['[', ']']);
     if host.eq_ignore_ascii_case("localhost")
         || host
@@ -47,7 +47,8 @@ pub(super) fn origin(raw: &str) -> Result<reqwest::Url> {
         || host.parse::<IpAddr>().is_ok_and(|ip| !allowed_ip(ip))
     {
         return Err(
-            "Loopback, link-local and special-purpose Gitea addresses are not allowed.".into(),
+            "Loopback, link-local and special-purpose CI instance addresses are not allowed."
+                .into(),
         );
     }
     Ok(url)
@@ -87,9 +88,9 @@ pub(super) struct Gitea {
     token: String,
 }
 
-struct Api {
+pub(super) struct Api {
     client: reqwest::Client,
-    base: String,
+    pub(super) base: String,
     prefix: String,
     token: String,
 }
@@ -115,9 +116,7 @@ impl Gitea {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
         {
-            return Err(
-                "Enter a private Gitea owner/repository and repository management token.".into(),
-            );
+            return Err("Enter a private owner/repository and repository management token.".into());
         }
         Ok(Self {
             origin,
@@ -126,26 +125,26 @@ impl Gitea {
         })
     }
 
-    async fn connect(self) -> Result<Api> {
+    pub(super) async fn connect(&self) -> Result<Api> {
         let host = self
             .origin
             .host_str()
-            .ok_or("Missing Gitea host.")?
+            .ok_or("Missing CI instance host.")?
             .trim_matches(['[', ']']);
         let port = self
             .origin
             .port_or_known_default()
-            .ok_or("Missing Gitea port.")?;
+            .ok_or("Missing CI instance port.")?;
         // Resolve once; pin DNS for this activation and never follow redirects.
         // Explicit private LAN addresses are supported; special/metadata ranges are not.
         let addresses: Vec<SocketAddr> =
             tokio::time::timeout(API_TIMEOUT, tokio::net::lookup_host((host, port)))
                 .await
-                .map_err(|_| "Gitea DNS timed out.")?
-                .map_err(|_| "Could not resolve Gitea host.")?
+                .map_err(|_| "CI instance DNS timed out.")?
+                .map_err(|_| "Could not resolve CI instance host.")?
                 .collect();
         if addresses.is_empty() || addresses.iter().any(|a| !allowed_ip(a.ip())) {
-            return Err("Gitea host resolved to a prohibited address.".into());
+            return Err("CI instance host resolved to a prohibited address.".into());
         }
         crate::tunnel::https::install_crypto_provider();
         let client = reqwest::Client::builder()
@@ -157,18 +156,31 @@ impl Gitea {
             .timeout(API_TIMEOUT)
             .user_agent(concat!("lan-c0d3r/", env!("CARGO_PKG_VERSION")))
             .build()
-            .map_err(|_| "Could not initialize Gitea API client.")?;
+            .map_err(|_| "Could not initialize the CI instance API client.")?;
         Ok(Api {
             client,
             base: self.origin.as_str().trim_end_matches('/').into(),
-            prefix: self.prefix,
-            token: self.token,
+            prefix: self.prefix.clone(),
+            token: self.token.clone(),
         })
     }
 }
 
 impl Api {
-    async fn request(
+    #[cfg(test)]
+    pub(super) fn test_client(base: String, prefix: &str, token: &str) -> Self {
+        Self {
+            client: reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap(),
+            base,
+            prefix: prefix.into(),
+            token: token.into(),
+        }
+    }
+    pub(super) async fn request(
         &self,
         method: reqwest::Method,
         suffix: &str,
@@ -191,14 +203,14 @@ impl Api {
         let mut response = req
             .send()
             .await
-            .map_err(|_| "Could not reach the Gitea HTTPS API.")?;
+            .map_err(|_| "Could not reach the CI instance HTTPS API.")?;
         let status = response.status();
         if status.as_u16() == 404 {
             return Ok(None);
         }
         if !status.is_success() {
             return Err(format!(
-                "Gitea runner API returned HTTP {}. Check the instance, repository and token permissions.",
+                "CI instance API returned HTTP {}. Check the instance, repository and token permissions.",
                 status.as_u16()
             ));
         }

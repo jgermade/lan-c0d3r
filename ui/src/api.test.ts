@@ -191,3 +191,13 @@ it("reports Gitea and passes the explicit instance only on activation", async ()
   await api.enableCiRunner(7,{ config, token: "fake_token_only", code: "123456", trusted_workflows: true })
   expect(JSON.parse(seen[0]).config).toEqual(config)
 })
+
+it("reports Forgejo and passes a private repository scope",async()=>{
+  const runner={ state:"idle",enabled:true,mode:"container",provider:"forgejo",name:null,message:"Waiting for a matching Forgejo job" }
+  expect(parseMachine(machineJson({ci_runner:runner})).ci_runner).toEqual(runner)
+  const seen:string[]=[]
+  const api=createApi(async(_input,init)=>{seen.push(String(init?.body));return jsonResponse(runner)})
+  const config={scope:{kind:"forgejo_repository" as const,instance:"https://git.example.test",owner:"owner",repository:"private"},mode:"container" as const,labels:[],docker_context:"default"}
+  await api.enableCiRunner(7,{config,token:"fake_token_only",code:"123456",trusted_workflows:true})
+  expect(JSON.parse(seen[0]).config).toEqual(config)
+})

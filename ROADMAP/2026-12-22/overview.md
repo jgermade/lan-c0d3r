@@ -71,7 +71,8 @@ registrations and isolated containers; native mode is opt-in for dedicated
 accounts. GitLab CI follows with private gitlab.com project runners, protected
 refs, Docker/native execution and provider pause. Gitea Actions follows with
 private repository-level ephemeral runners on an explicitly configured HTTPS
-instance, and the per-machine Runners section uses four provider columns.
+instance, and the per-machine Runners section uses four provider columns. Forgejo
+uses queue-driven, handle-targeted ephemeral registrations as the fourth provider.
 Self-managed GitLab, other providers and automatic power management are later phases.
 See [CI setup](../../docs/ci-runners.md).
 

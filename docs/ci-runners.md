@@ -1,6 +1,6 @@
 # CI runners on your LAN
 
-lan-c0d3r can enable GitHub Actions, GitLab CI or Gitea Actions self-hosted runners on registered, SSH-verified machines. The CI runner is separate from shell and coding-agent sessions. The Runners section has a four-column layout like Sessions; choose one active provider per machine to avoid resource contention; the official provider runner executes the workflow and the gateway manages its lifecycle. This feature does not yet wake or suspend a machine automatically.
+lan-c0d3r can enable GitHub Actions, GitLab CI, Gitea Actions or Forgejo Actions self-hosted runners on registered, SSH-verified machines. The CI runner is separate from shell and coding-agent sessions. The Runners section has a four-column layout like Sessions; choose one active provider per machine to avoid resource contention; the official provider runner executes the workflow and the gateway manages its lifecycle. This feature does not yet wake or suspend a machine automatically.
 
 ## Security and scope
 
@@ -10,7 +10,7 @@ CI workflows execute repository code. Use a dedicated machine or a dedicated SSH
 
 1. Register the target machine and verify SSH. Click **Check now** to refresh detected tools.
 2. In GitHub, create a scoped, expiring [fine-grained token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens). For a private repository select that repository with **Administration: Read and write**. For an organization runner use **Self-hosted runners: Read and write** and configure a runner group with selected private repositories only. The token for that group must be able to read it. An appropriately scoped GitHub App installation token also works until it expires. Do not paste the token in a terminal command or journal.
-3. In the machine's **CI Runners** section, choose **Configure runner**, the GitHub scope and runner mode. Enter optional labels, the access token, and a fresh authenticator code. Confirm the trusted-workflow acknowledgement and enable. The token is retained only in gateway process memory for this activation, never in the browser's storage, database, runner command, or response. The gateway makes calls only to the fixed GitHub HTTPS API, with redirects and proxies disabled.
+3. In the machine's **Runners** section, choose **Configure** on the **GitHub Actions** card, then the scope and runner mode. Enter optional labels, the access token, and a fresh authenticator code. Confirm the trusted-workflow acknowledgement and enable. The token is retained only in gateway process memory for this activation, never in the browser's storage, database, runner command, or response. The gateway makes calls only to the fixed GitHub HTTPS API, with redirects and proxies disabled.
 4. Add a job to a trusted workflow using the reserved per-machine label from the configuration pane. For example, machine ID 7:
 
 ```yaml
@@ -46,7 +46,7 @@ GitLab uses a different registration flow, the [runner creation API](https://doc
    - Linux/macOS: `~/.local/share/lan-c0d3r/ci/gitlab-template/gitlab-runner` (make it executable).
    - Windows: `%LOCALAPPDATA%\lan-c0d3r\ci\gitlab-template\gitlab-runner.exe`.
    - Ensure Git and the required shell are installed (Bash on Unix, Windows PowerShell on Windows). Keep the runner up to date; the gateway does not install or upgrade it.
-3. Under **CI Runners → Configure runner**, select **GitLab CI (gitlab.com)**, enter the project ID, desired execution mode, optional tags, access token and fresh TOTP. Confirm that the project and its workflows are trusted, then enable.
+3. In **Runners**, choose **Configure** on the **GitLab CI** card (gitlab.com), enter the project ID, desired execution mode, optional tags, access token and fresh TOTP. Confirm that the project and its workflows are trusted, then enable.
 4. A pipeline on a protected ref can target the machine using the automatically assigned tag. Example for machine ID 7:
 
 ```yaml
@@ -92,13 +92,34 @@ Docker mode requires an existing working local Unix Docker context on Linux/macO
 
 Disable stops new allocations, disables the current exact registration in Gitea, waits for an accepted job to finish, and revokes an idle registration only after two confirmed disabled/online/idle observations with no in-progress job for that runner. Revoke now requires fresh TOTP and may interrupt work; the native manager may unwind after SSH closes. If provider status is unavailable, the UI stays unverified/draining instead of pretending the runner stopped. The same real-hardware verification is still required as for the other providers.
 
+## Enable Forgejo Actions (self-managed HTTPS instance)
+
+Forgejo uses its own [ephemeral registration API and one-job command](https://forgejo.org/2026-04-release-v15-0/#ephemeral-runners), rather than the Gitea registration token. Use a current Forgejo server with the modern repository runner creation and queue job-handle API (Forgejo 15+ with job handles, current release recommended) and current official Forgejo Runner 13.x. Only private repository-level runners are supported. As with Gitea, enter a trusted HTTPS instance origin (no subpath, credentials or query); the gateway pins DNS addresses and validates TLS, refuses special-purpose addresses and redirects/proxies, and makes requests only to the scoped repository API.
+
+1. Enable Actions on the private repository and create an expiring access token scoped to that repository with `write:repository` and repository administrator permission. Enter the instance, owner, repository, optional labels, token, fresh TOTP and trusted-workflows acknowledgement in the **Forgejo Actions** card.
+2. **Container mode (default, Linux or macOS with a working local Linux Docker context):** the gateway pulls and uses the inspected immutable image ID of the official `data.forgejo.org/forgejo/runner:13` image. Only the ephemeral runner manager receives the local Docker daemon socket. The job/service/action containers do not receive it, have no configured host mounts and run without privileged mode. Job images default to `node:24-bookworm`. The manager's daemon access is effectively privileged on the daemon host; use a dedicated machine or VM and no unrelated credentials. A local Unix socket accessible inside the daemon VM is required (for macOS/Colima, `/var/run/docker.sock` in the Linux VM). The manager container is not a network security boundary.
+3. **Native mode (Linux only):** verify the signature of a current [official Forgejo Runner binary](https://forgejo.org/docs/latest/admin/actions/installation/binary/) with `one-job --handle` support, then copy it to `~/.local/share/lan-c0d3r/ci/forgejo-template/forgejo-runner` (executable, dedicated non-administrator SSH account). Prepare Git and native workflow tools yourself. The official native runner supports Linux; macOS uses the container mode, and Windows is not supported by this adapter. Native jobs can access the account's files and are trusted-code-only. The gateway installs no binary or service in native mode.
+4. Use `.forgejo/workflows/` and a matching reserved label in a trusted workflow, for example:
+
+```yaml
+name: LAN build
+on: [push]
+jobs:
+  build:
+    runs-on: lan-c0d3r-7
+    steps:
+      - run: echo "Running on my LAN machine"
+```
+
+Unlike the other providers, Forgejo uses its pending job API: while enabled the gateway polls the private repository for compatible waiting job handles, with no registered runner while idle. It creates a new ephemeral runner using `POST /actions/runners`, verifies repository ID, UUID and ephemeral mode, and launches the official `one-job --handle` for that specific job. This avoids orphan idle registrations and cannot take an unrelated queued job with that credential. The management token stays in gateway memory; the per-job token is delivered on verified SSH stdin to a private 0600 token file, used via `--token-url`, and cleaned on normal exit. Forgejo deletes ephemeral registrations after execution; lan-c0d3r also removes its exact registration if necessary. Disable stops polling/allocating immediately when idle, or lets the selected in-flight job finish. Revoke now requires fresh TOTP and may interrupt work. After a force stop or abrupt failure, check the exact runner registration and any remaining job containers/processes on the dedicated host. Auto wake/suspend is not yet implemented.
+
 ## Disable and status
 
 - **Starting:** scope verification, image preparation or registration.
 - **Idle / Running job:** GitHub reports the registered slot online and available or busy.
 - **Unknown:** the provider status check failed. It does not imply the runner stopped.
-- **Disable:** stop issuing new registrations. GitLab also pauses the exact current runner via its API, allowing an accepted job to finish; an idle manager exits after its wait timeout (plus any long-poll delay). If pause fails or races with an accepted job, the current slot may still run one last job. Gitea disables its exact registration and waits for an accepted job, or two disabled/online/idle observations with no assigned in-progress job before deleting it. GitHub has no race-free pause for a registered idle runner, so its already registered slot may also pick up at most one final job. The UI reports **Draining** until it exits.
-- **Revoke now:** a separate, fresh-code protected operation that revokes the exact registration and stops its owned GitHub container, if applicable. GitLab uses a native manager in both modes; revocation blocks new jobs and closes its SSH session, but cannot guarantee the immediate termination of an already accepted job or its containers. It can interrupt a job. A native process may still unwind after SSH closes. The UI never silently kills a busy job on Disable.
+- **Disable:** stop issuing new registrations. Forgejo stops queue dispatch and drains an already allocated job; no runner is registered while idle. GitLab also pauses the exact current runner via its API, allowing an accepted job to finish; an idle manager exits after its wait timeout (plus any long-poll delay). If pause fails or races with an accepted job, the current slot may still run one last job. Gitea disables its exact registration and waits for an accepted job, or two disabled/online/idle observations with no assigned in-progress job before deleting it. GitHub has no race-free pause for a registered idle runner, so its already registered slot may also pick up at most one final job. The UI reports **Draining** until it exits.
+- **Revoke now:** a separate, fresh-code protected operation that revokes the exact registration and stops its owned GitHub or Forgejo manager container, if applicable. GitLab uses a native manager in both modes; revocation blocks new jobs and closes its SSH session, but cannot guarantee the immediate termination of an already accepted job or its containers. It can interrupt a job. A native process may still unwind after SSH closes. The UI never silently kills a busy job on Disable.
 - **Disabled:** the gateway has no active slot manager for this machine. A gateway restart or expired token stops automatic re-arming; enter a new token to enable again. A previously registered slot may finish its single job after an abrupt gateway shutdown. Confirm its status in GitHub before changing the machine. A fixed per-machine container name or private native lock prevents starting a duplicate local runner after an interruption. If a native lock remains, verify the previous runner is gone before manually removing `github-active`, `gitlab-active` or `gitea-active` from the CI folder; never remove a live lock. After an abrupt GitLab gateway/host failure, explicitly check and delete the orphan registration in GitLab (the offline runner token is not automatically revoked by GitLab), then remove any abandoned private `gitlab-run.*` workspace on the dedicated host. Confirm the previous provider is stopped before switching providers after a gateway restart.
 
 While the gateway is actively managing a runner, machine editing, deleting and explicitly sleeping via lan-c0d3r are blocked. OS-level power policy is not changed. The user must ensure the target stays awake during jobs. The gateway does not retain or show workflow logs or secrets. Check the workflow's logs in GitHub and the official runner diagnostics on the dedicated host. CI container and native runner setup is separate from a machine's existing agents and sessions.

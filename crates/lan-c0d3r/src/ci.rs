@@ -2,6 +2,7 @@
 //! manage one job per registration. Neither the API credential nor the
 //! per-slot credential is persisted by the gateway or placed in commands.
 
+mod forgejo;
 mod gitea;
 mod gitlab;
 
@@ -38,6 +39,11 @@ pub enum Mode {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Scope {
+    ForgejoRepository {
+        instance: String,
+        owner: String,
+        repository: String,
+    },
     GiteaRepository {
         instance: String,
         owner: String,
@@ -91,6 +97,7 @@ pub enum Provider {
     Github,
     Gitlab,
     Gitea,
+    Forgejo,
 }
 
 impl Scope {
@@ -98,6 +105,7 @@ impl Scope {
         match self {
             Self::GitlabProject { .. } => Provider::Gitlab,
             Self::GiteaRepository { .. } => Provider::Gitea,
+            Self::ForgejoRepository { .. } => Provider::Forgejo,
             _ => Provider::Github,
         }
     }
@@ -107,10 +115,15 @@ impl Scope {
                 instance,
                 owner,
                 repository,
+            }
+            | Scope::ForgejoRepository {
+                instance,
+                owner,
+                repository,
             } => {
                 gitea::origin(instance)?;
                 if !identifier(owner, 100) || !identifier(repository, 100) {
-                    return Err("Use a valid Gitea owner and private repository.".into());
+                    return Err("Use a valid owner and private repository.".into());
                 }
                 Ok(format!("/api/v1/repos/{owner}/{repository}"))
             }
@@ -134,7 +147,9 @@ impl Scope {
 
     fn group(&self) -> u64 {
         match self {
-            Scope::GitlabProject { .. } | Scope::GiteaRepository { .. } => {
+            Scope::GitlabProject { .. }
+            | Scope::GiteaRepository { .. }
+            | Scope::ForgejoRepository { .. } => {
                 unreachable!("Not a GitHub runner scope")
             }
             Scope::Repository { .. } => 1,
@@ -278,7 +293,9 @@ impl Github {
         // Never allow jobs from an untrusted public repository. Organization
         // groups must restrict their repository access explicitly and disallow public repositories.
         match self.scope {
-            Scope::GitlabProject { .. } | Scope::GiteaRepository { .. } => {
+            Scope::GitlabProject { .. }
+            | Scope::GiteaRepository { .. }
+            | Scope::ForgejoRepository { .. } => {
                 return Err("Invalid GitHub scope.".into());
             }
             Scope::Repository { .. } => {
@@ -368,6 +385,7 @@ impl Github {
 /// The registry manages only provider credentials and metadata; the SSH slot
 /// manager owns runtime, trust checks and lifecycle for both providers.
 enum Registry {
+    Forgejo(forgejo::Forgejo),
     Gitea(gitea::Gitea),
     Github(Github),
     Gitlab(gitlab::Gitlab),
@@ -376,6 +394,16 @@ enum Registry {
 impl Registry {
     fn new(scope: Scope, token: String) -> Result<Self> {
         match scope {
+            Scope::ForgejoRepository {
+                instance,
+                owner,
+                repository,
+            } => Ok(Self::Forgejo(forgejo::Forgejo::new(
+                &instance,
+                &owner,
+                &repository,
+                token,
+            )?)),
             Scope::GiteaRepository {
                 instance,
                 owner,
@@ -394,35 +422,35 @@ impl Registry {
     }
     async fn verify_scope(&self) -> Result<()> {
         match self {
-            Self::Gitea(_) => unreachable!("Gitea has its own lifecycle"),
+            Self::Gitea(_) | Self::Forgejo(_) => unreachable!("Provider has its own lifecycle"),
             Self::Github(x) => x.verify_scope().await,
             Self::Gitlab(x) => x.verify_scope().await,
         }
     }
     async fn create(&self, name: &str, labels: &[String]) -> Result<Jit> {
         match self {
-            Self::Gitea(_) => unreachable!("Gitea has its own lifecycle"),
+            Self::Gitea(_) | Self::Forgejo(_) => unreachable!("Provider has its own lifecycle"),
             Self::Github(x) => x.create(name, labels).await,
             Self::Gitlab(x) => x.create(name, labels).await,
         }
     }
     async fn status(&self, id: u64) -> Result<Option<RemoteRunner>> {
         match self {
-            Self::Gitea(_) => unreachable!("Gitea has its own lifecycle"),
+            Self::Gitea(_) | Self::Forgejo(_) => unreachable!("Provider has its own lifecycle"),
             Self::Github(x) => x.status(id).await,
             Self::Gitlab(x) => x.status(id).await,
         }
     }
     async fn remove(&self, id: u64) -> Result<()> {
         match self {
-            Self::Gitea(_) => unreachable!("Gitea has its own lifecycle"),
+            Self::Gitea(_) | Self::Forgejo(_) => unreachable!("Provider has its own lifecycle"),
             Self::Github(x) => x.remove(id).await,
             Self::Gitlab(x) => x.remove(id).await,
         }
     }
     async fn pause(&self, id: u64) -> Result<()> {
         match self {
-            Self::Gitea(_) => unreachable!("Gitea has its own lifecycle"),
+            Self::Gitea(_) | Self::Forgejo(_) => unreachable!("Provider has its own lifecycle"),
             Self::Github(_) => Ok(()),
             Self::Gitlab(x) => x.pause(id).await,
         }
@@ -487,10 +515,18 @@ fn native_os(cap: &Capabilities) -> Result<&'static str> {
 fn validate_target(config: &Config, cap: &Capabilities) -> Result<()> {
     architecture(cap)?;
     native_os(cap)?;
+    if config.scope.provider() == Provider::Forgejo
+        && config.mode == Mode::Native
+        && cap.os != "linux"
+    {
+        return Err("Forgejo native execution is supported only on Linux; use a Linux Docker context on macOS.".into());
+    }
     if config.scope.provider() != Provider::Github
         && (cap.admin || cap.user.as_deref() == Some("root"))
     {
-        return Err("GitLab and Gitea require a dedicated, non-administrator SSH account.".into());
+        return Err(
+            "GitLab, Gitea and Forgejo require a dedicated, non-administrator SSH account.".into(),
+        );
     }
     if config.mode == Mode::Container {
         if cap.os == "windows" {
@@ -744,7 +780,9 @@ impl Manager {
             if message.is_some() || entry.view.state != State::Draining {
                 entry.view.message = message;
             }
-            if name.is_some() {
+            if name.is_some()
+                || (state == State::Idle && entry.view.provider == Some(Provider::Forgejo))
+            {
                 entry.view.name = name;
             }
         }
@@ -763,7 +801,7 @@ impl Manager {
             });
             entry.view.state = State::Draining;
             entry.view.enabled = false;
-            entry.view.message = Some(if matches!(entry.view.provider, Some(Provider::Gitlab | Provider::Gitea)) { "Pausing the current runner and letting an accepted job finish." } else { "No additional runner will be registered. The current JIT slot may complete one last job." }.into());
+            entry.view.message = Some(if entry.view.provider == Some(Provider::Forgejo) { "Stopping queue dispatch and letting the allocated job finish." } else if matches!(entry.view.provider, Some(Provider::Gitlab | Provider::Gitea)) { "Pausing the current runner and letting an accepted job finish." } else { "No additional runner will be registered. The current JIT slot may complete one last job." }.into());
         }
         entry.view.clone()
     }
@@ -835,6 +873,11 @@ impl Manager {
         registry: Registry,
         mut control: watch::Receiver<Control>,
     ) -> Result<()> {
+        if let Registry::Forgejo(forgejo) = registry {
+            return self
+                .run_forgejo(access, machine, config, forgejo, control)
+                .await;
+        }
         if let Registry::Gitea(gitea) = registry {
             return self
                 .run_gitea(access, machine, config, gitea, control)
@@ -942,6 +985,42 @@ mod tests {
             labels: vec!["build".into(), "BUILD".into()],
             docker_context: Some("default".into()),
         }
+    }
+
+    #[test]
+    fn forgejo_native_is_linux_only_and_container_requires_local_runtime() {
+        let mut c = config();
+        c.scope = Scope::ForgejoRepository {
+            instance: "https://git.example.test".into(),
+            owner: "owner".into(),
+            repository: "private".into(),
+        };
+        c.mode = Mode::Native;
+        assert!(c.validate().is_ok());
+        let linux = Capabilities {
+            arch: "x86_64".into(),
+            os: "linux".into(),
+            ..Capabilities::default()
+        };
+        assert!(validate_target(&c, &linux).is_ok());
+        let mac = Capabilities {
+            os: "macos".into(),
+            ..linux.clone()
+        };
+        assert!(validate_target(&c, &mac).is_err());
+        let win = Capabilities {
+            os: "windows".into(),
+            ..linux.clone()
+        };
+        assert!(validate_target(&c, &win).is_err());
+        c.mode = Mode::Container;
+        assert!(validate_target(&c, &linux).is_err());
+        assert!(validate_target(&c, &win).is_err());
+        assert!(
+            !labels(&c, &linux, 7)
+                .unwrap()
+                .contains(&"self-hosted".into())
+        );
     }
 
     #[test]

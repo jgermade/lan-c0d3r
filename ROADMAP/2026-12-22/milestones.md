@@ -267,6 +267,8 @@ is released.
   and dedicated native execution; pause then drain.
 - Gitea Actions: private repository on an explicit HTTPS instance, ephemeral
   Docker/native runners; four-column provider panel like Sessions.
+- Forgejo Actions: private HTTPS repository, queue/handle-targeted ephemeral
+  dispatch, official manager image or Linux native binary; fills fourth card.
 - Later: self-managed GitLab instances, other providers (Buildkite), queue-based
   WoL and suspension.
 
@@ -304,7 +306,8 @@ gantt
     GitHub JIT integration and UI     :ci1, 2026-12-22, 2d
     GitLab project integration        :ci2, after ci1, 2d
     Gitea and provider cards           :ci3, after ci2, 2d
-    Real hardware checks and other CI :ci4, after ci3, 3d
+    Forgejo queue integration          :ci4, after ci3, 2d
+    Real hardware checks and other CI :ci5, after ci4, 3d
     section M10 Hardening
     Benchmarks on the Mac mini M4      :k1, after j1, 2d
     Egress limits and audit log        :k2, after k1, 3d
