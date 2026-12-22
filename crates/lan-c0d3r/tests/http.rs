@@ -201,3 +201,89 @@ async fn state_changes_from_other_origins_are_refused() {
     let (status, machines) = common::read_json(app.get("/api/machines")).await;
     assert_eq!((status, machines), (StatusCode::OK, serde_json::json!([])));
 }
+
+#[tokio::test]
+async fn intergate_renewal_csp_is_limited_to_the_configured_tunnel_listener() {
+    use lan_c0d3r::{
+        power::WolSender,
+        probe::StatusBoard,
+        tunnel::settings::{Kind, Settings},
+        web::{self, AccessPolicy, AppState, Assets},
+    };
+    let app = start().await;
+    let mut settings = Settings {
+        kind: Kind::Intergate,
+        dashboard: Some("https://gate.example.com".into()),
+        server_host: "gate.example.com".into(),
+        server_port: 2222,
+        host_key: "SHA256:fixture".into(),
+        domain: "gate.example.com".into(),
+        subdomain: "coder".into(),
+        updated_at: 1,
+    };
+    app.db.save_tunnel_settings(settings.clone()).await.unwrap();
+    let lan = app.client.get(app.url("/")).send().await.unwrap();
+    assert!(
+        lan.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap()
+            .contains("connect-src 'self';")
+    );
+
+    let (wol, _) = WolSender::recording();
+    let state = AppState::new(
+        app.db.clone(),
+        StatusBoard::default(),
+        wol,
+        app.auth.clone(),
+    );
+    let router = web::router(
+        Assets::new(common::TABLE),
+        state,
+        AccessPolicy::tunnel("coder.gate.example.com"),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    tokio::spawn(web::serve(listener, router, std::future::pending()));
+    let response = app
+        .client
+        .get(&url)
+        .header(header::HOST, "coder.gate.example.com")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let policy = response.headers()[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .unwrap();
+    assert!(policy.contains("connect-src 'self' https://gate.example.com/__intergate/renew;"));
+    let etag = response.headers()[header::ETAG].clone();
+    let wrong = app
+        .client
+        .get(&url)
+        .header(header::HOST, "wrong.gate.example.com")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong.status(), StatusCode::FORBIDDEN);
+
+    // Revalidation must update the policy when that same host no longer
+    // uses Intergate, even if the embedded HTML bytes are unchanged.
+    settings.kind = Kind::Sish;
+    settings.dashboard = None;
+    app.db.save_tunnel_settings(settings).await.unwrap();
+    let response = app
+        .client
+        .get(&url)
+        .header(header::HOST, "coder.gate.example.com")
+        .header(header::IF_NONE_MATCH, etag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+    let policy = response.headers()[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .unwrap();
+    assert!(policy.contains("connect-src 'self';"));
+    assert!(!policy.contains("/__intergate/renew"));
+}

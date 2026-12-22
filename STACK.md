@@ -76,6 +76,15 @@ token-minting API. Connecting/disconnecting requires fresh TOTP and no active
 CI runner. Activation still requires fresh TOTP, verified SSH, private scope,
 and explicit trust. Do not retry mutations automatically.
 
+Automatic Intergate access renewal (approved 2026-12-22) is opt-in on safe API
+reads. The gateway's CSP allows only the configured Intergate dashboard's exact
+HTTPS `/__intergate/renew` path while serving the matching public tunnel host;
+the LAN and other sish providers retain `connect-src 'self'`. The browser
+validates that URL independently as the tunnel's parent origin and exchanges a
+host-bound, one-use grant using the existing proxy authentication. It never
+extends cookie lifetimes, follows cross-origin redirects, stores the grant,
+or retries a mutation. Normal TOTP and device-cookie access remain unchanged.
+
 The current plan is in the latest [`ROADMAP/`](./ROADMAP/) directory; the design
 decisions behind it are in `RECORD/2026-12-16.project-design`.
 

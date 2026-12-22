@@ -39,13 +39,36 @@ pub fn router(assets: Assets, state: AppState, policy: AccessPolicy) -> Router {
         auth: state.auth.clone(),
         via: policy.via(),
     };
+    let via = policy.via();
+    let db = state.db.clone();
     Router::new()
         .nest("/api", api::router(state))
-        .fallback(
-            move |method: Method, uri: Uri, headers: HeaderMap| async move {
-                static_files::serve(&assets, &method, uri.path(), &headers)
-            },
-        )
+        .fallback(move |method: Method, uri: Uri, headers: HeaderMap| {
+            let db = db.clone();
+            async move {
+                let endpoint = if via == crate::auth::Via::Tunnel
+                    && static_files::resolve(&assets, uri.path())
+                        .is_some_and(|asset| asset.content_type.starts_with("text/html"))
+                {
+                    db.tunnel_settings()
+                        .await
+                        .ok()
+                        .flatten()
+                        .and_then(|settings| {
+                            static_files::intergate_renew_endpoint(&settings, &headers)
+                        })
+                } else {
+                    None
+                };
+                static_files::serve_with_renew_endpoint(
+                    &assets,
+                    &method,
+                    uri.path(),
+                    &headers,
+                    endpoint.as_deref(),
+                )
+            }
+        })
         .layer(middleware::from_fn_with_state(gate, auth::middleware))
         .layer(middleware::from_fn_with_state(policy, guard::middleware))
         .layer(middleware::from_fn(log_request))

@@ -45,8 +45,8 @@ describe("fetchHealth", () => {
     expect(health.version).toBe("0.1.0")
   })
 
-  it("fails on an HTTP error", async () => {
-    await expect(fetchHealth(async () => jsonResponse({}, 503))).rejects.toThrow(/HTTP 503/)
+  it("treats a failed health endpoint as an unavailable gateway", async () => {
+    await expect(fetchHealth(async () => jsonResponse({}, 503))).rejects.toMatchObject({ status: 0 })
   })
 })
 

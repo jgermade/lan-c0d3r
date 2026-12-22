@@ -1289,6 +1289,15 @@ dialog.lc-modal[open]::backdrop {
   min-width: 0;
 }
 
+.lc-toast-action {
+  flex: none;
+  color: inherit;
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: .15em;
+}
+.lc-toast-action:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+
 .lc-toast-close {
   display: grid;
   place-items: center;

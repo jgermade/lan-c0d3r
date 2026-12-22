@@ -2,6 +2,8 @@
 // Uses a `popover="manual"` container so toasts stay in the top layer above
 // open native `<dialog>` modals (and falls back cleanly to fixed positioning).
 
+import type { ConnectionIssue } from "./api"
+
 export type ToastTone = "ok" | "error"
 
 export interface ToastOptions {
@@ -9,6 +11,7 @@ export interface ToastOptions {
   duration?: number
   key?: string
   persistent?: boolean
+  reconnect?: boolean
 }
 
 const MAX_TOASTS = 4
@@ -54,7 +57,7 @@ function dismissToast(toast: HTMLDivElement): void {
 }
 
 /** Shows a temporary floating toast notification. */
-export function showToast(message: string, { tone = "ok", duration, key, persistent = false }: ToastOptions = {}): void {
+export function showToast(message: string, { tone = "ok", duration, key, persistent = false, reconnect = false }: ToastOptions = {}): void {
   const text = message.trim()
   if (!text) return
   const host = ensureStack()
@@ -98,6 +101,18 @@ export function showToast(message: string, { tone = "ok", duration, key, persist
   close.addEventListener("click", () => dismissToast(toast))
 
   toast.append(dot, body)
+  if (reconnect) {
+    // Reauthorize in a separate top-level tab. Existing session tabs stay
+    // intact; the original page keeps probing and shares any renewed cookie.
+    const action = document.createElement("a")
+    action.href = "/"
+    action.target = "_blank"
+    action.rel = "noopener noreferrer"
+    action.className = "lc-toast-action"
+    action.textContent = "Reconnect"
+    action.title = "Open the gateway to restore access without reloading this tab."
+    toast.append(action)
+  }
   if (!persistent) toast.append(close)
   host.append(toast)
   if (persistent) return
@@ -126,11 +141,13 @@ export function showToast(message: string, { tone = "ok", duration, key, persist
 }
 
 /** One shared notification across all pages; recovery replaces the outage. */
-export function showConnectionToast(connected: boolean): void {
-  showToast(connected ? "Connection restored" : "Connection lost. Reconnecting…", {
+export function showConnectionToast(connected: boolean, issue: ConnectionIssue | null = null): void {
+  const access = !connected && issue === "access"
+  showToast(connected ? "Connection restored" : access ? "Gateway access needs to be restored." : "Connection lost. Reconnecting…", {
     key: "gateway-connection",
     tone: connected ? "ok" : "error",
     persistent: !connected,
+    reconnect: access,
     duration: 4000,
   })
 }

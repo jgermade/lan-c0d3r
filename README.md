@@ -36,6 +36,18 @@ If updating from an older release through the UI, run the signed release's
 installer with `sh -s -- reinstall` once to provision the new systemd units.
 The local shell uses the existing optional passkey check.
 
+## Connection recovery
+
+A gateway outage leaves the last known machine and session data visible but
+unverified. The application probes for recovery with bounded read deadlines,
+then refreshed reads re-verify the machine status without reloading the tab.
+A protected Intergate tunnel with the opt-in renewal endpoint can renew
+its short access cookie using the browser's authenticated dashboard session;
+only safe reads are retried and no TOTP or write is replayed. Install compatible
+versions of both applications. If dashboard authentication has expired or
+the proxy is older, the Reconnect notification opens a separate browser tab
+to restore access without losing the original page.
+
 ## Host terminal passkey
 
 Open **Settings → Security** from a signed-in device on the stable HTTPS
