@@ -2,6 +2,7 @@
   const CodeForm = await import("./CodeForm.html")
   const Enroll = await import("./Enroll.html")
   const { confirmDialog } = await import("./dialog")
+  const { isConnectionMessage } = await import("./api")
   const { showToast } = await import("./toast")
   const { REPLACE_QR, viaLabel, when } = await import("./auth")
 
@@ -28,6 +29,9 @@
         loadError = error.message
       })
   refresh()
+  $destroyed(api.onConnectionChange(connected => {
+    if (connected) refresh()
+  }))
 
   api
     .replaceEnrollment()
@@ -93,7 +97,7 @@
     </div>
   </div>
 
-  <p :if="loadError" class="notice error" role="alert">Could not load the devices: {{ loadError }}</p>
+  <p :if="loadError && !isConnectionMessage(loadError)" class="notice error" role="alert">Could not load the devices: {{ loadError }}</p>
 
   <ul class="devices">
     <li :each="device in devices" :key="device.id" class="device">

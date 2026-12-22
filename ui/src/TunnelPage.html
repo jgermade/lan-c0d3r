@@ -6,6 +6,7 @@
   const CodeForm = await import("./CodeForm.html")
   const CodeModal = await import("./CodeModal.html")
   const { copyText } = await import("./clipboard")
+  const { isConnectionMessage } = await import("./api")
   const { showToast } = await import("./toast")
   const { when } = await import("./auth")
   const { addKeyHint, checkText, previewUrl, stateText } = await import("./tunnel")
@@ -265,7 +266,7 @@
     with a key pair of its own, so nothing on the LAN is opened to the Internet.
   </p>
 
-  <p :if="loadError" class="notice error" role="alert">Could not load the tunnel: {{ loadError }}</p>
+  <p :if="loadError && !isConnectionMessage(loadError)" class="notice error" role="alert">Could not load the tunnel: {{ loadError }}</p>
   <p :if="!view && !loadError" class="muted">Loading…</p>
 
   <div :if="view && view.settings" class="panel">

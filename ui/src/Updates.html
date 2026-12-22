@@ -1,4 +1,5 @@
 <script :setup="{ api, skew = 0 }">
+  const { isConnectionMessage, isConnectionError } = await import("./api")
   const CodeForm = await import("./CodeForm.html")
   let info = null
   let error = ""
@@ -40,7 +41,7 @@
     try {
       receive(await action())
     } catch (failure) {
-      error = waiting ? "Waiting for the gateway to reconnect…" : failure.message
+      error = isConnectionError(failure) && waiting ? "" : failure.message
     } finally {
       busy = false
       if (waiting && Date.now() > deadline) {
@@ -65,6 +66,9 @@
   }
   $destroyed(() => { disposed = true; clearTimeout(timer) })
   load()
+  $destroyed(api.onConnectionChange(connected => {
+    if (connected && !confirm && !busy) load()
+  }))
 </script>
 
 <section class="updates" aria-label="Gateway updates">
@@ -76,7 +80,7 @@
     </div>
     <button class="btn" :disabled="busy || !!waiting || confirm" @click="run(() => api.checkUpdates())">{{ busy && !waiting ? "Checking…" : "Check now" }}</button>
   </header>
-  <p :if="error || info?.error" class="notice error" role="alert">{{ error || info?.error }}</p>
+  <p :if="(error && !isConnectionMessage(error)) || info?.error" class="notice error" role="alert">{{ isConnectionMessage(error) ? info?.error : error || info?.error }}</p>
   <p :if="info?.job" role="status" class="notice">v{{ info.job.target }} · {{ phases[info.job.phase] }}</p>
   <div :if="info?.release && !waiting" class="release">
     <header>

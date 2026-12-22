@@ -1,6 +1,7 @@
 <script :setup="{ api }">
   const ProfileForm = await import("./ProfileForm.html")
   const { confirmDialog } = await import("./dialog")
+  const { isConnectionMessage } = await import("./api")
   const { showToast } = await import("./toast")
   const { commandLine } = await import("./profiles")
 
@@ -26,6 +27,9 @@
         loadError = error.message
       })
   refresh()
+  $destroyed(api.onConnectionChange(connected => {
+    if (connected) refresh()
+  }))
 
   const track = async (profile, action, work) => {
     busy = { ...busy, [profile.id]: action }
@@ -115,7 +119,7 @@
     @cancel="editing = null"
   />
 
-  <p :if="loadError" class="notice error" role="alert">Could not load the profiles: {{ loadError }}</p>
+  <p :if="loadError && !isConnectionMessage(loadError)" class="notice error" role="alert">Could not load the profiles: {{ loadError }}</p>
 
   <ul class="profiles">
     <li :each="profile in profiles" :key="profile.id" class="profile">

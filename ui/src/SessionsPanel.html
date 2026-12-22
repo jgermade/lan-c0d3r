@@ -7,6 +7,7 @@
   const { confirmDialog } = await import("./dialog")
   const { ago } = await import("./machines")
   const { terminalHref } = await import("./routes")
+  const { isConnectionMessage } = await import("./api")
   const { sessionLayout, sessionInfo, emptyAgentSlots } = await import("./sessions")
 
   let actionError = ""
@@ -132,11 +133,10 @@
       {{ checking || loading() ? "Checking…" : "Check now" }}
     </button>
   </div>
-  <p :if="gatewayDisconnected" class="notice offline" role="status">Session status unverified. {{ loaded() ? "Showing last known sessions." : "Waiting for the gateway." }}</p>
-  <p :elseif="offline()" class="notice offline" role="status">
+  <p :if="!gatewayDisconnected && offline()" class="notice offline" role="status">
     {{ loaded() ? "Machine offline. Showing the last known sessions." : "Machine offline. Wake it to load sessions." }}
   </p>
-  <p :elseif="error()" class="notice error" role="alert">{{ error() }}</p>
+  <p :elseif="!gatewayDisconnected && error() && !isConnectionMessage(error())" class="notice error" role="alert">{{ error() }}</p>
   <div class="cards">
     <article :each="card in agents()" :key="card.name" class="runner" :data-runner="card.name" :class.missing="!card.found">
       <header>

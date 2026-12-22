@@ -1,4 +1,5 @@
 <script :setup="{ api, machine, machineName, session }">
+  const { isConnectionMessage, isConnectionError, CONNECTION_ERROR } = await import("./api")
   const { openEditor, folderRows } = await import("./editor")
   const { confirmDialog } = await import("./dialog")
   let root = null
@@ -12,6 +13,7 @@
     tabs = tabs.map(item => item.path === path ? { ...item, dirty: value } : item)
   }
   let error = ""
+  let pendingRead = null
   let editor = null
   let gone = false
   let browse = true
@@ -63,6 +65,7 @@
   }
   const load = async (path, directory) => {
     if (busy) return
+    pendingRead = null
     if (!directory && tabs.some(t => t.path === path)) return select(path)
     busy = true
     error = ""
@@ -80,13 +83,17 @@
         await select(path, result.text)
       }
     } catch (failure) {
-      error = failure.message
+      error = isConnectionError(failure) ? CONNECTION_ERROR : failure.message
+      if (isConnectionError(failure)) pendingRead = { path, directory }
       if (!editor) { file = ""; browse = true }
     } finally {
       busy = false
       if (!gone) editor?.lock(false)
     }
   }
+  $destroyed(api.onConnectionChange(connected => {
+    if (connected && !gone && !busy && pendingRead) load(pendingRead.path, pendingRead.directory)
+  }))
   $destroyed(() => { gone = true; editor?.dispose() })
   await $mounted()
   $self("dialog").showModal()
@@ -102,7 +109,7 @@
       <button :if="session" class="btn btn-primary btn-sm" :disabled="busy || !dirty()" title="Save (Ctrl/⌘ S)" @click="save()">Save</button>
       <button class="exit" type="button" :disabled="busy" aria-label="Close files" @click="close()">×</button>
     </div>
-    <div :if="error" role="alert">{{ error }}</div>
+    <div :if="error && !isConnectionMessage(error)" role="alert">{{ error }}</div>
     <div class="panes">
       <aside>
         <div class="heading">Explorer

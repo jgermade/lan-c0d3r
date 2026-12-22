@@ -1,4 +1,5 @@
 <script :setup="{ api, theme, skew = 0, tunnel = null, initialTab = 'general' }">
+  const { isConnectionMessage } = await import("./api")
   const Updates = await import("./Updates.html")
   const Passkeys = await import("./Passkeys.html")
   const ThemeIcon = await import("./ThemeIcon.html")
@@ -9,6 +10,7 @@
 
   let tab = initialTab
   let loading = true
+  let loaded = false
   let saving = false
   let error = ""
   let terminalScroll = "tmux"
@@ -51,6 +53,7 @@
     try {
       const settings = await api.getSettings()
       terminalScroll = settings.terminal_scroll
+      loaded = true
     } catch (failure) {
       error = failure?.message || "Could not load settings."
     } finally {
@@ -82,6 +85,9 @@
   }
 
   load()
+  $destroyed(api.onConnectionChange(connected => {
+    if (connected && isConnectionMessage(error) && !saving) load()
+  }))
 </script>
 
 <section class="settings-page">
@@ -119,7 +125,7 @@
   </div>
 
   <div :if="tab === 'general'" class="panel" role="tabpanel">
-    <p :if="error" class="notice error" role="alert">{{ error }}</p>
+    <p :if="error && !isConnectionMessage(error)" class="notice error" role="alert">{{ error }}</p>
 
     <div class="group mobile-theme">
       <h2>Theme</h2>
@@ -142,7 +148,7 @@
             name="terminal_scroll"
             value="tmux"
             :checked="terminalScroll === 'tmux'"
-            :disabled="loading || saving"
+            :disabled="loading || saving || !loaded"
             @change="setScroll('tmux')"
           />
           <div class="choice-body">
@@ -161,7 +167,7 @@
             name="terminal_scroll"
             value="xterm"
             :checked="terminalScroll === 'xterm'"
-            :disabled="loading || saving"
+            :disabled="loading || saving || !loaded"
             @change="setScroll('xterm')"
           />
           <div class="choice-body">

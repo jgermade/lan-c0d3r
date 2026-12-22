@@ -1,4 +1,5 @@
 <script :setup="{ api, machine, gatewayDisconnected = false }">
+  const { isConnectionMessage } = await import("./api")
   const { copyText } = await import("./clipboard")
   const { confirmDialog } = await import("./dialog")
   const { ago, capabilityNotes, platformLabel, sshErrorHint, toolViews } = await import("./machines")
@@ -19,6 +20,7 @@
     if (gatewayDisconnected) return
     try {
       enrollment = await api.getSsh(machine.id)
+      if (isConnectionMessage(error)) error = ""
       now = Date.now() / 1000
     } catch (failure) {
       error = failure.message
@@ -96,7 +98,7 @@
 
 <section class="ssh" aria-label="SSH access">
   <p :if="!enrollment && !error" class="muted">Loading…</p>
-  <div :if="error" class="notice error" role="alert">
+  <div :if="error && !isConnectionMessage(error)" class="notice error" role="alert">
     <p>{{ error }}</p>
     <p :if="errorHint">{{ errorHint }}</p>
   </div>

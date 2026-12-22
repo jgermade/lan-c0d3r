@@ -1,4 +1,5 @@
 <script :setup="{ api, machine, session, agent, sample = null, disabled = false }">
+  const { isConnectionMessage } = await import("./api")
   const label = agent === "claude" ? "Claude" : agent === "codex" ? "Codex" : "Antigravity"
   const REFRESH_MS = 10 * 60 * 1000
   const popId = `usage-pop-${machine}-${session}`
@@ -59,6 +60,7 @@
     timer = null
   })
 
+  $: if (!disabled && !api.connectionLost() && agent !== "claude" && isConnectionMessage(error)) load()
   $: if (machine && session) {
     const pop = $self(".lc-popover")
     if (pop?.matches(":popover-open")) pop.hidePopover()
@@ -153,7 +155,7 @@
       <button type="button" class="refresh" :disabled="busy || disabled" @click="load()">{{ busy ? "Checking…" : "Refresh" }}</button>
     </div>
 
-    <p :if="error" class="bad" role="alert">{{ error }}</p>
+    <p :if="error && !isConnectionMessage(error)" class="bad" role="alert">{{ error }}</p>
     <p :elseif="busy && !usage" class="muted">Checking quota…</p>
     <p :elseif="usage && !usage.groups.length" class="muted">No quota data returned.</p>
 
