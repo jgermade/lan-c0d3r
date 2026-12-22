@@ -108,6 +108,10 @@
     { name: "codex", label: "Codex", session: "cx-codex" },
     { name: "opencode", label: "OpenCode", session: "oc-opencode" },
   ]
+  const windowsGroups = [
+    { name: "shell", label: "Shell", runners: windowsRunners.slice(0, 1) },
+    { name: "agents", label: "Agents", runners: windowsRunners.slice(1) },
+  ]
   const windows = (m) => m.ssh.capabilities?.os === "windows"
   const available = (m, r) => m.status.state === "online" && (r.name === "shell" || !!m.ssh.capabilities.tools[r.name])
   const missingTmux = (machine) =>
@@ -409,14 +413,19 @@
       </button>
     </div>
     <section :if="windows(selected()) && selected().ssh.state === 'ready'">
-      <div class="windows-runners">
-        <article :each="runner in windowsRunners" :key="runner.name">
-          <strong><ToolIcon :name="runner.name" />{{ runner.label }}</strong>
-          <a :if="available(selected(), runner)" class="btn btn-sm" :href="terminalHref(selected().id,runner.session)">Open direct</a>
-          <small :else>{{ selected().status.state === 'online' ? "Not detected" : "Offline" }}</small>
-          <a :if="available(selected(),runner) && selected().ssh.capabilities.windows_helper && (runner.name !== 'opencode' || selected().ssh.capabilities.windows_opencode_helper)" class="btn btn-sm" :href="terminalHref(selected().id,runner.session + '-saved')">Attach persistent</a>
-        </article>
-      </div>
+      <section :each="group in windowsGroups" :key="group.name" class="windows-group" :aria-label="group.label">
+        <h3>{{ group.label }}</h3>
+        <div class="windows-runners">
+          <article :each="runner in group.runners" :key="runner.name" :data-runner="runner.name">
+            <strong><ToolIcon :name="runner.name" />{{ runner.label }}</strong>
+            <div class="windows-actions">
+              <a :if="available(selected(), runner)" class="btn btn-sm" :href="terminalHref(selected().id,runner.session)">Open direct</a>
+              <small :else>{{ selected().status.state === 'online' ? "Not detected" : "Offline" }}</small>
+              <a :if="available(selected(),runner) && selected().ssh.capabilities.windows_helper && (runner.name !== 'opencode' || selected().ssh.capabilities.windows_opencode_helper)" class="btn btn-sm" :href="terminalHref(selected().id,runner.session + '-saved')">Attach persistent</a>
+            </div>
+          </article>
+        </div>
+      </section>
       <p class="windows-note">Direct sessions end on disconnect. <span :if="selected().ssh.capabilities.windows_helper">For persistence, run lan-c0d3r-session.exe serve followed by shell, agy, claude, codex or opencode on Windows first. OpenCode requires the updated helper.</span></p>
     </section>
     <SessionsPanel
@@ -450,9 +459,18 @@
 </section>
 
 <style scoped>
-  .windows-runners { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 12rem),1fr)); gap: .75rem; }
-  .windows-runners article { display: grid; align-content: start; gap: .75rem; padding: 1rem; border: 1px solid #94a3b866; border-radius: var(--radius-md); }
-  .windows-runners strong { display: flex; gap: .5rem; align-items: center; }
+  .windows-group + .windows-group { margin-top: 1rem; }
+  .windows-group h3 { font-size: .9375rem; margin: 0 0 .625rem; }
+  .windows-runners { display: grid; grid-template-columns: repeat(auto-fill,minmax(min(100%, 9.25rem),1fr)); gap: .5rem; }
+  .windows-runners article { min-width: 0; display: grid; align-content: start; gap: .5rem; padding: .625rem; background: var(--surface); border: 1px solid var(--border); border-left: 3px solid var(--accent, var(--indigo)); border-radius: var(--radius-md); }
+  .windows-runners article[data-runner="agy"] { --accent: light-dark(#008669, #50d7bd); }
+  .windows-runners article[data-runner="claude"] { --accent: light-dark(#c45227, #ff9266); }
+  .windows-runners article[data-runner="codex"] { --accent: light-dark(#385beb, #94adff); }
+  .windows-runners article[data-runner="opencode"] { --accent: light-dark(#7162ad, #c6a9f6); }
+  .windows-runners strong { display: flex; gap: .375rem; align-items: center; font-size: .8125rem; }
+  .windows-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .375rem; }
+  .windows-actions .btn { flex: 1 1 auto; min-width: 0; white-space: normal; text-align: center; }
+  .windows-actions small { color: var(--ink-3); }
   .windows-note { font-size: .8125rem; margin-top: .75rem; }
   .detail {
     padding: 1.5rem;

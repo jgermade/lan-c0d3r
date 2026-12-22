@@ -7,7 +7,7 @@
   const { confirmDialog } = await import("./dialog")
   const { ago } = await import("./machines")
   const { terminalHref } = await import("./routes")
-  const { sessionCards, sessionInfo } = await import("./sessions")
+  const { sessionSections, sessionInfo } = await import("./sessions")
 
   let actionError = ""
   let busy = ""
@@ -20,7 +20,7 @@
   const error = () => actionError || state?.error || ""
   const clock = () => Math.max(now, state?.updatedAt ?? 0)
 
-  const cards = () => sessionCards(machine.ssh.capabilities, sessions(), profiles)
+  const sections = () => sessionSections(machine.ssh.capabilities, sessions(), profiles)
   const offline = () => machine.status.state === "offline"
   const disabled = () => offline() || !!busy || loading()
   const canCreate = (card) => card.found && (card.name === "shell" || !!card.profile)
@@ -100,41 +100,57 @@
     {{ loaded() ? "Machine offline. Showing the last known sessions." : "Machine offline. Wake it to load sessions." }}
   </p>
   <p :elseif="error()" class="notice error" role="alert">{{ error() }}</p>
-  <div class="cards">
-    <article :each="card in cards()" :key="card.name" class="runner" :data-runner="card.name" :class.missing="!card.found">
-      <header>
-        <button class="details" type="button" :title="card.title" @click="$emit('tool', card.name)">
-          <span class="symbol"><ToolIcon :name="card.name" :muted="!card.found" /></span>
-          <strong>{{ card.label }}</strong>
-          <code :if="card.detail">{{ card.detail }}</code>
-        </button>
-        <span class="count" :if="loaded()">{{ card.rows.length }}</span>
-        <button :if="canCreate(card)" class="action add" type="button" :title="'New ' + card.label + ' session'"
-          :aria-label="'New ' + card.label + ' session'" :disabled="disabled()" @click="creating = card">
-          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v14M3 10h14" /></svg>
-        </button>
-      </header>
-      <ul :if="card.rows.length" class="list">
-        <li :each="row in card.rows" :key="row.session.name" class="session-row">
+  <section :each="group in sections()" :key="group.name" class="session-group" :aria-label="group.label">
+    <div class="group-heading">
+      <h3>{{ group.label }} <span :if="loaded()" class="count">{{ group.rows.length }}</span></h3>
+      <div class="launchers" :aria-label="group.label + ' runners'">
+        <div :each="card in group.launchers" :key="card.name" class="launcher" :data-runner="card.name" :class.missing="!card.found">
+          <button class="details" type="button" :title="card.title + (card.found ? '' : ' · How to install')" @click="$emit('tool', card.name)">
+            <span class="symbol"><ToolIcon :name="card.name" :muted="!card.found" /></span>
+            <strong>{{ card.label }}</strong>
+            <small :if="!card.found">Not installed</small>
+            <small :elseif="card.detail">{{ card.detail }}</small>
+          </button>
+          <button :if="canCreate(card)" class="action add" type="button" :title="'New ' + card.label + ' session'"
+            :aria-label="'New ' + card.label + ' session'" :disabled="disabled()" @click="creating = card">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v14M3 10h14" /></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+    <ul :if="group.rows.length" class="session-grid">
+      <li :each="row in group.rows" :key="row.session.name" :data-runner="row.icon" class="session-cell">
+        <div class="cell-top">
+          <span class="runner-icon"><ToolIcon :name="row.icon" /></span>
+          <a class="open-session" :href="offline() ? null : terminalHref(machine.id, row.session.name)"
+            :aria-disabled="offline()" :aria-label="'Open ' + row.session.name"
+            :title="row.session.name + ' · ' + (row.state?.label || sessionInfo(row.session)) + ' · active ' + ago(row.session.activity_at, clock())">
+            {{ row.label }}
+          </a>
+          <button class="action more" type="button" :popovertarget="menuId(row)" :aria-label="'Actions for ' + row.session.name"
+            :disabled="disabled()" :style="'anchor-name: --' + menuId(row)">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v.1M10 10v.1M10 16v.1" stroke-width="3" /></svg>
+          </button>
+          <div class="menu" :id="menuId(row)" popover="auto" :style="'position-anchor: --' + menuId(row)">
+            <button type="button" :if="row.state?.exited" :disabled="disabled()" @click="act($event, restart, row.session)">Restart</button>
+            <button type="button" class="kill" :disabled="disabled()" @click="act($event, kill, row.session)">Kill session</button>
+          </div>
+        </div>
+        <div class="cell-meta">
           <span class="lamp" :class.exited="row.state?.exited" :class.idle="offline() || (!row.state && !row.session.attached)"
             :title="row.state?.label || sessionInfo(row.session)"></span>
-          <div class="summary">
-            <a class="open-session" :href="offline() ? null : terminalHref(machine.id, row.session.name)"
-              :aria-disabled="offline()" :aria-label="'Open ' + row.session.name"
-              :title="row.session.name + ' · ' + (row.state?.label || sessionInfo(row.session)) + ' · active ' + ago(row.session.activity_at, clock())">
-              <code>{{ row.label }}</code>
-              <small :if="row.custom">{{ row.custom }}</small>
-            </a>
+          <span class="cell-status" :title="row.state?.label || sessionInfo(row.session)">
+            <small :if="row.agent" class="profile-name">{{ row.agent }}</small>
             <small :if="row.state?.exited" class="exited-text">Exited</small>
             <small :else class="time">{{ ago(row.session.activity_at, clock()) }}</small>
-          </div>
+          </span>
           <button
             :if="row.remote"
             type="button"
-            class="action"
+            class="action remote"
             :class="row.remote.enabled ? 'remote-on' : 'muted'"
             :disabled="disabled()"
-            :aria-label="row.remote.enabled ? 'Remote Control on — toggle off' : 'Remote Control off — toggle on'"
+            :aria-label="'Remote Control for ' + row.session.name + (row.remote.enabled ? ' on — toggle off' : ' off — toggle on')"
             :title="row.remote.enabled ? 'Remote Control is on — click to turn off (restarts session)' : 'Remote Control is off — click to turn on (restarts session)'"
             @click="toggleRemote(row.session, row.remote)"
           >
@@ -144,22 +160,11 @@
               <path :if="row.remote.enabled" d="M4.2 4.2a8.2 8.2 0 000 11.6M15.8 4.2a8.2 8.2 0 010 11.6" />
             </svg>
           </button>
-          <button class="action more" type="button" :popovertarget="menuId(row)" :aria-label="'Actions for ' + row.session.name"
-            :disabled="disabled()" :style="'anchor-name: --' + menuId(row)">
-            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v.1M10 10v.1M10 16v.1" stroke-width="3" /></svg>
-          </button>
-          <div class="menu" :id="menuId(row)" popover="auto" :style="'position-anchor: --' + menuId(row)">
-            <button type="button" :if="row.state?.exited" :disabled="disabled()" @click="act($event, restart, row.session)">Restart</button>
-            <button type="button" class="kill" :disabled="disabled()" @click="act($event, kill, row.session)">Kill session</button>
-          </div>
-        </li>
-      </ul>
-      <button :if="!card.found" class="empty" type="button" @click="$emit('tool', card.name)">Not installed · How to install</button>
-      <button :elseif="!card.rows.length && !offline() && loaded() && canCreate(card)" class="empty" type="button"
-        :disabled="disabled()" @click="creating = card">+ New session</button>
-      <span :elseif="!card.rows.length" class="empty">{{ loading() ? "Loading…" : offline() ? "Offline" : "Unavailable" }}</span>
-    </article>
-  </div>
+        </div>
+      </li>
+    </ul>
+    <p :else class="empty">{{ loading() ? "Loading…" : offline() ? "Offline" : loaded() ? "No " + (group.name === "shell" ? "shell" : "agent") + " sessions yet." : "Unavailable" }}</p>
+  </section>
 
   <NewSessionModal
     :if="creating"
@@ -175,127 +180,75 @@
 
 <style scoped>
   .offline { background: var(--surface-subtle); border-color: var(--border); color: var(--ink-2); }
-  .sessions { container-type: inline-size; }
-  .cards {
-    display: grid;
-    align-items: start;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: .75rem;
-  }
-  @container (width < 50rem) {
-    .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  }
-  @container (width < 32rem) {
-    .cards { grid-template-columns: minmax(0, 1fr); }
-  }
-  .runner {
-    container-type: inline-size;
-    --accent: var(--indigo);
-    --tint: color-mix(in srgb, var(--accent) 9%, var(--surface));
-    --line: color-mix(in srgb, var(--border) 60%, transparent);
-    min-width: 0;
-    border-radius: var(--radius-lg);
-    border: 1px solid var(--border);
-    box-shadow: 0 2px 4px #0f172a0b;
-    background: var(--surface);
-    overflow: hidden;
-  }
-  .runner[data-runner="agy"] { --accent: light-dark(#008669, #50d7bd); }
-  .runner[data-runner="claude"] { --accent: light-dark(#c45227, #ff9266); }
-  .runner[data-runner="codex"] { --accent: light-dark(#385beb, #94adff); }
-  .runner[data-runner="opencode"] { --accent: light-dark(#7162ad, #c6a9f6); }
-  header, .details, .session-row {
-    display: flex;
-    align-items: center;
-    gap: .625rem;
-  }
-  header {
-    padding: .5rem .75rem .5rem 1rem;
-    background: color-mix(in srgb, var(--accent) 5%, var(--surface));
-    border-bottom: 1px solid var(--line);
-  }
+  .sessions { container-type: inline-size; display: grid; gap: 1.125rem; }
+  .session-group { min-width: 0; }
+  .group-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem 1rem; margin-bottom: .625rem; }
+  .group-heading h3 { margin: 0; display: flex; align-items: center; gap: .5rem; color: var(--ink); font-size: .9375rem; font-weight: 650; }
+  .count { color: var(--ink-3); background: var(--surface-subtle); border: 1px solid var(--border); border-radius: 2rem; font-size: .6875rem; min-width: 1.375rem; height: 1.375rem; display: grid; place-items: center; padding: 0 .375rem; }
+  .launchers { display: flex; flex-wrap: wrap; gap: .375rem; min-width: 0; }
+  [data-runner] { --accent: var(--indigo); --tint: color-mix(in srgb, var(--accent) 8%, var(--surface)); }
+  [data-runner="agy"] { --accent: light-dark(#008669, #50d7bd); }
+  [data-runner="claude"] { --accent: light-dark(#c45227, #ff9266); }
+  [data-runner="codex"] { --accent: light-dark(#385beb, #94adff); }
+  [data-runner="opencode"] { --accent: light-dark(#7162ad, #c6a9f6); }
+  .launcher { display: flex; align-items: center; gap: .125rem; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); min-width: 0; max-width: 100%; }
   button { border: 0; background: none; font: inherit; color: inherit; cursor: pointer; padding: 0; }
   button:disabled { opacity: .45; cursor: not-allowed; }
-  .details { min-width: 0; font-size: 1.25rem; }
-  .symbol { display: grid; place-items: center; }
-  .details strong { font-size: .9375rem; letter-spacing: -.015em; }
-  .details code, small, .count { color: var(--ink-3); font-size: .75rem; }
-  .details code, .open-session { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .details:hover, .empty:hover:not(:disabled) { color: var(--accent); }
-  .count {
-    display: grid;
-    place-items: center;
-    margin-left: auto;
-    min-width: 1.375rem;
-    height: 1.375rem;
-    padding: 0 .375rem;
-    background: var(--tint);
-    color: var(--accent);
-    border-radius: 2rem;
-    font-weight: 650;
-  }
-  .action { position: relative; display: grid; place-items: center; flex: none; width: 2rem; height: 2rem; border-radius: var(--radius-sm); color: var(--ink-3); }
+  .details { display: flex; align-items: center; gap: .375rem; padding: .375rem .5rem; min-width: 0; text-align: left; }
+  .details strong { font-size: .8125rem; letter-spacing: -.015em; }
+  .symbol { font-size: 1.125rem; display: grid; place-items: center; }
+  small { font-size: .6875rem; color: var(--ink-3); }
+  .details small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .details:hover { color: var(--accent); }
+  .missing { background: var(--surface-subtle); color: var(--ink-3); }
+  .action { position: relative; z-index: 1; display: grid; place-items: center; flex: none; width: 2rem; height: 2rem; border-radius: var(--radius-sm); color: var(--ink-3); }
   .action svg { width: 1.125rem; height: 1.125rem; stroke: currentColor; fill: none; stroke-linecap: round; stroke-width: 1.8; }
-  .action.add { color: var(--accent); }
+  .action.add { color: var(--accent); margin-right: .125rem; }
   .action.remote-on { color: var(--indigo); background: var(--indigo-soft); }
   .action:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 16%, var(--surface)); color: var(--accent); }
-  .list { margin: 0; padding: 0; list-style: none; }
-  .session-row { position: relative; gap: .25rem; padding: .4375rem .75rem .4375rem 1rem; }
-  .session-row + .session-row { border-top: 1px solid var(--line); }
-  .session-row:has(a[href]):is(:hover,:focus-within) { background: var(--tint); }
-  .lamp { width: .5rem; height: .5rem; border-radius: 50%; background: var(--ok-dot); flex: none; margin-right: .4rem; }
-  .lamp.exited { background: var(--warn-dot); }
-  .lamp.idle { background: #94a3b8; }
-  .summary { flex: 1; min-width: 0; display: flex; align-items: center; }
-  .open-session { flex: 1; text-decoration: none; color: var(--ink); font-size: .875rem; font-weight: 600; }
-  .open-session small { margin-left: .5rem; font-weight: 400; }
+  .session-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 10rem), 1fr));
+    gap: .5rem; list-style: none; margin: 0; padding: 0;
+  }
+  .session-cell {
+    position: relative; min-width: 0; padding: .375rem .4375rem .4375rem .625rem;
+    border-radius: var(--radius-md); border: 1px solid var(--border); border-left: 3px solid var(--accent);
+    background: var(--surface); box-shadow: 0 2px 4px #0f172a0b;
+  }
+  .session-cell:has(a[href]):is(:hover,:focus-within) { background: var(--tint); }
+  .cell-top, .cell-meta { display: flex; align-items: center; min-width: 0; gap: .375rem; }
+  .runner-icon { display: grid; place-items: center; flex: none; font-size: 1rem; color: var(--accent); }
+  .open-session { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-decoration: none; color: var(--ink); font: 600 .8125rem var(--font-mono, monospace); }
   .open-session[href]::after { content: ""; position: absolute; inset: 0; cursor: pointer; }
   .open-session[aria-disabled="true"] { color: var(--ink-3); }
-  .time, .exited-text { padding-inline: .25rem; }
+  .cell-meta { min-height: 1.75rem; }
+  .lamp { width: .5rem; height: .5rem; border-radius: 50%; background: var(--ok-dot); flex: none; margin-inline: .25rem .125rem; }
+  .lamp.exited { background: var(--warn-dot); }
+  .lamp.idle { background: #94a3b8; }
+  .cell-status { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: .125rem .375rem; }
+  .profile-name { color: var(--accent); font-weight: 600; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .time, .exited-text { white-space: nowrap; }
   .exited-text { color: var(--warn); }
-  .empty { display: block; width: 100%; padding: 1rem; text-align: center; font-size: .8125rem; color: var(--ink-3); }
-  .missing header { background: var(--surface-subtle); color: var(--ink-3); min-height: 3.0625rem; }
-  .menu {
-    margin: auto;
-    padding: .25rem;
-    color: var(--ink);
-    background: var(--surface);
-    border: 1px solid var(--border);
-    box-shadow: var(--shadow-sm);
-    border-radius: var(--radius-md);
-  }
+  .empty { margin: 0; padding: .625rem .75rem; border: 1px dashed var(--border); border-radius: var(--radius-md); font-size: .8125rem; color: var(--ink-3); }
+  .menu { margin: auto; padding: .25rem; color: var(--ink); background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow-sm); border-radius: var(--radius-md); }
   @supports (top: anchor(bottom)) {
     .menu { inset: auto; margin: 0; top: anchor(bottom); right: anchor(right); position-try-fallbacks: flip-block; }
   }
   .menu button { display: block; width: 100%; border-radius: var(--radius-sm); padding: .5rem .75rem; font-size: .8125rem; text-align: left; }
   .menu button:hover { background: var(--surface-subtle); }
   .kill { color: var(--bad); }
-  @container (width < 18rem) {
-    header { padding: .5rem .375rem .5rem .625rem; gap: .25rem; min-height: 3.625rem; }
-    .details {
-      display: grid;
-      grid-template-columns: auto minmax(0, 1fr);
-      gap: .125rem .375rem;
-      text-align: left;
-    }
-    .symbol { grid-row: 1 / 3; }
-    .details strong { font-size: .875rem; }
-    .details code { grid-column: 2; font-size: .6875rem; }
-    .session-row { padding: .5rem .25rem .5rem .75rem; min-height: 3.5rem; }
-    .summary { display: grid; gap: .125rem; }
-    .time, .exited-text { padding: 0; font-size: .6875rem; }
-    .lamp { margin-right: .25rem; }
-    .action { width: 1.875rem; }
+  @container (width > 45rem) {
+    .session-grid { grid-template-columns: repeat(auto-fill,minmax(11rem,1fr)); }
   }
-  @container (width < 13rem) {
-    header { gap: .125rem; padding-left: .5rem; }
-    .details { gap: .125rem .25rem; font-size: 1rem; }
-    .details strong { font-size: .8125rem; }
-  }
-  @media (max-width: 40rem) {
-    .cards { gap: .625rem; }
-    header, .session-row { padding-inline: .625rem; }
-    .details { gap: .375rem; }
+  @container (width < 24rem) {
+    .session-grid { grid-template-columns: repeat(auto-fill,minmax(min(100%,9.25rem),1fr)); }
+    .launcher small { display: none; }
+    .launcher.missing small { display: block; font-size: .625rem; }
+    .details { padding: .375rem; gap: .25rem; }
+    .details strong { font-size: .75rem; }
+    .session-cell { padding: .25rem .25rem .375rem .4375rem; }
+    .cell-top, .cell-meta { gap: .25rem; }
+    .cell-status { display: grid; gap: 0; }
     .action { width: 2.25rem; height: 2.25rem; }
   }
 </style>

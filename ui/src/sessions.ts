@@ -115,3 +115,20 @@ export function sessionCards(cap: Capabilities, sessions: TmuxSession[], profile
     rows: rows.filter(row => row.runner === tool.name),
   }))
 }
+
+/** Split shell and agent sessions by their actual profile identity, not their names
+ * or display runner. An unrecognised or deleted profile is still an agent. */
+export function sessionSections(cap: Capabilities, sessions: TmuxSession[], profiles: Profile[]) {
+  const cards = sessionCards(cap, sessions, profiles)
+  const rows = cards.flatMap(card => card.rows.map(row => ({
+    ...row,
+    icon: row.session.profile !== null && row.runner === "shell" ? "custom" : row.runner,
+    agent: row.session.profile === null ? "" : row.custom || card.label,
+  })))
+  return [
+    { name: "shell", label: "Shell", launchers: cards.slice(0, 1),
+      rows: rows.filter(row => row.session.profile === null) },
+    { name: "agents", label: "Agents", launchers: cards.slice(1),
+      rows: rows.filter(row => row.session.profile !== null) },
+  ]
+}
