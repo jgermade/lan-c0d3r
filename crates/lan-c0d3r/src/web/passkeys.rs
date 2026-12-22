@@ -114,6 +114,22 @@ struct Code {
     code: String,
 }
 
+fn start_registration(
+    rp: &Webauthn,
+    id: Uuid,
+    hostname: &str,
+) -> ApiResult<(CreationChallengeResponse, PasskeyRegistration)> {
+    // The label comes from the gateway, never the browser's LAN or tunnel origin.
+    let hostname = if crate::net::is_dns_name(hostname) {
+        hostname
+    } else {
+        "lan-c0d3r"
+    };
+    let label = format!("c0d3r:{hostname}");
+    rp.start_passkey_registration(id, &label, &label, None)
+        .map_err(|_| denied())
+}
+
 async fn register(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
@@ -130,9 +146,8 @@ async fn register(
     }
     let mut id = [0; 16];
     getrandom::fill(&mut id).map_err(|_| ApiError::Internal)?;
-    let (options, challenge) = rp
-        .start_passkey_registration(Uuid::from_bytes(id), "c0d3r", "c0d3r", None)
-        .map_err(|_| denied())?;
+    let (options, challenge) =
+        start_registration(&rp, Uuid::from_bytes(id), &crate::net::hostname())?;
     *slot = Some(Pending {
         device,
         origin: origin.into(),
@@ -300,6 +315,27 @@ mod tests {
             "null",
         ] {
             assert!(relying_party(origin).is_err());
+        }
+    }
+
+    #[test]
+    fn registration_uses_gateway_hostname_without_changing_user_handle() {
+        let rp = relying_party(ORIGIN).unwrap();
+        let id = Uuid::from_bytes([42; 16]);
+        let (options, _) = start_registration(&rp, id, "pi-zero").unwrap();
+        let value = serde_json::to_value(options).unwrap();
+        let user = &value["publicKey"]["user"];
+        assert_eq!(user["name"].as_str(), Some("c0d3r:pi-zero"));
+        assert_eq!(user["displayName"].as_str(), Some("c0d3r:pi-zero"));
+        assert!(user["id"].is_string());
+
+        for hostname in ["", "invalid hostname"] {
+            let (options, _) = start_registration(&rp, id, hostname).unwrap();
+            let value = serde_json::to_value(options).unwrap();
+            let fallback = &value["publicKey"]["user"];
+            assert_eq!(fallback["name"].as_str(), Some("c0d3r:lan-c0d3r"));
+            assert_eq!(fallback["displayName"].as_str(), Some("c0d3r:lan-c0d3r"));
+            assert_eq!(fallback["id"], user["id"]);
         }
     }
 

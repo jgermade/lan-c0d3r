@@ -29,9 +29,11 @@ listed, with the commands to run, in [`docs/machine-setup.md`](docs/machine-setu
 
 Open **Settings → Security** from a signed-in device on the stable HTTPS
 address you use for the gateway. A fixed intergate hostname works. Use a
-trusted certificate and a DNS name. Enter a label email and a fresh TOTP
-code, then follow the browser prompt. The passkey manager shows
-`c0d3r:<email>`. The gateway stores the public credential and origin.
+trusted certificate and a DNS name. Enter a fresh TOTP code, then follow the
+browser prompt. New passkeys are named `c0d3r:<gateway hostname>` (for example
+`c0d3r:pi-zero`), or `c0d3r:lan-c0d3r` if no valid hostname is available.
+No email is required. Previously registered passkeys remain valid with their
+original labels. The gateway stores the public credential and origin.
 
 Registration is optional. Once enabled, each new direct host terminal
 requires user verification on the registered origin (same scheme, host
