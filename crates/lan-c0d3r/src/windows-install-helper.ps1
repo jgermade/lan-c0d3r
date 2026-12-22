@@ -17,6 +17,13 @@ function CheckDestination {
         if (($attributes -band [IO.FileAttributes]::ReparsePoint) -or ($attributes -band [IO.FileAttributes]::Directory)) { throw 'Refusing a non-regular helper file' }
     }
 }
+function Digest([string]$path) {
+    $stream = [IO.File]::OpenRead($path)
+    try {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','').ToLowerInvariant() } finally { $sha.Dispose() }
+    } finally { $stream.Dispose() }
+}
 CheckDestination
 $inputStream = [Console]::OpenStandardInput()
 $header = New-Object byte[] 64
@@ -41,14 +48,13 @@ try {
         }
         if ($total -eq 0) { throw 'Empty helper' }
     } finally { $file.Dispose() }
-    if ((Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected) {
+    if ((Digest $tmp) -cne $expected) {
         throw 'Helper checksum mismatch; the installed file was not changed'
     }
-    # Re-check before publishing. Replace only this managed file, never a
-    # manually installed executable elsewhere in PATH or any system setting.
+    # Publish only the managed file, never a manual PATH helper.
     CheckDestination
     if ([IO.File]::Exists($destination)) {
-        if ((Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected) {
+        if ((Digest $destination) -cne $expected) {
             [IO.File]::Replace($tmp, $destination, [NullString]::Value)
         }
     } else {

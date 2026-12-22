@@ -2,17 +2,22 @@ param([Parameter(Mandatory=$true)][string]$Helper)
 $ErrorActionPreference = 'Stop'
 $helperPath = (Resolve-Path -LiteralPath $Helper).Path
 $installer = Join-Path $PSScriptRoot '../crates/lan-c0d3r/src/windows-install-helper.ps1'
-$encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes([IO.File]::ReadAllText($installer)))
+# Match the gateway's Linux checkout and its UTF-16LE encoded command.
+$script = [IO.File]::ReadAllText($installer).Replace("`r`n", "`n")
+$encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
 $root = Join-Path ([IO.Path]::GetTempPath()) ('c0d3r-install-test-' + [Guid]::NewGuid().ToString('N'))
 $binary = [IO.File]::ReadAllBytes($helperPath)
 $hash = (Get-FileHash -LiteralPath $helperPath -Algorithm SHA256).Hash.ToLowerInvariant()
 
 function Install([byte[]]$bytes, [string]$digest) {
     $psi = New-Object Diagnostics.ProcessStartInfo
-    $psi.FileName = 'powershell.exe'
-    $psi.Arguments = "-NoLogo -NoProfile -NonInteractive -EncodedCommand $encoded"
+    # The installer runs through the stock Windows OpenSSH command shell.
+    $psi.FileName = 'cmd.exe'
+    $psi.Arguments = "/d /s /c powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand $encoded"
+    if ($psi.FileName.Length + 1 + $psi.Arguments.Length -ge 8191) { throw 'Installer command exceeds cmd.exe limit' }
     $psi.UseShellExecute = $false
     $psi.RedirectStandardInput = $true
+    $psi.StandardInputEncoding = [Text.UTF8Encoding]::new($false)
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.EnvironmentVariables['LOCALAPPDATA'] = $root
@@ -34,7 +39,7 @@ try {
     $r = Install $binary ('0' * 64)
     if ($r.Code -eq 0 -or (Test-Path -LiteralPath $destination)) { throw 'Accepted an invalid checksum' }
     $r = Install $binary $hash
-    if ($r.Code -ne 0 -or $r.Out -notmatch 'installed=yes') { throw "Install failed: $($r.Error)" }
+    if ($r.Code -ne 0 -or $r.Out -notmatch 'installed=yes') { throw "Install failed (exit $($r.Code)): $($r.Error) $($r.Out)" }
     if ((Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant() -ne $hash) { throw 'Wrong installed bytes' }
     $r = Install $binary $hash
     if ($r.Code -ne 0) { throw "Idempotent install failed: $($r.Error)" }
