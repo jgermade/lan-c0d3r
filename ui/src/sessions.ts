@@ -115,3 +115,25 @@ export function sessionCards(cap: Capabilities, sessions: TmuxSession[], profile
     rows: rows.filter(row => row.runner === tool.name),
   }))
 }
+
+// Keep the original agent cards, but reserve the Shell runner for the heading.
+// Custom/deleted agent profiles never leak into the Shell toolbar.
+export function sessionLayout(cap: Capabilities, sessions: TmuxSession[], profiles: Profile[]) {
+  const cards = sessionCards(cap, sessions, profiles)
+  const shell = cards.find(card => card.name === "shell")!
+  const other = shell.rows.filter(row => row.session.profile !== null)
+  return {
+    shell: { ...shell, rows: shell.rows.filter(row => row.session.profile === null) },
+    agents: [
+      ...cards.filter(card => card.name !== "shell"),
+      ...(other.length ? [{ ...shell, name: "custom", label: "Other", title: "Other agent profiles", detail: "", profile: null, found: true, rows: other }] : []),
+    ],
+  }
+}
+
+export const VISIBLE_AGENT_SLOTS = 3
+
+/** Blank slots keep the cards aligned; additional real sessions scroll, never vanish. */
+export function emptyAgentSlots(count: number) {
+  return Array.from({ length: Math.max(0, VISIBLE_AGENT_SLOTS - count) }, (_, index) => index)
+}
