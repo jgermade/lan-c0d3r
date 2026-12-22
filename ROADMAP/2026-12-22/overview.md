@@ -68,7 +68,9 @@ details are in [`milestones.md`](./milestones.md).
 M14 adds an optional GitHub Actions runner to each registered machine, independent
 of interactive agent sessions. Start with explicit enable/drain, one-job JIT
 registrations and isolated containers; native mode is opt-in for dedicated
-accounts. Other CI providers and automatic power management are later phases.
+accounts. GitLab CI follows with private gitlab.com project runners, protected
+refs, Docker/native execution and provider pause. Self-managed instances, other
+providers and automatic power management are later phases.
 See [CI setup](../../docs/ci-runners.md).
 
 ## Goal

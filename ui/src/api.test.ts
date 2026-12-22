@@ -164,3 +164,20 @@ it("sends the CI credential only with the explicit enable request", async () => 
   expect(requests[1].input).toBe("/api/machines/7/ci/disable")
   expect(requests[1].body).toBeUndefined()
 })
+
+it("reports GitLab independently of GitHub and rejects unknown providers", () => {
+  const runner = { state: "running_job", enabled: true, mode: "container", provider: "gitlab", name: "lan-c0d3r-1-test", message: null }
+  expect(parseMachine(machineJson({ ci_runner: runner })).ci_runner).toEqual(runner)
+  expect(() => parseMachine(machineJson({ ci_runner: { ...runner, provider: "unknown" } }))).toThrow()
+})
+
+it("uses a private numeric project scope for GitLab activation", async () => {
+  const requests: string[] = []
+  const api = createApi(async (_input, init) => {
+    requests.push(String(init?.body))
+    return jsonResponse({ state: "starting", enabled: true, mode: "container", provider: "gitlab", name: null, message: null })
+  })
+  const result = await api.enableCiRunner(7, { config: { scope: { kind: "gitlab_project", project_id: 42 }, mode: "container", labels: [], docker_context: "default" }, token: "fake_gitlab_token", code: "123456", trusted_workflows: true })
+  expect(result.provider).toBe("gitlab")
+  expect(JSON.parse(requests[0]).config.scope).toEqual({ kind: "gitlab_project", project_id: 42 })
+})

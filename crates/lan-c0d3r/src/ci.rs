@@ -1,7 +1,8 @@
-//! Explicit, per-machine CI runners. GitHub's JIT configuration gives each
-//! runner at most one job. A fresh container (or a copy of a clean native
-//! runner template) is used for every slot. Neither the API credential nor
-//! the JIT configuration is persisted by the gateway or placed in commands.
+//! Explicit, per-machine CI runners. GitHub JIT and GitLab run-single slots
+//! manage one job per registration. Neither the API credential nor the
+//! per-slot credential is persisted by the gateway or placed in commands.
+
+mod gitlab;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -36,6 +37,7 @@ pub enum Mode {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Scope {
+    GitlabProject { project_id: u64 },
     Repository { owner: String, repository: String },
     Organization { owner: String, runner_group_id: u64 },
 }
@@ -69,9 +71,25 @@ fn reserved_label(value: &str) -> bool {
     ) || lower.starts_with("lan-c0d3r-")
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Provider {
+    Github,
+    Gitlab,
+}
+
 impl Scope {
+    fn provider(&self) -> Provider {
+        match self {
+            Self::GitlabProject { .. } => Provider::Gitlab,
+            _ => Provider::Github,
+        }
+    }
     fn prefix(&self) -> Result<String> {
         match self {
+            Scope::GitlabProject { project_id } if *project_id > 0 => {
+                Ok(format!("/projects/{project_id}"))
+            }
             Scope::Repository { owner, repository }
                 if identifier(owner, 39) && identifier(repository, 100) =>
             {
@@ -89,6 +107,7 @@ impl Scope {
 
     fn group(&self) -> u64 {
         match self {
+            Scope::GitlabProject { .. } => unreachable!("GitLab has no GitHub runner group"),
             Scope::Repository { .. } => 1,
             Scope::Organization {
                 runner_group_id, ..
@@ -230,6 +249,7 @@ impl Github {
         // Never allow jobs from an untrusted public repository. Organization
         // groups must restrict their repository access explicitly and disallow public repositories.
         match self.scope {
+            Scope::GitlabProject { .. } => return Err("Invalid GitHub scope.".into()),
             Scope::Repository { .. } => {
                 let info = self
                     .request(reqwest::Method::GET, "", None)
@@ -314,6 +334,54 @@ impl Github {
     }
 }
 
+/// The registry manages only provider credentials and metadata; the SSH slot
+/// manager owns runtime, trust checks and lifecycle for both providers.
+enum Registry {
+    Github(Github),
+    Gitlab(gitlab::Gitlab),
+}
+
+impl Registry {
+    fn new(scope: Scope, token: String) -> Result<Self> {
+        match scope {
+            Scope::GitlabProject { project_id } => {
+                Ok(Self::Gitlab(gitlab::Gitlab::new(project_id, token)?))
+            }
+            _ => Ok(Self::Github(Github::new(scope, token)?)),
+        }
+    }
+    async fn verify_scope(&self) -> Result<()> {
+        match self {
+            Self::Github(x) => x.verify_scope().await,
+            Self::Gitlab(x) => x.verify_scope().await,
+        }
+    }
+    async fn create(&self, name: &str, labels: &[String]) -> Result<Jit> {
+        match self {
+            Self::Github(x) => x.create(name, labels).await,
+            Self::Gitlab(x) => x.create(name, labels).await,
+        }
+    }
+    async fn status(&self, id: u64) -> Result<Option<RemoteRunner>> {
+        match self {
+            Self::Github(x) => x.status(id).await,
+            Self::Gitlab(x) => x.status(id).await,
+        }
+    }
+    async fn remove(&self, id: u64) -> Result<()> {
+        match self {
+            Self::Github(x) => x.remove(id).await,
+            Self::Gitlab(x) => x.remove(id).await,
+        }
+    }
+    async fn pause(&self, id: u64) -> Result<()> {
+        match self {
+            Self::Github(_) => Ok(()),
+            Self::Gitlab(x) => x.pause(id).await,
+        }
+    }
+}
+
 // Fixed remote scripts. Values are quoted by RemoteCommand; the one-time
 // configuration is sent on raw stdin and read only into the official runner's
 // ACTIONS_RUNNER_INPUT_JITCONFIG environment (not argv or Docker inspect).
@@ -342,6 +410,7 @@ fn sh(script: &'static str, args: &[&str]) -> Result<RemoteCommand> {
 
 #[derive(Clone, Debug)]
 enum Launcher {
+    Gitlab(gitlab::Launcher),
     Container {
         docker: String,
         context: String,
@@ -355,7 +424,7 @@ fn architecture(cap: &Capabilities) -> Result<&'static str> {
     match cap.arch.to_ascii_lowercase().as_str() {
         "x86_64" | "amd64" | "x64" => Ok("X64"),
         "arm64" | "aarch64" => Ok("ARM64"),
-        _ => Err("GitHub runners are supported on x64 or ARM64 machines.".into()),
+        _ => Err("CI runners are supported on x64 or ARM64 machines.".into()),
     }
 }
 
@@ -371,6 +440,11 @@ fn native_os(cap: &Capabilities) -> Result<&'static str> {
 fn validate_target(config: &Config, cap: &Capabilities) -> Result<()> {
     architecture(cap)?;
     native_os(cap)?;
+    if config.scope.provider() == Provider::Gitlab
+        && (cap.admin || cap.user.as_deref() == Some("root"))
+    {
+        return Err("GitLab requires a dedicated, non-administrator SSH account.".into());
+    }
     if config.mode == Mode::Container {
         if cap.os == "windows" {
             return Err("Use native mode on Windows. The isolated Linux container mode needs a Unix Docker socket.".into());
@@ -392,6 +466,11 @@ fn validate_target(config: &Config, cap: &Capabilities) -> Result<()> {
 impl Launcher {
     async fn prepare(session: &Session, config: &Config, cap: &Capabilities) -> Result<Self> {
         validate_target(config, cap)?;
+        if config.scope.provider() == Provider::Gitlab {
+            return Ok(Self::Gitlab(
+                gitlab::Launcher::prepare(session, config, cap).await?,
+            ));
+        }
         if config.mode == Mode::Container {
             let docker = cap
                 .tools
@@ -467,6 +546,7 @@ impl Launcher {
 
     fn command(&self, local_name: &str, name: &str) -> Result<RemoteCommand> {
         match self {
+            Self::Gitlab(launcher) => launcher.command(),
             Self::Container {
                 docker,
                 context,
@@ -508,6 +588,9 @@ fn labels(config: &Config, cap: &Capabilities, machine: i64) -> Result<Vec<Strin
         os.into(),
         architecture(cap)?.into(),
     ];
+    if config.scope.provider() == Provider::Gitlab {
+        labels.remove(0);
+    }
     for label in &config.labels {
         if !labels.iter().any(|l| l.eq_ignore_ascii_case(label)) {
             labels.push(label.clone());
@@ -533,6 +616,7 @@ pub struct View {
     pub state: State,
     pub enabled: bool,
     pub mode: Option<Mode>,
+    pub provider: Option<Provider>,
     pub name: Option<String>,
     pub message: Option<String>,
 }
@@ -543,6 +627,7 @@ impl Default for View {
             state: State::Disabled,
             enabled: false,
             mode: None,
+            provider: None,
             name: None,
             message: None,
         }
@@ -631,7 +716,7 @@ impl Manager {
             });
             entry.view.state = State::Draining;
             entry.view.enabled = false;
-            entry.view.message = Some("No additional runner will be registered. The current JIT slot may complete one last job.".into());
+            entry.view.message = Some(if entry.view.provider == Some(Provider::Gitlab) { "Pausing the current GitLab runner and letting an accepted job finish." } else { "No additional runner will be registered. The current JIT slot may complete one last job." }.into());
         }
         entry.view.clone()
     }
@@ -644,7 +729,8 @@ impl Manager {
         token: String,
     ) -> Result<View> {
         config.validate()?;
-        let github = Github::new(config.scope.clone(), token)?;
+        let provider = config.scope.provider();
+        let registry = Registry::new(config.scope.clone(), token)?;
         let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
         if entries
             .get(&machine.id)
@@ -660,8 +746,9 @@ impl Manager {
             state: State::Starting,
             enabled: true,
             mode: Some(config.mode),
+            provider: Some(provider),
             name: None,
-            message: Some("Verifying the GitHub scope and preparing the runner.".into()),
+            message: Some("Verifying the private CI scope and preparing the runner.".into()),
         };
         entries.insert(
             machine.id,
@@ -672,7 +759,7 @@ impl Manager {
         );
         let manager = self.clone();
         tokio::spawn(async move {
-            let result = manager.run(access, &machine, config, github, rx).await;
+            let result = manager.run(access, &machine, config, registry, rx).await;
             if let Some(entry) = manager
                 .entries
                 .lock()
@@ -698,10 +785,10 @@ impl Manager {
         access: Access,
         machine: &Machine,
         config: Config,
-        github: Github,
+        registry: Registry,
         mut control: watch::Receiver<Control>,
     ) -> Result<()> {
-        github.verify_scope().await?;
+        registry.verify_scope().await?;
         if *control.borrow() != Control::Run {
             return Ok(());
         }
@@ -721,43 +808,49 @@ impl Manager {
             let launcher = Launcher::prepare(&session, &config, &cap).await?;
             while *control.borrow() == Control::Run {
                 // Recheck the scope before every JIT allocation: a repository or group may have become public.
-                github.verify_scope().await?;
+                registry.verify_scope().await?;
                 if *control.borrow() != Control::Run { break; }
                 let mut nonce = [0u8; 8];
                 getrandom::fill(&mut nonce).map_err(|_| "Could not generate runner identity.")?;
                 let suffix: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
                 let name = format!("lan-c0d3r-{}-{suffix}", machine.id);
                 self.change(machine.id, State::Starting, None, Some(name.clone()));
-                let jit = github.create(&name, &labels).await?;
+                let jit = registry.create(&name, &labels).await?;
                 let id = jit.runner.id;
-                if *control.borrow() != Control::Run { github.remove(id).await?; break; }
-                let command = match launcher.command(&local_name, &name) { Ok(c) => c, Err(e) => { let _ = github.remove(id).await; return Err(e); } };
+                if *control.borrow() != Control::Run { registry.remove(id).await?; break; }
+                let command = match launcher.command(&local_name, &name) { Ok(c) => c, Err(e) => { let _ = registry.remove(id).await; return Err(e); } };
                 let mut input = jit.encoded_jit_config.into_bytes(); input.push(b'\n');
                 let started = Instant::now();
                 let mut forced = false;
                 let mut force_attempted = false;
-                let mut interval = tokio::time::interval(Duration::from_secs(5));
+                let mut paused = false;
+                let mut interval = tokio::time::interval(Duration::from_secs(10));
                 interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 let result = {
                     let runner = session.exec(&command, Some(&input), RUN_TIMEOUT);
                     tokio::pin!(runner);
                     loop {
-                        if *control.borrow_and_update() == Control::Force && !force_attempted {
+                        let requested = *control.borrow_and_update();
+                        if requested == Control::Drain && !paused {
+                            paused = registry.pause(id).await.is_ok();
+                            if !paused { self.change(machine.id, State::Draining, Some("The provider could not pause the slot; it may still accept one final job.".into()), None); }
+                        }
+                        if requested == Control::Force && !force_attempted {
                             force_attempted = true;
                             // Explicit force revokes the exact JIT registration, then stops the owned container.
-                            if github.remove(id).await.is_ok() { forced = true; break Ok(None); }
-                            self.change(machine.id, State::Draining, Some("GitHub could not revoke the runner; waiting for its current slot to exit.".into()), None);
+                            if registry.remove(id).await.is_ok() { forced = true; break Ok(None); }
+                            self.change(machine.id, State::Draining, Some("The provider could not revoke the runner; waiting for its current slot to exit.".into()), None);
                         }
                         tokio::select! {
                             result = &mut runner => break result.map(Some).map_err(|_| "Runner SSH connection ended or timed out.".to_string()),
                             change = control.changed() => { if change.is_ok() { force_attempted = false; } },
-                            remote = async { interval.tick().await; github.status(id).await } => {
+                            remote = async { interval.tick().await; registry.status(id).await } => {
                                 match remote {
                                     Ok(Some(r)) if r.busy => self.change(machine.id, State::RunningJob, None, None),
                                     Ok(Some(r)) if r.status == "online" => self.change(machine.id, State::Idle, None, None),
                                     Ok(Some(_)) => self.change(machine.id, State::Starting, None, None),
                                     Ok(None) => self.change(machine.id, State::Starting, Some("The ephemeral slot is finishing.".into()), None),
-                                    Err(_) => self.change(machine.id, State::Unknown, Some("GitHub status is unavailable.".into()), None),
+                                    Err(_) => self.change(machine.id, State::Unknown, Some("CI provider status is unavailable.".into()), None),
                                 }
                             }
                         }
@@ -765,7 +858,7 @@ impl Manager {
                 };
                 input.fill(0);
                 // Once the command has ended, this slot must no longer accept jobs.
-                let removed = github.remove(id).await;
+                let removed = registry.remove(id).await;
                 if forced { launcher.force_stop(&session, &local_name, &name).await?; return removed; }
                 removed?;
                 let output = result?.ok_or("Runner did not report an exit status.")?;
@@ -797,6 +890,26 @@ mod tests {
             labels: vec!["build".into(), "BUILD".into()],
             docker_context: Some("default".into()),
         }
+    }
+
+    #[test]
+    fn gitlab_scope_and_tags_are_provider_specific() {
+        let mut c = config();
+        c.scope = Scope::GitlabProject { project_id: 0 };
+        assert!(c.validate().is_err());
+        c.scope = Scope::GitlabProject { project_id: 12 };
+        assert!(c.validate().is_ok());
+        let cap = Capabilities {
+            arch: "arm64".into(),
+            os: "macos".into(),
+            ..Capabilities::default()
+        };
+        assert_eq!(
+            labels(&c, &cap, 2).unwrap(),
+            ["lan-c0d3r", "lan-c0d3r-2", "Linux", "ARM64", "build"]
+        );
+        let admin = Capabilities { admin: true, ..cap };
+        assert!(validate_target(&c, &admin).is_err());
     }
 
     #[test]

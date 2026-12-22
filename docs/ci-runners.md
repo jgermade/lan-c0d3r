@@ -1,6 +1,6 @@
 # CI runners on your LAN
 
-lan-c0d3r can enable GitHub Actions self-hosted runners on registered, SSH-verified machines. The CI runner is separate from shell and coding-agent sessions. GitHub's official runner executes the workflow; the gateway manages its lifecycle. Other CI providers can be added later. This feature does not yet wake or suspend a machine automatically.
+lan-c0d3r can enable GitHub Actions or GitLab CI self-hosted runners on registered, SSH-verified machines. The CI runner is separate from shell and coding-agent sessions. Choose one provider per machine; the official provider runner executes the workflow and the gateway manages its lifecycle. This feature does not yet wake or suspend a machine automatically.
 
 ## Security and scope
 
@@ -37,14 +37,44 @@ For Xcode or Windows-native compilation, use the official runner on a dedicated,
 
 The folder must contain `run.sh` or `run.cmd`, respectively, and cannot already be registered. Install any native prerequisites yourself. At enable time the gateway checks this template and copies it into a fresh private directory for each job, then launches the official `run` entry point using the one-time JIT data over verified SSH standard input. The gateway installs no system service and runs no sudo commands. Native mode has no container isolation: repository code can access that account's files and permissions. Do not put unrelated SSH or agent credentials under this account. Keep the runner archive current according to GitHub's update requirements.
 
+## Enable GitLab CI (gitlab.com)
+
+GitLab uses a different registration flow, the [runner creation API](https://docs.gitlab.com/api/users/#create-a-runner-linked-to-a-user). The first GitLab adapter deliberately supports **private projects on gitlab.com only** (not instance/group runners or arbitrary self-managed server URLs). The gateway checks the project visibility before every allocation. Runners are locked to that project, require matching tags and only accept protected branches/tags. Do not allow untrusted merge-request pipelines or untrusted code on the runner, even with protected refs. Use a dedicated machine/account and keep the GitLab project private while enabled.
+
+1. In GitLab, open the private project and copy its numeric **Project ID**. Create an expiring access token with `read_api`, `create_runner` and `manage_runner`, with the Owner role for this project and permission to create project runners. Prefer a project-scoped token where your GitLab plan permits it. The management token stays in gateway memory only, and the gateway only calls the fixed `https://gitlab.com/api/v4` endpoint, with redirects and proxies disabled.
+2. Manually download a current, matching [official GitLab Runner binary](https://docs.gitlab.com/runner/install/) (17.1 or later for `run-single` configuration file support). Verify its published checksum. Use the dedicated non-administrator SSH account in both modes. Copy the executable rather than installing or registering a service:
+   - Linux/macOS: `~/.local/share/lan-c0d3r/ci/gitlab-template/gitlab-runner` (make it executable).
+   - Windows: `%LOCALAPPDATA%\lan-c0d3r\ci\gitlab-template\gitlab-runner.exe`.
+   - Ensure Git and the required shell are installed (Bash on Unix, Windows PowerShell on Windows). Keep the runner up to date; the gateway does not install or upgrade it.
+3. Under **CI Runners → Configure runner**, select **GitLab CI (gitlab.com)**, enter the project ID, desired execution mode, optional tags, access token and fresh TOTP. Confirm that the project and its workflows are trusted, then enable.
+4. A pipeline on a protected ref can target the machine using the automatically assigned tag. Example for machine ID 7:
+
+```yaml
+build:
+  tags: [lan-c0d3r-7]
+  image: alpine:3.22
+  script:
+    - echo "Running on my LAN machine"
+```
+
+GitLab uses **tags**, not `runs-on`. Tags include `lan-c0d3r`, `lan-c0d3r-<machine-id>`, the actual execution OS/architecture and custom tags. The gateway creates a distinct project runner and sends only the per-slot runner authentication credential over pinned SSH stdin. The native runner manager writes a private temporary `config.toml` in a fresh workspace, runs [`run-single --max-builds 1 --wait-timeout 60`](https://docs.gitlab.com/runner/commands/#gitlab-runner-run-single), and removes the workspace on normal exit; the gateway deletes that registration. An idle slot cycles after its wait timeout. Unlike GitHub JIT, the one-job limit is enforced by the GitLab Runner process, not by a one-use server credential; the registration must be deleted to invalidate its token. Jobs have a one-hour maximum timeout. Re-enabling creates new registrations, not a persistent GitLab service. Normal runner diagnostics are available through GitLab job logs; do not share native configuration or runner tokens.
+
+### GitLab Docker mode (default on Linux and macOS)
+
+The official native manager uses GitLab's [Docker executor](https://docs.gitlab.com/runner/executors/docker/), unlike the GitHub runner container. Choose a detected local Unix Docker context with a matching Linux architecture (e.g. Colima). The manager needs Docker daemon access; that permission is effectively privileged on the daemon host, so dedicate the machine or VM and do not give that account unrelated credentials. The **job and service containers** are non-privileged, with no configured host mounts, no Docker socket, disabled runner cache volumes and `no-new-privileges`. Jobs can choose their own image or default to `alpine:3.22`; they cannot use privileged Docker-in-Docker. Docker's normal filesystem isolation is not a LAN-network firewall. This allows GitLab's standard container jobs/services, not native macOS/Windows workloads.
+
+### GitLab native mode (Linux, macOS, Windows)
+
+The shell executor runs directly as the dedicated non-administrator SSH account. It is not a sandbox: trusted jobs can read or change that account's files, including its temporary runner token, so use a disposable account without unrelated secrets and only your own protected refs. Native jobs ignore the job `image` field. The gateway installs no system or user service and does not change PATH, firewall, power policy or Docker settings.
+
 ## Disable and status
 
 - **Starting:** scope verification, image preparation or registration.
 - **Idle / Running job:** GitHub reports the registered slot online and available or busy.
 - **Unknown:** the provider status check failed. It does not imply the runner stopped.
-- **Disable:** stop issuing any further JIT registrations, leaving the current registered slot alone so an in-flight job is not interrupted. GitHub has no race-free pause for a registered idle runner, so an already registered idle slot can still pick up at most one final job; the UI reports **Draining** until it exits.
-- **Revoke now:** a separate, fresh-code protected operation that revokes the exact JIT registration and stops its owned container, if applicable. It can interrupt a job. A native process may still unwind after SSH closes. The UI never silently kills a busy job on Disable.
-- **Disabled:** the gateway has no active slot manager for this machine. A gateway restart or expired token stops automatic re-arming; enter a new token to enable again. A previously registered slot may finish its single job after an abrupt gateway shutdown. Confirm its status in GitHub before changing the machine. A fixed per-machine container name or private native lock prevents starting a duplicate local runner after an interruption. If a native lock remains, verify the previous runner is gone before manually removing `github-active` from the CI folder; never remove a live lock.
+- **Disable:** stop issuing new registrations. GitLab also pauses the exact current runner via its API, allowing an accepted job to finish; an idle manager exits after its wait timeout (plus any long-poll delay). If pause fails or races with an accepted job, the current slot may still run one last job. GitHub has no race-free pause for a registered idle runner, so its already registered slot may also pick up at most one final job. The UI reports **Draining** until it exits.
+- **Revoke now:** a separate, fresh-code protected operation that revokes the exact registration and stops its owned GitHub container, if applicable. GitLab uses a native manager in both modes; revocation blocks new jobs and closes its SSH session, but cannot guarantee the immediate termination of an already accepted job or its containers. It can interrupt a job. A native process may still unwind after SSH closes. The UI never silently kills a busy job on Disable.
+- **Disabled:** the gateway has no active slot manager for this machine. A gateway restart or expired token stops automatic re-arming; enter a new token to enable again. A previously registered slot may finish its single job after an abrupt gateway shutdown. Confirm its status in GitHub before changing the machine. A fixed per-machine container name or private native lock prevents starting a duplicate local runner after an interruption. If a native lock remains, verify the previous runner is gone before manually removing `github-active` or `gitlab-active` from the CI folder; never remove a live lock. After an abrupt GitLab gateway/host failure, explicitly check and delete the orphan registration in GitLab (the offline runner token is not automatically revoked by GitLab), then remove any abandoned private `gitlab-run.*` workspace on the dedicated host. Confirm the previous provider is stopped before switching providers after a gateway restart.
 
 While the gateway is actively managing a runner, machine editing, deleting and explicitly sleeping via lan-c0d3r are blocked. OS-level power policy is not changed. The user must ensure the target stays awake during jobs. The gateway does not retain or show workflow logs or secrets. Check the workflow's logs in GitHub and the official runner diagnostics on the dedicated host. CI container and native runner setup is separate from a machine's existing agents and sessions.
 
