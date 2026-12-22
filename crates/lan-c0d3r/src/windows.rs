@@ -13,6 +13,10 @@ pub fn probe() -> RemoteCommand {
 // One complete statement per line for Windows PowerShell's stdin mode.
 pub const PROBE: &str = include_str!("windows-probe.ps1");
 
+pub fn install_helper() -> RemoteCommand {
+    RemoteCommand::windows_powershell(include_str!("windows-install-helper.ps1"))
+}
+
 pub fn launcher(caps: &Capabilities, name: &str) -> Option<RemoteCommand> {
     if caps.os != "windows" {
         return None;
@@ -32,9 +36,13 @@ pub fn launcher(caps: &Capabilities, name: &str) -> Option<RemoteCommand> {
         let available =
             caps.windows_helper && (program != "opencode" || caps.windows_opencode_helper);
         return available.then(|| {
-            RemoteCommand::program("lan-c0d3r-session.exe")
-                .flag("attach")
-                .flag(base_program(program))
+            if caps.windows_managed_helper {
+                RemoteCommand::windows_managed_helper(base_program(program))
+            } else {
+                RemoteCommand::program("lan-c0d3r-session.exe")
+                    .flag("attach")
+                    .flag(base_program(program))
+            }
         });
     }
     let cmd = RemoteCommand::program("powershell.exe")
@@ -58,6 +66,27 @@ fn base_program(program: &'static str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn managed_helper_uses_fixed_windows_path() {
+        let c = crate::detect::parse(
+            "os=windows\r\narch=AMD64\r\nwin.codex=yes\r\nwin.helper=yes\r\nwin.managed_helper=yes\r\nwin.opencode_helper=yes\r\ndone=yes\r\n",
+        ).unwrap();
+        assert!(c.windows_managed_helper);
+        let saved = launcher(&c, "cx-codex-saved").unwrap();
+        assert!(
+            saved
+                .as_str()
+                .contains(r#"%LOCALAPPDATA%\lan-c0d3r\bin\lan-c0d3r-session.exe"#)
+        );
+        assert!(saved.as_str().contains("attach codex"));
+        assert_eq!(
+            launcher(&c, "cx-codex").unwrap().as_str(),
+            "powershell.exe -NoLogo -NoProfile -Command codex"
+        );
+        // Stock cmd.exe has an 8191-character command line limit.
+        assert!(install_helper().as_str().len() < 8000);
+    }
+
     #[test]
     fn only_detected_windows_runners_can_launch() {
         let c = crate::detect::parse(

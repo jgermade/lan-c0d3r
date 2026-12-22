@@ -17,7 +17,9 @@ Zero 2 W) and serves a web UI to:
 
 Native Windows targets use OpenSSH. The user may manually run the optional
 `windows-session/` ConPTY helper (Rust `windows` dependency approved 2026-12-21).
-It exposes a local user-only pipe. The gateway never installs or starts the owner process.
+It exposes a local user-only pipe. With explicit user approval (2026-12-22), the
+gateway installs the signed, version-matched Windows helper under the SSH user's
+local app data; the helper owner is never started automatically.
 Remote target access still goes through SSH. The gateway itself has an isolated
 local PTY service (approved 2026-12-22).
 
@@ -218,15 +220,21 @@ binary.
     revision, and never create user files. Atomic replacement uses an exclusive
     temporary sibling and the OpenSSH POSIX rename extension. Machine browsing is read-only
     (approved 2026-12-20, record `2026-12-20.remote-files`);
+  - `%LOCALAPPDATA%\lan-c0d3r\bin\lan-c0d3r-session.exe` and its exclusive temporary sibling,
+    only on explicit Windows helper installation, with signature and digest verification;
   - the default session folder `~/c0d3r` on demand when starting a session in it if it
     does not exist yet.
-- **Installing tools: only tmux, only with the machine's Homebrew.** When the user asks
+- **Installing tools: only tmux and the optional Windows session helper.** When the user asks
   for it ("Install tmux with Homebrew" on the machine's card), lan-c0d3r runs
   `brew install tmux` as the machine's SSH user, with the `brew` detection found
   (`/opt/homebrew`, or `/home/linuxbrew/.linuxbrew` on Linux). Never with sudo, and it
   never installs Homebrew itself: without Homebrew, the UI shows the command to run by
   hand. Anything else to install needs asking first (user's decision, 2026-12-18,
-  record `2026-12-18.install-tmux`).
+  record `2026-12-18.install-tmux`). On Windows, an explicit Install session helper
+  request downloads the gateway version's architecture-specific EXE and authenticates
+  the Sigstore manifest and digest before transmitting it via a pinned SSH connection.
+  The script verifies again, atomically writes only the managed file in local app data,
+  and neither changes PATH nor creates a service. Nothing else is installed.
 - **Agent credentials stay on their machine**, in per-account container volumes (or the
   host's own configuration in host mode). The gateway never stores or relays them.
 - **No external resources at runtime.** The UI is served only from the embedded build:
@@ -342,7 +350,7 @@ each one needs tests.
   `fix:`, `docs:`, `chore:`, `test:`).
 - Small, focused commits, one task each.
 - Never commit `ui/dist/`, `target/` or anything in `.tmp/`.
-- Releases are built only by GitHub Actions: an archive per target, `setup.sh`,
+- Releases are built only by GitHub Actions: an archive per Linux target, x64/ARM64 Windows session helper EXEs, `setup.sh`,
   `VERSION`, `SHA256SUMS` and a Sigstore build provenance bundle. Never publish binaries built by
   hand.
 - To release: Actions → Release → Run workflow, from `main`, choosing `patch`, `minor`

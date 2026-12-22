@@ -37,13 +37,14 @@ Follow [native Windows setup](windows.md). After **Check now**, the OpenCode
 card offers **Open direct** when detected. This opens OpenCode via PowerShell
 outside containers; disconnecting ends the direct terminal connection.
 
-For the optional persistent console, rebuild the helper from a revision that
-supports OpenCode and place it on the SSH user's PATH (see the Windows guide).
+For the optional persistent console, use **Install session helper** (or **Install current helper** for older helpers) as described in the Windows guide. A manual PATH installation also works.
 From a non-elevated terminal on Windows, in the intended project folder, run:
 
 ```powershell
-lan-c0d3r-session.exe serve opencode
+& "$env:LOCALAPPDATA\lan-c0d3r\bin\lan-c0d3r-session.exe" serve opencode
 ```
+
+For a manual PATH installation, use `lan-c0d3r-session.exe serve opencode` instead.
 
 Then select **Check now** and **Attach persistent** on the OpenCode card. The
 helper keeps the console alive on Windows; it is manually started by you and

@@ -88,6 +88,7 @@ export interface ScreenInfo {
 /** What detection found on a machine. */
 export interface Capabilities {
   windows_helper?: boolean
+  windows_managed_helper?: boolean
   windows_opencode_helper?: boolean
   detected_at: number
   os: string
@@ -535,6 +536,7 @@ export function parseCapabilities(value: unknown): Capabilities | null {
     os: field(value, "os", isString, "a string"),
     os_name: text("os_name"),
     windows_helper: value.windows_helper === true,
+    windows_managed_helper: value.windows_managed_helper === true,
     windows_opencode_helper: value.windows_opencode_helper === true,
     os_version: text("os_version"),
     kernel: text("kernel"),
@@ -909,6 +911,7 @@ export interface Api {
   updateSettings(input: Partial<AppSettings>): Promise<AppSettings>
   /** Starts installing tmux with the machine's Homebrew; returns the live status and log. */
   installTmux(id: number): Promise<TmuxInstall>
+  installWindowsHelper(id: number): Promise<Enrollment>
   /** The latest tmux installation status and log for a machine, or null if none ran. */
   getTmuxInstall(id: number): Promise<TmuxInstall | null>
   rotateKey(id: number): Promise<Rotation>
@@ -1024,6 +1027,7 @@ export function createApi(rawFetch: Fetch = browserFetch): Api {
     getSettings: () => call("GET", "/api/settings", parseAppSettings),
     updateSettings: (input) => call("PUT", "/api/settings", parseAppSettings, input),
     installTmux: (id) => call("POST", `${machine(id)}/ssh/install-tmux`, parseTmuxInstall),
+    installWindowsHelper: (id) => call("POST", `${machine(id)}/ssh/install-windows-helper`, parseEnrollment),
     getTmuxInstall: (id) => call("GET", `${machine(id)}/ssh/install-tmux`, parseOptionalTmuxInstall),
     rotateKey: (id) => call("POST", `${machine(id)}/ssh/rotate`, parseRotation),
     resetKey: (id) => call("POST", `${machine(id)}/ssh/reset`, parseEnrollment),

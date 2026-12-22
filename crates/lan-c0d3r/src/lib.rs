@@ -14,6 +14,7 @@ pub mod machines;
 pub mod net;
 pub mod power;
 pub mod probe;
+pub mod release;
 pub mod remote;
 pub mod service;
 pub mod ssh;
@@ -25,3 +26,5 @@ pub mod web;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 mod windows;
+
+mod windows_helper;

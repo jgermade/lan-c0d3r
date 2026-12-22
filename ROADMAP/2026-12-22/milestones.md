@@ -1,6 +1,6 @@
 # lan-c0d3r: milestones (2026-12-21)
 
-**Native Windows targets (2026-12-21).** OpenSSH and PowerShell, read-only SFTP, native CLI launchers and an optional manually started ConPTY owner. Verify reconnection on Windows. Defer writable workspaces until the working directory and atomic replacement can be guaranteed.
+**Native Windows targets (2026-12-21).** OpenSSH and PowerShell, read-only SFTP, native CLI launchers and an optional manually started ConPTY owner. Verify reconnection on Windows. Publish signed native x64/ARM64 helper assets and install the matching helper on explicit request; the user starts the persistent runner manually. Defer writable workspaces until the working directory and atomic replacement can be guaranteed.
 
 **Remote files (2026-12-20).** Browse a machine's home through authenticated
 SFTP. Open a tmux pane's current folder in the embedded Monaco editor, with

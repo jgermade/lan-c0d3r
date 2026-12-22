@@ -113,6 +113,19 @@
   ]
   const windows = (m) => m.ssh.capabilities?.os === "windows"
   const available = (m, r) => m.status.state === "online" && (r.name === "shell" || !!m.ssh.capabilities.tools[r.name])
+  const installWindowsHelper = async (machine) => {
+    const ok = await confirmDialog({
+      title: 'Install Windows session helper?',
+      message: 'Install the signed helper matching this gateway release in the Windows SSH user’s local app data. This does not require administrator privileges or change PATH. It does not start a persistent console.',
+      confirmLabel: 'Install helper',
+    })
+    if (!ok) return
+    await track(machine, "windows-helper", async () => {
+      await api.installWindowsHelper(machine.id)
+      $emit("replace", await api.getMachine(machine.id))
+      say("Windows session helper installed. Start the desired runner on Windows to attach.")
+    })
+  }
   const missingTmux = (machine) =>
     machine.ssh.state === "ready" && !!machine.ssh.capabilities && !windows(machine) && !machine.ssh.capabilities.tools.tmux
 
@@ -431,7 +444,24 @@
           </article>
         </div>
       </section>
-      <p class="windows-note">Direct sessions end on disconnect. <span :if="selected().ssh.capabilities.windows_helper">For persistence, run lan-c0d3r-session.exe serve followed by shell, agy, claude, codex or opencode on Windows first. OpenCode requires the updated helper.</span></p>
+      <div class="windows-helper">
+        <div>
+          <strong>Persistent sessions</strong>
+          <p>Direct sessions end on disconnect. The optional helper keeps the console running on Windows.</p>
+          <p :if="selected().ssh.capabilities.windows_helper">
+            Start the desired runner on Windows first:
+            <code class="inline-code">{{ selected().ssh.capabilities.windows_managed_helper ? '&amp; "$env:LOCALAPPDATA\\lan-c0d3r\\bin\\lan-c0d3r-session.exe" serve shell' : 'lan-c0d3r-session.exe serve shell' }}</code>
+            (replace shell with agy, claude, codex or opencode).
+          </p>
+        </div>
+        <button :if="!selected().ssh.capabilities.windows_helper || !selected().ssh.capabilities.windows_opencode_helper"
+          type="button" class="btn btn-sm"
+          :disabled="cardBusy(selected()) || selected().status.state !== 'online'"
+          @click="installWindowsHelper(selected())">
+          {{ busy[selected().id] === 'windows-helper' ? 'Installing…' : selected().ssh.capabilities.windows_helper ? 'Install current helper' : 'Install session helper' }}
+        </button>
+        <span :else class="windows-helper-status">Helper detected</span>
+      </div>
     </section>
     <SessionsPanel
       :elseif="!sessionsBlocker(selected())"
@@ -479,7 +509,10 @@
   .windows-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .375rem; }
   .windows-actions .btn { flex: 1 1 auto; min-width: 0; white-space: normal; text-align: center; }
   .windows-actions small { color: var(--ink-3); }
-  .windows-note { font-size: .8125rem; margin-top: .75rem; }
+  .windows-helper { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: .75rem; margin-top: 1rem; padding: .75rem; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-subtle); }
+  .windows-helper > div { flex: 1 1 14rem; min-width: 0; }
+  .windows-helper p { font-size: .8125rem; margin: .25rem 0 0; overflow-wrap: anywhere; }
+  .windows-helper-status { color: var(--ok); font-size: .8125rem; font-weight: 600; }
   .detail {
     padding: 1.5rem;
     max-width: 62rem;
