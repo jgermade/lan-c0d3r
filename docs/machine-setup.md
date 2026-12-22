@@ -4,8 +4,12 @@ lan-c0d3r is agentless: it runs no daemon on the machines it manages, and instal
 nothing on them but tmux, with the machine's own Homebrew, when you ask (see
 [Installing tmux](#installing-tmux)). Each machine
 needs a few settings, done once by hand, so that the gateway can wake it and reach it
-over SSH. This guide covers the network, the Mac minis (macOS 26) and the Intel N100
-mini PCs (Linux).
+over SSH. The gateway itself always runs on Linux. Choose the instructions for
+an individual target's operating system:
+
+- [macOS (Mac mini)](#mac-mini-macos-26)
+- [Linux (Intel N100 mini PC)](#intel-n100-mini-pc-linux)
+- [Windows 11 (experimental)](#windows-11-experimental)
 
 Later milestones add to it: container runtimes in M4 and M7.
 
@@ -33,6 +37,10 @@ change the rest of the machine.
 - **macOS**: System Settings › Users & Groups › Add User, as a *Standard* user (for
   example `coder`).
 - **Linux**: `sudo adduser coder`, and do not add it to the `sudo` group.
+- **Windows**: Settings › Accounts › Other users › Add account. Choose a local
+  account ("I don't have this person's sign-in information", then "Add a user
+  without a Microsoft account"); keep its account type Standard User, for example
+  `coder`, and sign into it once to create its profile.
 
 This is the user you give lan-c0d3r as the machine's SSH user.
 
@@ -168,6 +176,78 @@ card powered and the operating system arms it before shutting down.
    boards only support a light suspend (`cat /sys/power/mem_sleep` shows `[s2idle]`)
    that the network card does not wake from. Shutting down and waking still works.
 
+## Windows 11 (experimental)
+
+Windows is a native SSH target, not a gateway. Microsoft OpenSSH Server, its SFTP
+subsystem and Windows PowerShell are required. Leave the SSH server's default
+command shell at the stock Windows command shell (`cmd.exe`). Direct sessions
+need neither WSL, tmux nor an extra lan-c0d3r helper.
+
+1. **Enable OpenSSH Server.** On the PC, run PowerShell as an administrator (only
+   for this installation, not for the SSH sessions):
+
+   ```powershell
+   Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0
+   Start-Service sshd
+   Set-Service -Name sshd -StartupType Automatic
+   Get-NetFirewallRule -Name OpenSSH-Server-In-TCP
+   ```
+
+   If OpenSSH Server is already installed, skip the first command. Check that the
+   firewall rule is enabled and allows TCP port 22 from the gateway on your LAN.
+   Do not forward this port on your router. See the [Microsoft OpenSSH Server
+   guide](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse)
+   if installation or the firewall check fails.
+
+2. **Register the PC in lan-c0d3r.** Find its LAN IPv4 address with `ipconfig`.
+   Use that address, a name for the machine, SSH port `22`, and the local
+   non-administrator username from [A dedicated user on each machine](#a-dedicated-user-on-each-machine).
+   Open **Set up SSH**; select **Windows OpenSSH** if it is not already selected.
+   Copy the entire restricted public key line displayed by lan-c0d3r.
+
+3. **Authorize the gateway's key.** Switch to the dedicated Windows user.
+   Open PowerShell without administrator permissions and create its SSH directory:
+
+   ```powershell
+   New-Item -ItemType Directory -Force "$env:USERPROFILE\.ssh"
+   notepad "$env:USERPROFILE\.ssh\authorized_keys"
+   ```
+
+   Append the copied line on its own line (if Notepad asks to create the file,
+   say yes). Preserve existing keys and every restriction on the new line.
+   Save the file as UTF-8 without a BOM and without a `.txt` extension.
+   Keep the file private to the dedicated account (plus the system and administrators);
+   do not grant other users write access or use the shared administrators key file.
+   See [Microsoft's key-based authentication guide](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_keymanagement)
+   for Windows-specific key-file permissions.
+
+4. **Verify and pin the PC's host key.** Select **Fetch host key** in the SSH
+   panel. In PowerShell on the PC (not in an unverified remote session), run:
+
+   ```powershell
+   ssh-keygen.exe -lf "$env:ProgramData\ssh\ssh_host_ed25519_key.pub"
+   ```
+
+   If `ssh-keygen.exe` is missing, install the OpenSSH Client optional feature.
+   If the `SHA256:…` fingerprint matches exactly, select **It matches — pin it**.
+   Then select **Test connection** (or **Test & detect again**).
+   **Check now** on the machine updates discovery after installing tools.
+
+5. **Open a session.** Use **Open direct** on a detected shell or agent card.
+   Install and configure any CLI manually on the PC as the SSH user and ensure it
+   is on that user's PATH. Direct sessions run on the Windows host, outside
+   containers, and end when the connection closes. For a manually started,
+   reconnectable console, see the [optional Windows session helper](windows.md#optional-persistence).
+   The gateway never installs or starts it.
+
+**Other Windows limitations:** key rotation and removal are manual. **Files** can
+browse the user's home read-only via SFTP, but writable session workspaces are
+currently available only on tmux targets. A remote screen needs a compatible VNC
+server reachable at `127.0.0.1:5900` on the PC; RDP is detected only. Wake-on-LAN
+depends on the firmware and wired network adapter, so test waking from the chosen
+power state before relying on it. If it is unavailable, the setup works with
+manual power as well.
+
 ## Adding a machine to lan-c0d3r
 
 Give it a name, its address, the dedicated SSH user and, if SSH listens elsewhere, the
@@ -181,6 +261,10 @@ broadcast address (such as `192.168.1.255`) under "Wake-on-LAN delivery".
 
 ### Setting up SSH access
 
+These steps are for macOS and Linux. For Windows, follow the
+[Windows-specific SSH instructions](#windows-11-experimental), including the manual
+key management and the Windows host-key path.
+
 lan-c0d3r gets into a machine with an SSH key of its own, one per machine, made when
 the machine is added. Its private half never leaves the gateway. Select "Set up SSH" on
 the machine and follow the three steps:
@@ -191,11 +275,12 @@ the machine and follow the three steps:
    does nothing if the line is already there. The line looks like this:
 
    ```text
-   from="192.168.1.2",restrict,pty ssh-ed25519 AAAA… lan-c0d3r:3f9a1c0b7d2e:1
+   from="192.168.1.2",restrict,pty,port-forwarding,permitopen="127.0.0.1:5900" ssh-ed25519 AAAA… lan-c0d3r:3f9a1c0b7d2e:1
    ```
 
    `from=` makes the key useless from anywhere but the gateway's address, and
-   `restrict,pty` allows commands and a terminal but no forwarding. The comment at the
+   the remaining options permit a terminal and forwarding only to the local VNC
+   server at `127.0.0.1:5900`. The comment at the
    end marks the line as this gateway's, for this machine: lan-c0d3r edits only lines
    with its own comment or key, never yours.
 
@@ -236,7 +321,7 @@ Later:
 
 ### Installing tmux
 
-Sessions need tmux. When detection finds no tmux, the machine's card says so:
+Persistent macOS and Linux sessions need tmux. Windows direct sessions do not. When detection finds no tmux, the machine's card says so:
 
 - **With Homebrew on the machine** (macOS, or [Homebrew on Linux](https://docs.brew.sh/Homebrew-on-Linux)),
   "Install tmux with Homebrew" runs `brew install tmux` over SSH, as the machine's SSH
@@ -254,7 +339,8 @@ to SSH commands.
 
 ### Terminal sessions
 
-With SSH set up and tmux found, select "Sessions" on the machine. Each session is a
+For native Windows sessions, see [Windows 11](#windows-11-experimental). On macOS
+and Linux, with SSH set up and tmux found, select "Sessions" on the machine. Each session is a
 tmux session of the machine's user, running that user's login shell (or an agent: see
 [Agent sessions](#agent-sessions)). "Start and open"
 starts one and opens it in a terminal tab in the browser; "Open" attaches to one that

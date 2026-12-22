@@ -13,6 +13,11 @@ cmp "$tmp/favicon.svg" "$root/ui/public/favicon.svg"
 grep -Fq 'v0.0.14' "$tmp/index.html"
 grep -Fq 'releases/tag/v0.0.14' "$tmp/index.html"
 grep -Fq 'https://jgermade.github.io/lan-c0d3r/setup.sh | sh' "$tmp/index.html"
+# Documentation entry points must include a native Windows setup path.
+grep -Fq 'https://github.com/jgermade/lan-c0d3r/blob/main/docs/machine-setup.md"' "$tmp/index.html"
+grep -Fq 'https://github.com/jgermade/lan-c0d3r/blob/main/docs/machine-setup.md#windows-11-experimental' "$tmp/index.html"
+grep -Fq '## Windows 11 (experimental)' "$root/docs/machine-setup.md"
+grep -Fq '(machine-setup.md#windows-11-experimental)' "$root/docs/windows.md"
 if grep -Fq '__RELEASE_VERSION__' "$tmp/index.html"; then
     echo "Unresolved release version" >&2
     exit 1

@@ -1,25 +1,9 @@
 # Native Windows targets (experimental)
 
-The gateway still runs on Linux. Use a standard local Windows account on Windows
-11 with Microsoft OpenSSH Server, SFTP and Windows PowerShell available. Use
-the stock command shell for SSH. No WSL, tmux or helper is needed for direct
-sessions.
-
-1. Add the PC's LAN address, SSH port and local username. In SSH setup select
-   **Windows OpenSSH** if the banner did not select it automatically.
-2. On the PC append the displayed public key line to the user's
-   `%USERPROFILE%\.ssh\authorized_keys` (UTF-8 without BOM). Keep the
-   restrictions and private file permissions. Do not use the shared
-   administrators key file. Verify the ED25519 fingerprint locally before
-   pinning. Rotation and removal of the Windows key line are manual.
-3. Test the connection. **Check now** refreshes discovery. **Open direct**
-   starts PowerShell or a detected CLI on the machine, in the SSH account,
-   outside containers. Closing the connection ends a direct session. CLIs
-   must be on the SSH user's PATH and independently configured on the PC.
-4. **Files** browses the home folder read-only via SFTP. Editing a session
-   directory requires verified pane paths and atomic saves, currently only
-   available on tmux targets. For screen access use a compatible VNC server
-   reachable on 127.0.0.1:5900. RDP is detected only.
+For installing Microsoft OpenSSH Server, registering the PC, setting up its SSH
+key, verifying the host fingerprint and opening direct sessions, see the
+[Windows 11 setup in the machine guide](machine-setup.md#windows-11-experimental).
+The gateway runs on Linux. Windows targets need no WSL or tmux for direct sessions.
 
 ## Optional persistence
 
