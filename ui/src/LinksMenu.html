@@ -3,6 +3,7 @@
   // machine `machine`, its id), such as an agent's sign-in link.
   // Uses the native Popover API (`popover="auto"`) for top-layer rendering,
   // Esc handling, and light dismiss, anchored via CSS anchor positioning.
+  const { isConnectionMessage } = await import("./api")
   const { copyText } = await import("./clipboard")
   const { linkView } = await import("./links")
 
@@ -14,7 +15,7 @@
   let copyFailed = ""
 
   const load = async () => {
-    if (disabled) return
+    if (disabled || busy) return
     busy = true
     error = ""
     try {
@@ -26,6 +27,8 @@
       busy = false
     }
   }
+
+  $: if (!disabled && !api.connectionLost() && isConnectionMessage(error) && $self(".lc-popover")?.matches(":popover-open")) load()
 
   const onToggle = (event) => {
     if (event.newState === "open") {
@@ -67,8 +70,8 @@
       <span>Links in <strong>{{ session }}</strong></span>
       <button type="button" class="refresh" :disabled="busy || disabled" @click="load()">{{ busy ? "Looking…" : "Refresh" }}</button>
     </div>
-    <p :if="error" class="bad" role="alert">{{ error }}</p>
-    <p :elseif="!busy && !links.length" class="muted">No links on the screen or in its recent lines.</p>
+    <p :if="error && !isConnectionMessage(error)" class="bad" role="alert">{{ error }}</p>
+    <p :elseif="!busy && !error && !links.length" class="muted">No links on the screen or in its recent lines.</p>
     <ul :if="links.length">
       <li :each="link in links" :key="link">
         <div class="row">

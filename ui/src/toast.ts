@@ -7,6 +7,8 @@ export type ToastTone = "ok" | "error"
 export interface ToastOptions {
   tone?: ToastTone
   duration?: number
+  key?: string
+  persistent?: boolean
 }
 
 const MAX_TOASTS = 4
@@ -52,7 +54,7 @@ function dismissToast(toast: HTMLDivElement): void {
 }
 
 /** Shows a temporary floating toast notification. */
-export function showToast(message: string, { tone = "ok", duration }: ToastOptions = {}): void {
+export function showToast(message: string, { tone = "ok", duration, key, persistent = false }: ToastOptions = {}): void {
   const text = message.trim()
   if (!text) return
   const host = ensureStack()
@@ -63,14 +65,21 @@ export function showToast(message: string, { tone = "ok", duration }: ToastOptio
       // Ignore.
     }
   }
+  if (key) {
+    for (const previous of Array.from(host.children)) {
+      if ((previous as HTMLElement).dataset.key === key) previous.remove()
+    }
+  }
   while (host.childElementCount >= MAX_TOASTS) {
-    const oldest = host.firstElementChild as HTMLDivElement | null
+    const oldest = host.querySelector<HTMLDivElement>(".lc-toast:not([data-persistent])")
     if (!oldest) break
     oldest.remove()
   }
 
   const toast = document.createElement("div")
   toast.className = tone === "error" ? "lc-toast error" : "lc-toast"
+  if (key) toast.dataset.key = key
+  if (persistent) toast.dataset.persistent = "1"
   toast.setAttribute("role", tone === "error" ? "alert" : "status")
 
   const dot = document.createElement("span")
@@ -88,8 +97,10 @@ export function showToast(message: string, { tone = "ok", duration }: ToastOptio
   close.textContent = "×"
   close.addEventListener("click", () => dismissToast(toast))
 
-  toast.append(dot, body, close)
+  toast.append(dot, body)
+  if (!persistent) toast.append(close)
   host.append(toast)
+  if (persistent) return
 
   const delay = duration ?? (tone === "error" ? 6000 : 4000)
   let remaining = delay
@@ -98,7 +109,7 @@ export function showToast(message: string, { tone = "ok", duration }: ToastOptio
 
   const schedule = () => {
     startedAt = Date.now()
-    timer = setTimeout(() => dismissToast(toast), remaining)
+    if (toast.isConnected) timer = setTimeout(() => dismissToast(toast), remaining)
   }
   const pause = () => {
     if (timer !== undefined) {
@@ -112,4 +123,14 @@ export function showToast(message: string, { tone = "ok", duration }: ToastOptio
   toast.addEventListener("focusin", pause)
   toast.addEventListener("focusout", schedule)
   schedule()
+}
+
+/** One shared notification across all pages; recovery replaces the outage. */
+export function showConnectionToast(connected: boolean): void {
+  showToast(connected ? "Connection restored" : "Connection lost. Reconnecting…", {
+    key: "gateway-connection",
+    tone: connected ? "ok" : "error",
+    persistent: !connected,
+    duration: 4000,
+  })
 }

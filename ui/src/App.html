@@ -11,7 +11,7 @@
   const SettingsPage = await import("./SettingsPage.html")
   const Terminal = await import("./Terminal.html")
   const ToolIcon = await import("./ToolIcon.html")
-  const { LOCAL_HOST_ID } = await import("./api")
+  const { LOCAL_HOST_ID, CONNECTION_ERROR } = await import("./api")
   const { showToast } = await import("./toast")
   const { machineColor, platformLabel, statusView, wakeBlocker } = await import("./machines")
   const { DEVICES_HREF, SETTINGS_HREF, TUNNEL_HREF, UPDATES_HREF, directHref, parseRoute, screenHref, sessionsHref, terminalHref } = await import("./routes")
@@ -131,7 +131,8 @@
         const recovering = disconnected()
         machines = list
         loaded = true
-        loadError = ""
+        // An older successful read cannot re-verify the list after a newer loss.
+        if (!api.connectionLost()) loadError = ""
         now = Date.now() / 1000
         if (recovering && !version) loadHealth()
         if (!selectedId || !list.some((m) => m.id === selectedId)) {
@@ -145,7 +146,7 @@
           editing = list.find((m) => m.id === editing.id) ?? editing
         }
         retitle()
-        refreshReadySessions(list, { force: recovering })
+        if (!disconnected()) refreshReadySessions(list, { force: recovering })
       })
       .catch((error) => {
         // A failed gateway read says nothing about the remote machines. Preserve
@@ -156,6 +157,17 @@
       .finally(() => { machineRefresh = null }))
     return machineRefresh
   }
+
+  $destroyed(api.onConnectionChange(connected => {
+    if (!connected) {
+      loadError = CONNECTION_ERROR
+      now = Date.now() / 1000
+    } else {
+      // The next successful machine read re-verifies status, not merely a
+      // successful health request. An in-flight poll still owns its result.
+      refreshMachines()
+    }
+  }))
 
   let waking = {}
   const wakeFromTerminal = async (id) => {

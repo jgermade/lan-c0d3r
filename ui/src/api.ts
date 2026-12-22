@@ -332,6 +332,13 @@ export class ApiError extends Error {
   }
 }
 
+/** Transport errors are reported once by the application-wide connection toast.
+ * A write may have reached the gateway before the response was lost. */
+export const CONNECTION_ERROR = "the server is unreachable"
+export const UNCONFIRMED_REQUEST = "Request not confirmed. Check its result before retrying."
+export const isConnectionError = (error: unknown): boolean => error instanceof ApiError && error.status === 0
+export const isConnectionMessage = (message: string): boolean => message === CONNECTION_ERROR
+
 /** The codes that mean this browser must sign in (or set lan-c0d3r up) again. */
 export const SIGNED_OUT_CODES: readonly string[] = ["signed_out", "setup_required"]
 
@@ -860,12 +867,14 @@ async function send<T>(
     init.body = JSON.stringify(body)
   }
   let response: Response
+  let text: string
+  const unavailable = () => new ApiError(0, method === "GET" || method === "HEAD" ? CONNECTION_ERROR : UNCONFIRMED_REQUEST)
   try {
     response = await fetchFn(path, init)
+    text = await response.text()
   } catch {
-    throw new ApiError(0, "the server is unreachable")
+    throw unavailable()
   }
-  const text = await response.text()
   let payload: unknown = null
   if (text) {
     try {
@@ -875,6 +884,8 @@ async function send<T>(
     }
   }
   if (!response.ok) {
+    // A proxy error page is not evidence that the lan-c0d3r gateway answered.
+    if ([502, 503, 504].includes(response.status) && payload === null) throw unavailable()
     const error = errorFrom(response.status, payload)
     if (response.status === 401 && error.code !== null && SIGNED_OUT_CODES.includes(error.code)) signedOut()
     throw error
@@ -1010,6 +1021,8 @@ export interface Api {
   discardTunnelKey(): Promise<TunnelView>
   /** Called when a request finds this browser signed out (or lan-c0d3r not set up). */
   onSignedOut(listener: () => void): () => void
+  onConnectionChange(listener: (connected: boolean) => void): () => void
+  connectionLost(): boolean
 }
 
 const device = (value: unknown) => {
@@ -1022,9 +1035,33 @@ export function createApi(rawFetch: Fetch = browserFetch): Api {
   const signedOut = () => {
     for (const listener of listeners) listener()
   }
-  // Every request reports finding this browser signed out.
-  const call = <T>(method: string, path: string, parse: (value: unknown) => T, body?: unknown) =>
-    send(rawFetch, method, path, parse, body, signedOut)
+  const connectionListeners = new Set<(connected: boolean) => void>()
+  let connected = true
+  let requestId = 0
+  let recoveryAfter = 0
+  const report = (next: boolean, id: number) => {
+    // A response from a request already in flight before a loss may be stale.
+    // Wait for a new request to succeed before announcing recovery.
+    if (!next) recoveryAfter = requestId
+    else if (id <= recoveryAfter) return
+    if (connected === next) return
+    connected = next
+    for (const listener of connectionListeners) listener(next)
+  }
+  const call = async <T>(method: string, path: string, parse: (value: unknown) => T, body?: unknown) => {
+    const id = ++requestId
+    try {
+      const result = await send(rawFetch, method, path, parse, body, signedOut)
+      report(true, id)
+      return result
+    } catch (error) {
+      if (isConnectionError(error)) report(false, id)
+      // Authentication and application errors still prove the gateway answered,
+      // but an unrecognized proxy response does not.
+      else if (error instanceof ApiError && error.code !== null) report(true, id)
+      throw error
+    }
+  }
   const machine = (id: number) => `/api/machines/${encodeURIComponent(String(id))}`
   const session = (id: number, name: string) => `${machine(id)}/sessions/${encodeURIComponent(name)}`
   const profile = (id: number) => `/api/profiles/${encodeURIComponent(String(id))}`
@@ -1114,6 +1151,11 @@ export function createApi(rawFetch: Fetch = browserFetch): Api {
     newTunnelKey: () => call("POST", "/api/tunnel/key/next", parseTunnelView),
     tryTunnelKey: () => call("POST", "/api/tunnel/key/next/try", parseTunnelView),
     discardTunnelKey: () => call("DELETE", "/api/tunnel/key/next", parseTunnelView),
+    onConnectionChange: (listener) => {
+      connectionListeners.add(listener)
+      return () => { connectionListeners.delete(listener) }
+    },
+    connectionLost: () => !connected,
     onSignedOut: (listener) => {
       listeners.add(listener)
       return () => listeners.delete(listener)

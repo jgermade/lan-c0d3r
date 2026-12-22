@@ -1,4 +1,5 @@
 <script :setup="{ api }">
+  const { isConnectionMessage } = await import("./api")
   const App = await import("./App.html")
   const SetupPage = await import("./SetupPage.html")
   const SignInPage = await import("./SignInPage.html")
@@ -25,6 +26,9 @@
   }
   refresh()
   $destroyed(api.onSignedOut(refresh))
+  $destroyed(api.onConnectionChange(connected => {
+    if (connected && (!auth || isConnectionMessage(loadError))) refresh()
+  }))
 
   const signedIn = () => auth && (auth.state === "signed_in" || auth.state === "open")
 </script>
@@ -35,9 +39,9 @@
       <rect width="32" height="32" rx="7" fill="#181e29" />
       <path d="M8.5 11l6 5-6 5M16.5 22h7" fill="none" stroke="#a3e635" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
     </svg>
-    <p :if="loadError" class="notice error" role="alert">Could not reach the gateway: {{ loadError }}</p>
+    <p :if="loadError && !isConnectionMessage(loadError)" class="notice error" role="alert">Could not reach the gateway: {{ loadError }}</p>
     <button :if="loadError" type="button" class="btn btn-primary" @click="refresh">Try again</button>
-    <p :else class="muted">Connecting to lan-c0d3r…</p>
+    <p :if="!loadError || isConnectionMessage(loadError)" class="muted">Connecting to lan-c0d3r…</p>
   </div>
 </div>
 <SetupPage :elseif="auth.state === 'setup'" :api :auth :token @done="refresh" />

@@ -1,4 +1,5 @@
 <script :setup="{ api, machine, initial = null }">
+  const { isConnectionMessage } = await import("./api")
   const { copyText } = await import("./clipboard")
   const { installStateView } = await import("./machines")
 
@@ -125,7 +126,7 @@
   <pre :if="install" class="code-well output" :class.waiting="!install.log" aria-live="off">{{ outputText() }}</pre>
 
   <p :if="install?.error" class="notice error err" role="alert">{{ install.error }}</p>
-  <p :if="loadError" class="notice error err" role="alert">Could not load the installation log: {{ loadError }}</p>
+  <p :if="loadError && !isConnectionMessage(loadError)" class="notice error err" role="alert">Could not load the installation log: {{ loadError }}</p>
 </section>
 
 <style scoped>

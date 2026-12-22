@@ -201,3 +201,70 @@ it("reports Forgejo and passes a private repository scope",async()=>{
   await api.enableCiRunner(7,{config,token:"fake_token_only",code:"123456",trusted_workflows:true})
   expect(JSON.parse(seen[0]).config).toEqual(config)
 })
+
+describe("gateway connection notification", () => {
+  it("reports one outage across requests and one verified recovery, not normal startup or SSH errors", async () => {
+    let down = false
+    const api = createApi(async (path) => {
+      if (down) throw new TypeError("fetch failed")
+      if (path.endsWith("/health")) return jsonResponse({status: "ok", version: "0.0.20"})
+      if (path.endsWith("/machines")) return jsonResponse([])
+      return jsonResponse({error: "SSH refused", code: "key_refused"}, 409)
+    })
+    const events: boolean[] = []
+    const unsubscribe = api.onConnectionChange(value => events.push(value))
+    await api.health()
+    expect(events).toEqual([])
+    down = true
+    await expect(api.listMachines()).rejects.toMatchObject({status: 0})
+    await expect(api.health()).rejects.toMatchObject({status: 0})
+    expect(api.connectionLost()).toBe(true)
+    expect(events).toEqual([false])
+    down = false
+    await api.health()
+    await api.listMachines()
+    await expect(api.getSsh(1)).rejects.toMatchObject({code: "key_refused"})
+    expect(api.connectionLost()).toBe(false)
+    expect(events).toEqual([false, true])
+    unsubscribe()
+    down = true
+    await expect(api.health()).rejects.toMatchObject({status: 0})
+    expect(events).toEqual([false, true])
+  })
+
+  it("does not restore connection on an older in-flight response", async () => {
+    let finish!: (response: Response) => void
+    let requests = 0
+    const api = createApi(async () => {
+      if (++requests === 1) return new Promise<Response>(resolve => { finish = resolve })
+      if (requests === 2) throw new TypeError("offline")
+      return jsonResponse({status: "ok", version: "0.0.20"})
+    })
+    const events: boolean[] = []
+    api.onConnectionChange(value => events.push(value))
+    const old = api.health()
+    await expect(api.health()).rejects.toMatchObject({status: 0})
+    finish(jsonResponse({status: "ok", version: "0.0.20"}))
+    await old
+    expect(events).toEqual([false])
+    await api.health()
+    expect(events).toEqual([false, true])
+  })
+
+  it("does not retry mutations and treats a broken response body or proxy error as a loss", async () => {
+    const seen: string[] = []
+    const api = createApi(async (path, init) => {
+      seen.push(init?.method ?? "GET")
+      if (path.endsWith("/wake")) throw new TypeError("offline after send")
+      if (path.endsWith("/health")) return new Response("Bad gateway", {status: 502})
+      return new Response(new ReadableStream({start(controller) { controller.error(new TypeError("stream lost")) }}))
+    })
+    const events: boolean[] = []
+    api.onConnectionChange(value => events.push(value))
+    await expect(api.wakeMachine(1)).rejects.toMatchObject({status: 0, message: "Request not confirmed. Check its result before retrying."})
+    await expect(api.health()).rejects.toMatchObject({status: 0})
+    await expect(api.listMachines()).rejects.toMatchObject({status: 0})
+    expect(events).toEqual([false])
+    expect(seen).toEqual(["POST", "GET", "GET"])
+  })
+})

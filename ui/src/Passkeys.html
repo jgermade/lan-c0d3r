@@ -1,4 +1,5 @@
 <script :setup="{ api, skew = 0 }">
+  const { isConnectionMessage } = await import("./api")
   const CodeForm = await import("./CodeForm.html")
   const { browserProblem, registerPasskey, assertPasskey } = await import("./passkeys")
   const currentOrigin = window.location.origin
@@ -9,6 +10,8 @@
   let error = ""
   let editing = false
   const load = async () => {
+    loading = true
+    error = ""
     try {
       const status = await api.passkeyStatus()
       origin = status.origin
@@ -20,6 +23,9 @@
     }
   }
   load()
+  $destroyed(api.onConnectionChange(connected => {
+    if (connected && isConnectionMessage(error)) load()
+  }))
   const submit = async (code) => {
     if (origin) {
       const options = await api.beginRemoval(code)
@@ -37,8 +43,8 @@
   <h2>Passkey</h2>
   <p>Require biometric verification, a PIN or a security key each time someone opens the host terminal.</p>
   <p :if="loading">Checking registration…</p>
-  <p :elseif="error" role="alert">{{ error }}</p>
-  <div :else>
+  <p :elseif="error && !isConnectionMessage(error)" role="alert">{{ error }}</p>
+  <div :elseif="!error">
     <p :if="origin">Registered for <strong>{{ origin }}</strong>. Removing this passkey requires your authenticator code and the passkey.</p>
     <p :else>After registration, open the host terminal from <strong>{{ currentOrigin }}</strong>. Keep a backup through your passkey provider.</p>
     <p :if="origin && origin !== currentOrigin">Open {{ origin }} to manage the passkey.</p>
