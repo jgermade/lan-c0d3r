@@ -8,7 +8,6 @@
   let origin = null
   let error = ""
   let editing = false
-  let email = ""
   const load = async () => {
     try {
       const status = await api.passkeyStatus()
@@ -26,12 +25,9 @@
       const options = await api.beginRemoval(code)
       await api.finishRemoval(await assertPasskey(options.publicKey))
     } else {
-      if (!$self("input[type=email]").reportValidity()) throw new Error("Enter a valid email address.")
-      const labelEmail = email.trim()
       const options = await api.beginPasskey(code)
-      await api.finishPasskey(await registerPasskey(options.publicKey, labelEmail))
+      await api.finishPasskey(await registerPasskey(options.publicKey))
     }
-    email = ""
     editing = false
     await load()
   }
@@ -49,19 +45,13 @@
     <p :elseif="problem">{{ problem }}</p>
     <p :elseif="!signedIn">Sign in with a device to manage passkeys. If needed, enable TOTP for this tunnel first.</p>
     <div :elseif="editing">
-      <label :if="!origin" class="field">
-        <span class="label">Email for the passkey label</span>
-        <input type="email" class="field-input" required maxlength="254" autocomplete="email"
-          placeholder="you@example.com" :value="email" @input="email = $event.target.value" />
-        <small>Saved in your passkey manager as <code>c0d3r:{{ email.trim() || "you@example.com" }}</code></small>
-      </label>
+      <p :if="!origin">Your passkey manager will use the gateway's hostname as the label.</p>
       <CodeForm :skew :submit :cancel="() => editing = false" :button="origin ? 'Verify and remove' : 'Create passkey'" />
     </div>
     <button :else type="button" class="btn" @click="editing = true">{{ origin ? "Remove passkey" : "Register passkey" }}</button>
   </div>
 </section>
 <style scoped>
-  .field { margin-bottom: 1rem; }
   section { max-width: 34rem; overflow-wrap: anywhere; }
   h2 { font-size: 1.1rem; margin: 0; }
   p { color: var(--ink-2); line-height: 1.5; font-size: .9rem; }
