@@ -897,7 +897,7 @@
       <div :elseif="active === DEVICES" class="stage-scroll pad">
         <DevicesPage :api :skew @signedout="$emit('signedout')" />
       </div>
-      <div :elseif="active === SETTINGS || active === TUNNEL || active === SECURITY || active === UPDATES || active === INTEGRATIONS" class="stage-scroll pad">
+      <div :elseif="active === SETTINGS || active === TUNNEL || active === SECURITY || active === UPDATES || active === INTEGRATIONS" class="settings-stage">
         <SettingsPage
           :theme
           @cycle-theme="cycleTheme"
@@ -1532,6 +1532,7 @@
     min-height: 0;
     overflow-y: auto;
   }
+  .settings-stage {display:flex;flex:1;min-width:0;min-height:0;overflow:hidden;}
   .stage-scroll.pad {
     padding: 1.5rem;
   }

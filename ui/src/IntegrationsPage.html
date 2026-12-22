@@ -1,5 +1,7 @@
-<script :setup="{ api, skew = 0 }">
-  const CodeModal = await import("./CodeModal.html")
+<script :setup="{ api, skew = 0, requestStep }">
+  const CodeForm = await import("./CodeForm.html")
+  const SubModal = await import("./SubModal.html")
+  const { wireLightDismiss } = await import("./dialog")
   const { showToast } = await import("./toast")
   const { continueIntegration } = await import("./integrations")
   const providers = [
@@ -10,7 +12,6 @@
   ]
   let connections = []
   let editing = null
-  let disconnecting = null
   let busy = false
   let error = ""
   let instance = ""
@@ -19,6 +20,7 @@
   let confirm = false
   let publicApp = false
   let audience = ""
+  let dialog = null
   let completing = false
   const connected = (id) => connections.find(c=>c.provider===id)
   const callback = window.location.origin + "/ci-integration-callback"
@@ -28,27 +30,86 @@
   }
   load()
   if (api.onConnectionChange) $destroyed(api.onConnectionChange(connected=>{if(connected)load()}))
-  const choose = p => { editing=p; instance=connected(p.id)?.instance || ""; clientId=""; secret=""; error="";publicApp=false }
-  const cancel = () => { if (!busy) {editing=null;secret="";clientId="";confirm=false} }
-  const start = () => { if(editing.id==="github" || (editing.id==="forgejo" && instance.trim()) || (clientId.trim() && secret.trim() && (editing.id!=="gitea" || instance.trim()))) confirm=true }
+  const clearEditor = () => {
+    editing=null; confirm=false; completing=false
+    instance=""; clientId=""; secret=""; publicApp=false; audience=""
+  }
+  const choose = async p => {
+    if (busy || editing) return
+    clearEditor()
+    editing=p; instance=connected(p.id)?.instance || ""; error=""
+    completing=p.id==="forgejo" && !!connected(p.id)?.issuer && !connected(p.id)?.connected
+    await $tick()
+    if (editing && dialog?.isConnected && !dialog.open) dialog.showModal()
+  }
+  const closeEditor = () => {
+    clearEditor()
+    if (dialog?.open) dialog.close()
+  }
+  const cancel = () => { if (!busy) closeEditor() }
+  const onClose = () => { if (!dialog?.open) clearEditor() }
+  const closeStep = async () => {
+    if (busy) return
+    confirm=false
+    secret=""
+    await $tick()
+    if (editing && dialog?.open && !confirm) ($self('.integration-form input[type=password]') ?? $self('.integration-form button[type=submit]'))?.focus()
+  }
+  const onCancel = event => {
+    if (busy || confirm) event.preventDefault()
+    if (confirm && !busy) closeStep()
+  }
+  const start = () => {
+    if (!editing || busy || confirm) return
+    if (completing ? audience.trim() : editing.id==="github" || (editing.id==="forgejo" && instance.trim()) || (clientId.trim() && secret.trim() && (editing.id!=="gitea" || instance.trim()))) confirm=true
+  }
   const submit = async code => {
+    if (!editing || !confirm || busy) return
     const target=editing.id
     busy=true
     try {
-      const result=await api.startIntegration({provider:target, ...(target==="github"?{public_app:publicApp}:target==="forgejo"?{instance:instance.trim()}:{client_id:clientId.trim(),client_secret:secret.trim(),...(target==="gitea"?{instance:instance.trim()}:{})}),code})
-      secret="";clientId="";
-      if(result.forgejo_setup){ editing=null; await load() } else continueIntegration(result)
-    } finally {busy=false}
+      if (completing) {
+        await api.completeForgejo(audience.trim(),code)
+        closeEditor()
+        showToast("Forgejo authorized integration connected.")
+        await load()
+      } else {
+        const result=await api.startIntegration({provider:target, ...(target==="github"?{public_app:publicApp}:target==="forgejo"?{instance:instance.trim()}:{client_id:clientId.trim(),client_secret:secret.trim(),...(target==="gitea"?{instance:instance.trim()}:{})}),code})
+        secret="";clientId=""
+        if (result.forgejo_setup) {
+          await load()
+          if (connected(target)?.issuer) {
+            completing=true; confirm=false
+
+          } else closeEditor()
+        } else {
+          continueIntegration(result)
+          closeEditor()
+          if (result.connected) await load()
+        }
+      }
+    } finally {
+      busy=false
+      if (editing && completing && !confirm) {
+        await $tick()
+        $self('.integration-form input')?.focus()
+      }
+    }
   }
-  const complete = async code => {
-    await api.completeForgejo(audience.trim(),code)
-    audience="";completing=false;showToast("Forgejo authorized integration connected.");await load()
-  }
-  const remove = async code => {
-    await api.disconnectIntegration(disconnecting.id,code)
-    showToast("Application disconnected. Revoke its access on the provider if no longer used.")
-    disconnecting=null;await load()
-  }
+  const remove = p => requestStep({
+    title:"Disconnect application",
+    message:"Drain active runners first. This deletes the stored gateway credentials; revoke the grant on the provider as well.",
+    button:"Disconnect",
+    submit:async code => {
+      await api.disconnectIntegration(p.id,code)
+      showToast("Application disconnected. Revoke its access on the provider if no longer used.")
+      await load()
+    }
+  })
+  await $mounted()
+  dialog=$self('.integration-dialog')
+  const cleanup=dialog ? wireLightDismiss(dialog,()=>!busy && !confirm) : null
+  $destroyed(()=>{cleanup?.();clearEditor();if(dialog?.open)dialog.close()})
 </script>
 
 <section class="integrations">
@@ -65,21 +126,32 @@
     </div>
     <div class="actions">
       <button :if="(!connected(p.id)?.connected && !connected(p.id)?.issuer) || p.id==='github' " type="button" class="btn" :disabled="busy" @click="choose(p)">{{connected(p.id)?.connected ? "Install / manage repositories" : "Connect application"}}</button>
-      <button  :if="connected(p.id)?.connected || connected(p.id)?.prepared || connected(p.id)?.issuer" type="button" class="btn btn-ghost btn-danger" @click="disconnecting=p">Disconnect</button>
+      <button  :if="connected(p.id)?.connected || connected(p.id)?.prepared || connected(p.id)?.issuer" type="button" class="btn btn-ghost btn-danger" @click="remove(p)">Disconnect</button>
       <span class="muted">Manual token available on machines</span>
     </div>
-    <div :if="p.id==='forgejo' && connected(p.id)?.issuer && !connected(p.id)?.connected" class="forgejo-setup">
-      <h3>Authorize the gateway on Forgejo</h3>
-      <p>In Forgejo Settings → Authorized Integrations, create a Generic JWT integration using a dedicated account with administration rights only on the private repositories you trust. Grant <code>read:user</code> and <code>write:repository</code> for all repositories of the dedicated non-site-administrator account. Repository-specific grants disallow user discovery and repository administration. Never grant this to a site administrator or your personal account.</p>
-      <p>Issuer (Forgejo must reach this HTTPS URL with a trusted certificate):</p><code class="callback">{{connected(p.id).issuer}}</code>
-      <p>Claim rules JSON:</p><code class="callback">{{JSON.stringify({rules:[{claim:"sub",compare:"eq",value:connected(p.id).subject}]})}}</code>
-      <label class="field"><span class="label">Audience from Forgejo</span><input class="field-input" :value="audience" @input="audience=$event.target.value" placeholder="u:1:…" autocomplete="off" /></label>
-      <button type="button" class="btn btn-primary" :disabled="!audience.trim()" @click="completing=true">Verify and connect</button>
+    <div :if="p.id==='forgejo' && connected(p.id)?.issuer && !connected(p.id)?.connected" class="actions">
+      <span class="muted">Authorization pending.</span>
+      <button type="button" class="btn" :disabled="busy" @click="choose(p)">Complete setup</button>
     </div>
   </article>
-  <form :if="editing" class="integration config" @submit.prevent="start">
-    <h3>Connect {{editing.name}}</h3>
-    <div :if="editing.id==='github'">
+  <dialog class="lc-modal wide integration-dialog" :closedby="busy ? 'none' : 'any'" aria-labelledby="integration-title" @cancel="onCancel" @close="onClose">
+    <header class="integration-header">
+      <h1 id="integration-title">{{completing ? "Authorize Forgejo Actions" : "Connect " + (editing?.name || "application")}}</h1>
+      <button type="button" class="btn btn-ghost btn-icon" aria-label="Close configuration" :disabled="busy" @click="cancel">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" /></svg>
+      </button>
+    </header>
+    <div class="integration-room" :class.step="confirm">
+      <form :if="editing" class="integration-form" :inert="confirm" @submit.prevent="start">
+        <fieldset :disabled="busy || confirm">
+    <div :if="completing" class="forgejo-setup">
+      <h3>Authorize the gateway on Forgejo</h3>
+      <p>In Forgejo Settings → Authorized Integrations, create a Generic JWT integration using a dedicated account with administration rights only on the private repositories you trust. Grant <code>read:user</code> and <code>write:repository</code> for all repositories of the dedicated non-site-administrator account. Repository-specific grants disallow user discovery and repository administration. Never grant this to a site administrator or your personal account.</p>
+      <p>Issuer (Forgejo must reach this HTTPS URL with a trusted certificate):</p><code class="callback">{{connected('forgejo').issuer}}</code>
+      <p>Claim rules JSON:</p><code class="callback">{{JSON.stringify({rules:[{claim:"sub",compare:"eq",value:connected('forgejo').subject}]})}}</code>
+      <label class="field"><span class="label">Audience from Forgejo</span><input class="field-input" required :value="audience" @input="audience=$event.target.value" placeholder="u:1:…" autocomplete="off" /></label>
+    </div>
+    <div :elseif="editing.id==='github'">
       <p>Continue to GitHub to create your App or install it. Only repository administration and organization runner permissions are requested; webhooks are disabled.</p>
       <label :if="!connected('github')?.connected"><input type="checkbox" :checked="publicApp" @change="publicApp=$event.target.checked" /> Allow installation on multiple GitHub accounts (public App).</label>
     </div>
@@ -97,11 +169,15 @@
       <label class="field"><span class="label">Application secret</span><input required class="field-input" type="password" autocomplete="off" :value="secret" @input="secret=$event.target.value" /></label>
     </div>
     <p class="muted">Application keys and refresh credentials are kept in the gateway's private database. The selected runner receives only its ephemeral runner credential. Disconnect in the provider settings to revoke authorization.</p>
-    <div class="actions"><button type="button" class="btn btn-ghost" :disabled="busy" @click="cancel">Cancel</button><button type="submit" class="btn btn-primary" :disabled="busy">Continue</button></div>
-  </form>
-  <CodeModal :if="confirm" title="Authorize application connection" message="Use your lan-c0d3r authenticator code before connecting the provider." button="Continue" :skew :submit="submit" @close="confirm=false" />
-  <CodeModal :if="completing" title="Confirm Forgejo integration" message="Verify the authorized integration with a fresh lan-c0d3r code." button="Verify and connect" :skew :submit="complete" @close="completing=false" />
-  <CodeModal :if="disconnecting" title="Disconnect application" message="Drain active runners first. This deletes the stored gateway credentials; revoke the grant on the provider as well." button="Disconnect" :skew :submit="remove" @close="disconnecting=null" />
+        <div class="form-actions"><button type="button" class="btn btn-ghost" :disabled="busy" @click="cancel">Cancel</button><button type="submit" class="btn btn-primary" :disabled="busy">{{completing ? "Verify and connect" : "Continue"}}</button></div>
+        </fieldset>
+      </form>
+      <SubModal :if="confirm" title="Authorize application connection" titleId="integration-step-title" :dismissible="!busy" @close="closeStep">
+        <p class="step-message">{{completing ? "Verify the authorized integration with a fresh lan-c0d3r code." : "Use your lan-c0d3r authenticator code before connecting the provider."}}</p>
+        <CodeForm :skew :submit="submit" :cancel="closeStep" :button="completing ? 'Verify and connect' : 'Continue'" />
+      </SubModal>
+    </div>
+  </dialog>
 </section>
 <style scoped>
 .integrations {display:grid; gap:.75rem;max-width:48rem;}
@@ -112,5 +188,18 @@ h2,h3,p{margin:0;} h3{font-size:.95rem;}
 .connected{font-size:.7rem;color:var(--ok);font-weight:500;margin-left:.5rem;}
 .callback{overflow-wrap:anywhere;display:block;padding:.5rem;background:var(--surface-subtle);font-size:.78rem;}
 .field{display:grid;gap:.25rem;margin:.75rem 0;}
-.config{background:var(--surface-subtle);}
+.integration-dialog[open] {display:flex;flex-direction:column;overflow:hidden;}
+.integration-header {position:relative;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:.75rem;padding:1.25rem 1.5rem;border-bottom:1px solid var(--border);background:var(--surface);flex:none;}
+.integration-header h1 {margin:0;font-size:1.0625rem;font-weight:650;}
+.integration-room {position:relative;display:grid;min-height:0;flex:1 1 auto;overflow:hidden;}
+.integration-room.step {min-height:min(18rem,calc(100dvh - var(--modal-top) - 6rem));}
+.integration-form {padding:1.5rem;min-height:0;overflow:auto;overscroll-behavior:contain;}
+.integration-form fieldset {border:0;padding:0;margin:0;min-width:0;}
+.integration-form p,.step-message {font-size:.875rem;line-height:1.5;color:var(--ink-2);margin:0 0 .85rem;overflow-wrap:anywhere;}
+.integration-form label {font-size:.875rem;}
+.integration-form .field-input {width:100%;min-width:0;}
+.form-actions {display:flex;justify-content:flex-end;gap:.5rem;margin-top:1.25rem;}
+.forgejo-setup h3 {margin-bottom:.75rem;}
+.forgejo-setup .callback {margin-bottom:.75rem;}
+@media (max-width:35rem) { .integration-header,.integration-form {padding:1rem;} }
 </style>

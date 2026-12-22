@@ -27,10 +27,75 @@ const TTL: Duration = Duration::from_secs(90);
 struct Stored {
     origin: String,
     key: Passkey,
+    #[serde(default)]
+    metadata: Option<PasskeyMetadata>,
+}
+
+// Display-only, unverified hints from enrollment. None is used to
+// authorize a session or change the credential's registered origin.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct PasskeyMetadata {
+    provider: Option<String>,
+    os: Option<String>,
+    registered_at: i64,
+    attachment: Option<String>,
+    transports: Vec<String>,
+}
+
+fn registration_os(agent: &str) -> Option<String> {
+    let os = if agent.contains("Android") {
+        "Android"
+    } else if agent.contains("iPhone") || agent.contains("iPad") || agent.contains("iPod") {
+        "iOS / iPadOS"
+    } else if agent.contains("Windows") {
+        "Windows"
+    } else if agent.contains("CrOS") {
+        "ChromeOS"
+    } else if agent.contains("Macintosh") || agent.contains("Mac OS X") {
+        "macOS"
+    } else if agent.contains("Linux") {
+        "Linux"
+    } else {
+        return None;
+    };
+    Some(os.into())
+}
+
+fn provider_label(label: Option<&str>) -> Option<String> {
+    label
+        .map(|value| {
+            value
+                .trim()
+                .chars()
+                .filter(|ch| !ch.is_control())
+                .take(60)
+                .collect::<String>()
+        })
+        .filter(|value| !value.is_empty())
+}
+
+fn attachment_label(value: Option<&str>) -> Option<String> {
+    match value {
+        Some("platform") => Some("platform".into()),
+        Some("cross-platform") => Some("cross-platform".into()),
+        _ => None,
+    }
+}
+
+fn display_transports(response: &RegisterPublicKeyCredential) -> Vec<String> {
+    let Ok(Value::Array(values)) = serde_json::to_value(&response.response.transports) else {
+        return Vec::new();
+    };
+    let allowed = ["usb", "nfc", "ble", "internal", "hybrid", "smart-card"];
+    allowed
+        .into_iter()
+        .filter(|name| values.iter().any(|value| value.as_str() == Some(*name)))
+        .map(str::to_owned)
+        .collect()
 }
 
 enum Action {
-    Register(PasskeyRegistration),
+    Register(PasskeyRegistration, PasskeyMetadata),
     Remove(PasskeyAuthentication),
 }
 struct Pending {
@@ -104,14 +169,33 @@ async fn status(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(
-        json!({"origin":stored(&state).await?.map(|r|r.origin),"signedIn":caller.device.is_some()}),
-    ))
+    let record = stored(&state).await?;
+    let signed_in = caller.device.is_some();
+    Ok(Json(json!({
+        "origin": record.as_ref().map(|r| &r.origin),
+        "signedIn": signed_in,
+        "metadata": if signed_in { record.as_ref().and_then(|r| r.metadata.as_ref()) } else { None },
+    })))
 }
 
 #[derive(Deserialize)]
 struct Code {
     code: String,
+}
+
+#[derive(Deserialize)]
+struct RegistrationCode {
+    code: String,
+    #[serde(default)]
+    provider: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RegistrationFinish {
+    #[serde(flatten)]
+    credential: RegisterPublicKeyCredential,
+    #[serde(default, rename = "authenticatorAttachment")]
+    attachment: Option<String>,
 }
 
 fn start_registration(
@@ -134,7 +218,7 @@ async fn register(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
     headers: HeaderMap,
-    Json(input): Json<Code>,
+    Json(input): Json<RegistrationCode>,
 ) -> ApiResult<Json<CreationChallengeResponse>> {
     let device = caller.device()?.id;
     let origin = origin(&headers)?;
@@ -152,7 +236,17 @@ async fn register(
         device,
         origin: origin.into(),
         started: Instant::now(),
-        action: Action::Register(challenge),
+        action: Action::Register(
+            challenge,
+            PasskeyMetadata {
+                provider: provider_label(input.provider.as_deref()),
+                os: headers
+                    .get(header::USER_AGENT)
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(registration_os),
+                ..PasskeyMetadata::default()
+            },
+        ),
     });
     Ok(Json(options))
 }
@@ -170,24 +264,30 @@ async fn registered(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
     headers: HeaderMap,
-    Json(response): Json<RegisterPublicKeyCredential>,
+    Json(response): Json<RegistrationFinish>,
 ) -> ApiResult<StatusCode> {
     let origin = origin(&headers)?;
     let mut slot = state.passkeys.0.lock().await;
-    let Action::Register(challenge) = consume(&mut slot, caller.device()?.id, origin)? else {
+    let Action::Register(challenge, mut metadata) =
+        consume(&mut slot, caller.device()?.id, origin)?
+    else {
         return Err(denied());
     };
     if stored(&state).await?.is_some() {
         return Err(denied());
     }
     let key = relying_party(origin)?
-        .finish_passkey_registration(&response, &challenge)
+        .finish_passkey_registration(&response.credential, &challenge)
         .map_err(|_| denied())?;
+    metadata.registered_at = crate::db::unix_now();
+    metadata.attachment = attachment_label(response.attachment.as_deref());
+    metadata.transports = display_transports(&response.credential);
     persist(
         &state,
         &Stored {
             origin: origin.into(),
             key,
+            metadata: Some(metadata),
         },
     )
     .await?;
@@ -319,6 +419,72 @@ mod tests {
     }
 
     #[test]
+    fn enrollment_metadata_is_bounded_and_only_reports_known_platforms() {
+        assert_eq!(
+            registration_os("Mozilla Android Linux").as_deref(),
+            Some("Android")
+        );
+        assert_eq!(
+            registration_os("Mozilla iPhone Mac OS X").as_deref(),
+            Some("iOS / iPadOS")
+        );
+        assert_eq!(
+            registration_os("Mozilla Macintosh Intel Mac OS X").as_deref(),
+            Some("macOS")
+        );
+        assert_eq!(
+            registration_os("Mozilla Windows NT").as_deref(),
+            Some("Windows")
+        );
+        assert_eq!(
+            registration_os("Mozilla CrOS Linux").as_deref(),
+            Some("ChromeOS")
+        );
+        assert_eq!(registration_os("Mozilla Linux").as_deref(), Some("Linux"));
+        assert_eq!(registration_os("unknown"), None);
+        assert_eq!(
+            provider_label(Some("  1Password  ")).as_deref(),
+            Some("1Password")
+        );
+        assert_eq!(provider_label(Some("  ")), None);
+        assert_eq!(provider_label(Some(&"a".repeat(100))).unwrap().len(), 60);
+        assert_eq!(
+            attachment_label(Some("platform")).as_deref(),
+            Some("platform")
+        );
+        assert_eq!(attachment_label(Some("made-up")), None);
+    }
+
+    #[test]
+    fn registration_finish_accepts_browser_metadata_and_legacy_payload() {
+        let response = json!({
+            "id": "YQ",
+            "rawId": "YQ",
+            "type": "public-key",
+            "response": {
+                "attestationObject": "YQ",
+                "clientDataJSON": "YQ",
+                "transports": ["internal", "hybrid"]
+            },
+            "clientExtensionResults": {},
+            "authenticatorAttachment": "platform"
+        });
+        let input: RegistrationFinish = serde_json::from_value(response.clone()).unwrap();
+        assert_eq!(input.attachment.as_deref(), Some("platform"));
+        assert_eq!(
+            display_transports(&input.credential),
+            ["internal", "hybrid"]
+        );
+        let mut legacy = response;
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("authenticatorAttachment");
+        let input: RegistrationFinish = serde_json::from_value(legacy).unwrap();
+        assert_eq!(input.attachment, None);
+    }
+
+    #[test]
     fn registration_uses_gateway_hostname_without_changing_user_handle() {
         let rp = relying_party(ORIGIN).unwrap();
         let id = Uuid::from_bytes([42; 16]);
@@ -348,7 +514,7 @@ mod tests {
             device: 7,
             origin: ORIGIN.into(),
             started: Instant::now(),
-            action: Action::Register(challenge),
+            action: Action::Register(challenge, PasskeyMetadata::default()),
         })
     }
 

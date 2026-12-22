@@ -53,6 +53,11 @@ loopback SSH terminals still require both. Other features,
 including ordinary tmux sessions, are outside this check.
 
 Keep a backup with your passkey provider. Only one passkey is supported.
+Settings → Security lists the registered origin, optional provider label, browser-reported
+registration OS, authenticator attachment and transports (when supplied), and registration
+date. These are display hints, not verified provider identity; the browser cannot reliably
+identify which password manager saved the passkey. Previously registered passkeys remain
+valid; enrollment details that were not recorded are shown as unknown.
 Before changing the gateway URL, remove the passkey on its original origin
 using both the passkey and a fresh TOTP code. Resetting TOTP does not
 remove it.

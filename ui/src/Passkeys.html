@@ -1,14 +1,13 @@
-<script :setup="{ api, skew = 0 }">
+<script :setup="{ api, requestStep }">
   const { isConnectionMessage } = await import("./api")
-  const CodeForm = await import("./CodeForm.html")
   const { browserProblem, registerPasskey, assertPasskey } = await import("./passkeys")
   const currentOrigin = window.location.origin
   const problem = browserProblem()
   let loading = true
   let signedIn = false
   let origin = null
+  let metadata = null
   let error = ""
-  let editing = false
   const load = async () => {
     loading = true
     error = ""
@@ -16,6 +15,7 @@
       const status = await api.passkeyStatus()
       origin = status.origin
       signedIn = status.signedIn
+      metadata = status.metadata
     } catch (failure) {
       error = failure.message
     } finally {
@@ -26,39 +26,89 @@
   $destroyed(api.onConnectionChange(connected => {
     if (connected && isConnectionMessage(error)) load()
   }))
-  const submit = async (code) => {
-    if (origin) {
+  const submit = async (code, provider, removing) => {
+    if (removing) {
       const options = await api.beginRemoval(code)
       await api.finishRemoval(await assertPasskey(options.publicKey))
     } else {
-      const options = await api.beginPasskey(code)
+      const options = await api.beginPasskey(code, provider)
       await api.finishPasskey(await registerPasskey(options.publicKey))
     }
-    editing = false
     await load()
   }
+  const ask = () => {
+    const removing=!!origin
+    requestStep({
+    title:origin ? "Remove passkey" : "Register passkey",
+    message:origin ? "Removing the host terminal passkey requires your authenticator code and the registered passkey." : "Your passkey manager will use the gateway's hostname as the label. Keep a backup through your passkey provider.",
+    button:origin ? "Verify and remove" : "Create passkey",
+    providerLabel:!origin,
+    submit:(code,provider)=>submit(code,provider,removing)
+    })
+  }
+  const method = value => value==="platform" ? "Platform authenticator" : value==="cross-platform" ? "Roaming authenticator" : "Unknown"
+  const date = seconds => seconds>0 ? new Date(seconds*1000).toLocaleDateString(undefined,{dateStyle:"medium"}) : "Unknown"
 </script>
 
-<section>
-  <h2>Passkey</h2>
-  <p>Require biometric verification, a PIN or a security key each time someone opens the host terminal.</p>
+<section class="passkeys">
+  <header class="passkey-heading">
+    <div><h2>Passkeys</h2><p>Require biometric verification, a PIN or a security key each time someone opens the host terminal.</p></div>
+    <button :if="!loading && !error && !origin && !problem && signedIn" type="button" class="btn btn-primary" @click="ask">Register passkey</button>
+  </header>
   <p :if="loading">Checking registration…</p>
   <p :elseif="error && !isConnectionMessage(error)" role="alert">{{ error }}</p>
   <div :elseif="!error">
-    <p :if="origin">Registered for <strong>{{ origin }}</strong>. Removing this passkey requires your authenticator code and the passkey.</p>
-    <p :else>After registration, open the host terminal from <strong>{{ currentOrigin }}</strong>. Keep a backup through your passkey provider.</p>
+    <ul class="credential-list" :if="origin" aria-label="Registered passkeys">
+      <li class="credential">
+        <div class="credential-head">
+          <span class="key-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="4"/><path d="m11 11 9 9m-4-4 3-3m-1 5 3-3"/></svg></span>
+          <div class="credential-title"><strong>Host terminal passkey</strong><span>{{origin}}</span></div>
+          <span class="registered"><span class="lamp"></span>Registered</span>
+        </div>
+        <dl class="credential-detail">
+          <div><dt>Provider (label)</dt><dd>{{metadata?.provider || "Unknown"}}</dd></div>
+          <div><dt>Registration OS</dt><dd>{{metadata?.os || "Unknown"}}</dd></div>
+          <div><dt>Authenticator</dt><dd>{{method(metadata?.attachment)}}</dd></div>
+          <div><dt>Registered</dt><dd>{{date(metadata?.registered_at)}}</dd></div>
+          <div :if="metadata?.transports?.length"><dt>Transports</dt><dd>{{metadata.transports.join(", ")}}</dd></div>
+        </dl>
+        <div class="credential-actions">
+          <small :if="!metadata">Older registration: provider and platform information was not recorded.</small>
+          <small :else>Enrollment details are informational, not verified provider identity.</small>
+          <button :if="origin===currentOrigin && !problem && signedIn" type="button" class="btn btn-ghost btn-danger" @click="ask">Remove passkey</button>
+        </div>
+      </li>
+    </ul>
+    <div :else class="empty">
+      <strong>No registered passkey</strong>
+      <p>After registering, open the host terminal from <strong>{{ currentOrigin }}</strong>.</p>
+    </div>
     <p :if="origin && origin !== currentOrigin">Open {{ origin }} to manage the passkey.</p>
     <p :elseif="problem">{{ problem }}</p>
     <p :elseif="!signedIn">Sign in with a device to manage passkeys. If needed, enable TOTP for this tunnel first.</p>
-    <div :elseif="editing">
-      <p :if="!origin">Your passkey manager will use the gateway's hostname as the label.</p>
-      <CodeForm :skew :submit :cancel="() => editing = false" :button="origin ? 'Verify and remove' : 'Create passkey'" />
-    </div>
-    <button :else type="button" class="btn" @click="editing = true">{{ origin ? "Remove passkey" : "Register passkey" }}</button>
   </div>
 </section>
 <style scoped>
-  section { max-width: 34rem; overflow-wrap: anywhere; }
-  h2 { font-size: 1.1rem; margin: 0; }
-  p { color: var(--ink-2); line-height: 1.5; font-size: .9rem; }
+  .passkeys {max-width:48rem;overflow-wrap:anywhere;}
+  .passkey-heading {display:flex;justify-content:space-between;align-items:flex-start;gap:1rem;margin-bottom:1rem;}
+  .passkey-heading button {flex:none;}
+  h2 {font-size:1.1rem;margin:0;}
+  p {color:var(--ink-2);line-height:1.5;font-size:.875rem;margin:.5rem 0;}
+  .credential-list {list-style:none;padding:0;margin:0;display:grid;gap:.75rem;}
+  .credential {border:1px solid var(--border);border-radius:var(--radius-lg);overflow:hidden;}
+  .credential-head {display:flex;align-items:center;gap:.75rem;padding:1rem;background:var(--surface-subtle);border-bottom:1px solid var(--border);}
+  .key-icon {width:2.25rem;height:2.25rem;display:grid;place-items:center;flex:none;color:var(--indigo);background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm);}
+  .key-icon svg {width:1.25rem;height:1.25rem;}
+  .credential-title {display:grid;gap:.2rem;flex:1;min-width:0;font-size:.875rem;}
+  .credential-title span {font-size:.75rem;color:var(--ink-2);}
+  .registered {color:var(--ok);font-size:.75rem;display:flex;gap:.35rem;align-items:center;}
+  .lamp {width:.4rem;height:.4rem;border-radius:50%;background:var(--ok-dot);flex:none;}
+  .credential-detail {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.75rem;padding:1rem;margin:0;}
+  dt {font-size:.7rem;color:var(--ink-3);margin-bottom:.2rem;}
+  dd {font-size:.85rem;font-weight:550;margin:0;}
+  .credential-actions {display:flex;justify-content:space-between;gap:.75rem;align-items:center;padding:0 1rem 1rem;}
+  .credential-actions small {color:var(--ink-3);font-size:.75rem;}
+  .credential-actions button {flex:none;}
+  .empty {padding:1rem;border:1px dashed var(--border);border-radius:var(--radius-lg);font-size:.875rem;}
+  @media(max-width:35rem) { .credential-detail {grid-template-columns:repeat(2,minmax(0,1fr));} .passkey-heading,.credential-actions {flex-wrap:wrap;} .credential-head {flex-wrap:wrap;} }
 </style>
