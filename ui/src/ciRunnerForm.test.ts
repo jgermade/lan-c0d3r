@@ -1,0 +1,33 @@
+import { describe, expect, it } from "vitest"
+import { prepareCiRunner, type CiRunnerDraft } from "./ciRunnerForm"
+
+const draft = (changes: Partial<CiRunnerDraft> = {}): CiRunnerDraft => ({
+  provider: "github", githubScope: "repository", instance: "https://git.example.test",
+  projectId: "123456", owner: " repo-owner ", repository: " project ", group: "2",
+  mode: "container", context: "colima", labels: "build, test, ", token: " test-token ",
+  trusted: true, ...changes,
+})
+
+describe("runner configuration before step-up", () => {
+  it("preserves every provider's scope and carries no OTP until confirmation", () => {
+    expect(prepareCiRunner(draft()).config.scope).toEqual({ kind: "repository", owner: "repo-owner", repository: "project" })
+    expect(prepareCiRunner(draft({ githubScope: "organization" })).config.scope).toEqual({ kind: "organization", owner: "repo-owner", runner_group_id: 2 })
+    expect(prepareCiRunner(draft({ provider: "gitlab" })).config.scope).toEqual({ kind: "gitlab_project", project_id: 123456 })
+    for (const provider of ["gitea", "forgejo"] as const) {
+      expect(prepareCiRunner(draft({ provider })).config.scope).toEqual({ kind: `${provider}_repository`, instance: "https://git.example.test", owner: "repo-owner", repository: "project" })
+    }
+    const prepared = prepareCiRunner(draft())
+    expect(prepared).not.toHaveProperty("code")
+    expect(prepared.config.labels).toEqual(["build", "test"])
+    expect(prepared.config.docker_context).toBe("colima")
+    expect(prepareCiRunner(draft({ mode: "native" })).config.docker_context).toBeNull()
+    expect(prepared.token).toBe("test-token")
+    expect(prepared.trusted_workflows).toBe(true)
+  })
+
+  it("cannot reach step-up with missing trust, token, or provider fields", () => {
+    for (const changes of [{ trusted: false }, { token: " " }, { repository: "" }, { provider: "gitlab", projectId: "0" }, { provider: "gitlab", projectId: "1.5" }, { provider: "forgejo", instance: "" }, { provider: "gitea", owner: "" }, { githubScope: "organization", group: "1.5" }] as Partial<CiRunnerDraft>[]) {
+      expect(() => prepareCiRunner(draft(changes))).toThrow()
+    }
+  })
+})
