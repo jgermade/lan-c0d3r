@@ -1,10 +1,11 @@
 <script :setup="{ api, theme, skew = 0, tunnel = null, initialTab = 'general' }">
+  const IntegrationsPage = await import("./IntegrationsPage.html")
   const { isConnectionMessage } = await import("./api")
   const Updates = await import("./Updates.html")
   const Passkeys = await import("./Passkeys.html")
   const ThemeIcon = await import("./ThemeIcon.html")
   const TunnelPage = await import("./TunnelPage.html")
-  const { SETTINGS_HREF, SECURITY_HREF, TUNNEL_HREF, UPDATES_HREF } = await import("./routes")
+  const { SETTINGS_HREF, SECURITY_HREF, TUNNEL_HREF, UPDATES_HREF, INTEGRATIONS_HREF } = await import("./routes")
   const { showToast } = await import("./toast")
   const { isExposed } = await import("./tunnel")
 
@@ -37,13 +38,13 @@
     }
   }
 
-  $: if (initialTab === "security" || initialTab === "tunnel" || initialTab === "general" || initialTab === "updates") {
+  $: if (initialTab === "security" || initialTab === "tunnel" || initialTab === "general" || initialTab === "updates" || initialTab === "integrations") {
     tab = initialTab
   }
 
   const pickTab = (next) => {
     tab = next
-    const href = next === "security" ? SECURITY_HREF : next === "updates" ? UPDATES_HREF : next === "tunnel" ? TUNNEL_HREF : SETTINGS_HREF
+    const href = next === "security" ? SECURITY_HREF : next === "integrations" ? INTEGRATIONS_HREF : next === "updates" ? UPDATES_HREF : next === "tunnel" ? TUNNEL_HREF : SETTINGS_HREF
     if (window.location.hash !== href) window.location.hash = href
   }
 
@@ -120,6 +121,7 @@
       Tunnel
       <span :if="isExposed(tunnel)" class="warn-dot" aria-label="(open to anyone)"></span>
     </button>
+    <button type="button" role="tab" class="tab" :class.active="tab === 'integrations'" :aria-selected="tab === 'integrations' ? 'true' : 'false'" @click="pickTab('integrations')">Integrations</button>
     <button type="button" role="tab" class="tab" :class.active="tab === 'updates'"
       :aria-selected="tab === 'updates' ? 'true' : 'false'" @click="pickTab('updates')">Updates</button>
   </div>
@@ -210,6 +212,9 @@
     </div>
   </div>
 
+  <div :elseif="tab === 'integrations'" class="panel" role="tabpanel">
+    <IntegrationsPage :api :skew />
+  </div>
   <div :elseif="tab === 'updates'" class="panel" role="tabpanel">
     <Updates :api :skew @changed="$emit('updates-changed', $event.detail)" />
   </div>

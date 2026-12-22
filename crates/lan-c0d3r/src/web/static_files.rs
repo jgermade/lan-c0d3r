@@ -20,7 +20,7 @@ use super::assets::{Asset, Assets};
 /// same-origin WebSocket.
 pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; \
 style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; \
-object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+object-src 'none'; base-uri 'none'; form-action 'self' https://github.com; frame-ancestors 'none'";
 
 pub const CACHE_IMMUTABLE: &str = "public, max-age=31536000, immutable";
 pub const CACHE_REVALIDATE: &str = "no-cache";

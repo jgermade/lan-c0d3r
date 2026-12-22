@@ -57,6 +57,25 @@ Docker context; only the trusted manager container receives the daemon socket,
 never job/service/action containers. Native execution is Linux-only with a
 manually prepared binary. No auto wake or suspend.
 
+Application-based CI connections (approved 2026-12-22) complement, not replace,
+manual in-memory tokens. Connect in Settings → Integrations and select private
+repositories in the runner setup. GitHub App Manifest/installation, GitLab
+scoped OAuth/PKCE, scoped Gitea OAuth/PKCE (1.27+) and Forgejo Authorized
+Integrations (16+ Generic JWT with an exact issuer/subject/audience) are the
+supported application paths. The gateway uses only its existing rustls/ring and
+rcgen cryptographic stack to sign short-lived JWTs. Application keys and OAuth
+client and refresh credentials are persisted exclusively in the private
+gateway SQLite settings, protected like existing SSH keys; access tokens are
+cached in process memory, never sent to target machines. No new dependencies.
+The only cross-origin form target added to the CSP is the official GitHub
+manifest registration site. Callback completion is a signed-in same-origin
+POST with expiring, single-use, device-bound state; the device cookie retains
+SameSite=Strict. Forgejo exposes only issuer metadata and the Ed25519 public
+verification key over the existing configured HTTPS origin. It has no public
+token-minting API. Connecting/disconnecting requires fresh TOTP and no active
+CI runner. Activation still requires fresh TOTP, verified SSH, private scope,
+and explicit trust. Do not retry mutations automatically.
+
 The current plan is in the latest [`ROADMAP/`](./ROADMAP/) directory; the design
 decisions behind it are in `RECORD/2026-12-16.project-design`.
 

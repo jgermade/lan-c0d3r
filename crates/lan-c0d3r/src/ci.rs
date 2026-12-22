@@ -1,10 +1,14 @@
 //! Explicit, per-machine CI runners. GitHub JIT and GitLab run-single slots
-//! manage one job per registration. Neither the API credential nor the
-//! per-slot credential is persisted by the gateway or placed in commands.
+//! manage one job per registration. Manual management and per-slot credentials
+//! are memory-only; application signing/refresh credentials are kept in the
+//! gateway's private database and mint short-lived management credentials.
+//! No provider management credential is placed in remote commands.
 
 mod forgejo;
 mod gitea;
 mod gitlab;
+pub mod integrations;
+use integrations::{Credential, Integrations};
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -91,7 +95,7 @@ fn reserved_label(value: &str) -> bool {
     ) || lower.starts_with("lan-c0d3r-")
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Provider {
     Github,
@@ -191,7 +195,7 @@ struct Github {
     api_base: String,
     scope: Scope,
     prefix: String,
-    token: String,
+    token: Credential,
 }
 
 #[derive(Deserialize)]
@@ -208,13 +212,8 @@ struct RemoteRunner {
 }
 
 impl Github {
-    fn new(scope: Scope, token: String) -> Result<Self> {
-        if token.len() < 12
-            || token.len() > 512
-            || !token
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        {
+    fn new(scope: Scope, token: Credential) -> Result<Self> {
+        if !token.valid_manual(false) {
             return Err(
                 "Enter a GitHub access token with runner administration permission.".into(),
             );
@@ -248,7 +247,7 @@ impl Github {
         let mut req = self
             .client
             .request(method, format!("{}{}{suffix}", self.api_base, self.prefix))
-            .bearer_auth(&self.token)
+            .bearer_auth(self.token.value().await?)
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2026-03-10");
         if let Some(body) = body {
@@ -392,7 +391,7 @@ enum Registry {
 }
 
 impl Registry {
-    fn new(scope: Scope, token: String) -> Result<Self> {
+    fn new(scope: Scope, token: Credential) -> Result<Self> {
         match scope {
             Scope::ForgejoRepository {
                 instance,
@@ -806,12 +805,38 @@ impl Manager {
         entry.view.clone()
     }
 
+    pub fn any_active(&self) -> bool {
+        self.entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .any(|entry| entry.control.is_some())
+    }
     pub fn start(
         &self,
         access: Access,
         machine: Machine,
         config: Config,
         token: String,
+    ) -> Result<View> {
+        self.start_credential(access, machine, config, Credential::Manual(token))
+    }
+    pub async fn start_application(
+        &self,
+        access: Access,
+        machine: Machine,
+        config: Config,
+        integrations: Arc<Integrations>,
+    ) -> Result<View> {
+        let credential = integrations.credential(config.scope.clone()).await?;
+        self.start_credential(access, machine, config, credential)
+    }
+    fn start_credential(
+        &self,
+        access: Access,
+        machine: Machine,
+        config: Config,
+        token: Credential,
     ) -> Result<View> {
         config.validate()?;
         let provider = config.scope.provider();

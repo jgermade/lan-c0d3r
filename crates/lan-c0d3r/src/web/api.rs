@@ -41,6 +41,7 @@ pub struct AppState {
     pub wol: WolSender,
     pub access: Access,
     pub ci: crate::ci::Manager,
+    pub integrations: Arc<crate::ci::integrations::Integrations>,
     /// One permit per open terminal.
     pub terminals: Arc<Semaphore>,
     pub(super) windows_helper_install: Arc<Semaphore>,
@@ -57,6 +58,7 @@ impl AppState {
             updates: Arc::default(),
             access: Access::new(db.clone()),
             ci: crate::ci::Manager::default(),
+            integrations: Arc::new(crate::ci::integrations::Integrations::new(db.clone())),
             tunnel: crate::tunnel::Tunnel::new(
                 db.clone(),
                 auth.clone(),
@@ -77,6 +79,29 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .merge(super::passkeys::routes())
         .route("/health", get(health))
+        .route(
+            "/integrations/forgejo/complete",
+            post(super::integrations::forgejo_complete),
+        )
+        .route(
+            "/integrations/forgejo/.well-known/openid-configuration",
+            get(super::integrations::forgejo_metadata),
+        )
+        .route(
+            "/integrations/forgejo/.well-known/jwks.json",
+            get(super::integrations::forgejo_keys),
+        )
+        .route("/integrations", get(super::integrations::list))
+        .route("/integrations/start", post(super::integrations::start))
+        .route("/integrations/finish", post(super::integrations::finish))
+        .route(
+            "/integrations/{provider}/disconnect",
+            post(super::integrations::disconnect),
+        )
+        .route(
+            "/integrations/{provider}/repositories",
+            get(super::integrations::repositories),
+        )
         .route("/host", get(super::host::overview))
         .route(
             "/updates",

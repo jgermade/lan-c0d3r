@@ -702,3 +702,53 @@ async fn ci_runner_requires_auth_and_rejects_untrusted_or_unverified_targets() {
     assert_eq!(view["state"], "disabled");
     assert!(view.get("token").is_none());
 }
+
+#[tokio::test]
+async fn integration_management_and_callback_require_a_signed_in_device() {
+    let app = start().await;
+    for (method, path, data) in [
+        (Method::GET, "/api/integrations", None),
+        (
+            Method::POST,
+            "/api/integrations/start",
+            Some(json!({"provider":"github","code":"123456"})),
+        ),
+        (
+            Method::POST,
+            "/api/integrations/finish",
+            Some(json!({"state":"fake","code":"fake"})),
+        ),
+        (
+            Method::POST,
+            "/api/integrations/forgejo/complete",
+            Some(json!({"audience":"fake","code":"123456"})),
+        ),
+    ] {
+        let result = send(&app, method, path, "", data).await;
+        assert_eq!(result.status(), StatusCode::UNAUTHORIZED);
+    }
+    let (status, views) = app.json(Method::GET, "/api/integrations", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(views.as_array().unwrap().len(), 4);
+    assert!(!views.to_string().contains("private_key"));
+    let (status, error) = app
+        .json(
+            Method::POST,
+            "/api/integrations/finish",
+            Some(json!({"state":"not-valid","code":"not-valid"})),
+        )
+        .await;
+    assert!(status.is_client_error());
+    assert!(!error.to_string().contains("not-valid"));
+    // These are public read-only metadata, not authenticated token-issuance endpoints.
+    let result = send(
+        &app,
+        Method::GET,
+        "/api/integrations/forgejo/.well-known/jwks.json",
+        "",
+        None,
+    )
+    .await;
+    assert_ne!(result.status(), StatusCode::UNAUTHORIZED);
+    assert!(result.status().is_client_error()); // no issuer configured
+}

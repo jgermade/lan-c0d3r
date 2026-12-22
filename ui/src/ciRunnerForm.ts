@@ -13,6 +13,7 @@ export interface CiRunnerDraft {
   context: string
   labels: string
   token: string
+  application?: boolean
   trusted: boolean
 }
 
@@ -38,7 +39,7 @@ export function prepareCiRunner(draft: CiRunnerDraft): Omit<CiRunnerRequest, "co
     if (!owner || !Number.isSafeInteger(runner_group_id) || runner_group_id <= 0) throw new Error("Enter the GitHub scope and runner group.")
     scope = { kind: "organization", owner, runner_group_id }
   }
-  if (!draft.trusted || !token) throw new Error("Confirm the trust boundary and enter your provider access token.")
+  if (!draft.trusted || (!draft.application && !token)) throw new Error("Confirm the trust boundary and enter your provider access token or connect an application.")
   return {
     config: {
       scope,
@@ -46,7 +47,7 @@ export function prepareCiRunner(draft: CiRunnerDraft): Omit<CiRunnerRequest, "co
       labels: draft.labels.split(",").map(label => label.trim()).filter(Boolean),
       docker_context: mode === "container" ? draft.context : null,
     },
-    token,
+    ...(draft.application ? {application:true} : {token}),
     trusted_workflows: true,
   }
 }

@@ -31,3 +31,13 @@ describe("runner configuration before step-up", () => {
     }
   })
 })
+
+it("uses either an application credential or manual token, never both", () => {
+  const app = prepareCiRunner(draft({application:true, token:"not-sent"}))
+  expect(app.application).toBe(true)
+  expect(app).not.toHaveProperty("token")
+  expect(app).not.toHaveProperty("code")
+  const manual = prepareCiRunner(draft({application:false}))
+  expect(manual.token).toBe("test-token")
+  expect(manual).not.toHaveProperty("application")
+})

@@ -1,0 +1,116 @@
+<script :setup="{ api, skew = 0 }">
+  const CodeModal = await import("./CodeModal.html")
+  const { showToast } = await import("./toast")
+  const { continueIntegration } = await import("./integrations")
+  const providers = [
+    {id:"github",name:"GitHub Actions",description:"Install your GitHub App on selected repositories or an organization. Short-lived installation tokens are renewed by the gateway."},
+    {id:"gitlab",name:"GitLab CI",description:"Authorize an OAuth application with read_api, create_runner and manage_runner on gitlab.com."},
+    {id:"gitea",name:"Gitea Actions",description:"Connect a scoped OAuth application on Gitea 1.27 or later. The gateway renews tokens automatically."},
+    {id:"forgejo",name:"Forgejo Actions",description:"Authorize this gateway using Forgejo 16+ Generic JWT integration. No personal OAuth grant or static management token is needed."},
+  ]
+  let connections = []
+  let editing = null
+  let disconnecting = null
+  let busy = false
+  let error = ""
+  let instance = ""
+  let clientId = ""
+  let secret = ""
+  let confirm = false
+  let publicApp = false
+  let audience = ""
+  let completing = false
+  const connected = (id) => connections.find(c=>c.provider===id)
+  const callback = window.location.origin + "/ci-integration-callback"
+  const load = async () => {
+    error = ""
+    try { connections = await api.listIntegrations() } catch (failure) { error = failure.status===0 && api.onConnectionChange ? "" : failure.message }
+  }
+  load()
+  if (api.onConnectionChange) $destroyed(api.onConnectionChange(connected=>{if(connected)load()}))
+  const choose = p => { editing=p; instance=connected(p.id)?.instance || ""; clientId=""; secret=""; error="";publicApp=false }
+  const cancel = () => { if (!busy) {editing=null;secret="";clientId="";confirm=false} }
+  const start = () => { if(editing.id==="github" || (editing.id==="forgejo" && instance.trim()) || (clientId.trim() && secret.trim() && (editing.id!=="gitea" || instance.trim()))) confirm=true }
+  const submit = async code => {
+    const target=editing.id
+    busy=true
+    try {
+      const result=await api.startIntegration({provider:target, ...(target==="github"?{public_app:publicApp}:target==="forgejo"?{instance:instance.trim()}:{client_id:clientId.trim(),client_secret:secret.trim(),...(target==="gitea"?{instance:instance.trim()}:{})}),code})
+      secret="";clientId="";
+      if(result.forgejo_setup){ editing=null; await load() } else continueIntegration(result)
+    } finally {busy=false}
+  }
+  const complete = async code => {
+    await api.completeForgejo(audience.trim(),code)
+    audience="";completing=false;showToast("Forgejo authorized integration connected.");await load()
+  }
+  const remove = async code => {
+    await api.disconnectIntegration(disconnecting.id,code)
+    showToast("Application disconnected. Revoke its access on the provider if no longer used.")
+    disconnecting=null;await load()
+  }
+</script>
+
+<section class="integrations">
+  <h2>CI integrations</h2>
+  <p class="muted">Connect an application once, then select a private repository when configuring a runner. Manual access tokens remain available on each machine.</p>
+  <p :if="error" class="notice error" role="alert">{{error}}</p>
+  <article :each="p in providers" :key="p.id" class="integration">
+    <div>
+      <h3>{{p.name}} <span :if="connected(p.id)?.connected" class="connected">Connected</span></h3>
+      <p>{{p.description}}</p>
+      <p :if="p.id==='github' && connected(p.id)?.prepared && !connected(p.id)?.connected">App created; installation pending.</p>
+      <p :if="connected(p.id)?.accounts?.length">Accounts: {{connected(p.id).accounts.join(", ")}}</p>
+      <p :if="connected(p.id)?.instance">{{connected(p.id).instance}}</p>
+    </div>
+    <div class="actions">
+      <button :if="(!connected(p.id)?.connected && !connected(p.id)?.issuer) || p.id==='github' " type="button" class="btn" :disabled="busy" @click="choose(p)">{{connected(p.id)?.connected ? "Install / manage repositories" : "Connect application"}}</button>
+      <button  :if="connected(p.id)?.connected || connected(p.id)?.prepared || connected(p.id)?.issuer" type="button" class="btn btn-ghost btn-danger" @click="disconnecting=p">Disconnect</button>
+      <span class="muted">Manual token available on machines</span>
+    </div>
+    <div :if="p.id==='forgejo' && connected(p.id)?.issuer && !connected(p.id)?.connected" class="forgejo-setup">
+      <h3>Authorize the gateway on Forgejo</h3>
+      <p>In Forgejo Settings → Authorized Integrations, create a Generic JWT integration using a dedicated account with administration rights only on the private repositories you trust. Grant <code>read:user</code> and <code>write:repository</code> for all repositories of the dedicated non-site-administrator account. Repository-specific grants disallow user discovery and repository administration. Never grant this to a site administrator or your personal account.</p>
+      <p>Issuer (Forgejo must reach this HTTPS URL with a trusted certificate):</p><code class="callback">{{connected(p.id).issuer}}</code>
+      <p>Claim rules JSON:</p><code class="callback">{{JSON.stringify({rules:[{claim:"sub",compare:"eq",value:connected(p.id).subject}]})}}</code>
+      <label class="field"><span class="label">Audience from Forgejo</span><input class="field-input" :value="audience" @input="audience=$event.target.value" placeholder="u:1:…" autocomplete="off" /></label>
+      <button type="button" class="btn btn-primary" :disabled="!audience.trim()" @click="completing=true">Verify and connect</button>
+    </div>
+  </article>
+  <form :if="editing" class="integration config" @submit.prevent="start">
+    <h3>Connect {{editing.name}}</h3>
+    <div :if="editing.id==='github'">
+      <p>Continue to GitHub to create your App or install it. Only repository administration and organization runner permissions are requested; webhooks are disabled.</p>
+      <label :if="!connected('github')?.connected"><input type="checkbox" :checked="publicApp" @change="publicApp=$event.target.checked" /> Allow installation on multiple GitHub accounts (public App).</label>
+    </div>
+    <div :elseif="editing.id==='forgejo'">
+      <label class="field"><span class="label">Trusted Forgejo HTTPS instance</span><input type="url" required class="field-input" placeholder="https://forgejo.example.com" :value="instance" @input="instance=$event.target.value" /></label>
+      <p>The gateway generates a dedicated signing key and publishes only its public verification key through the current HTTPS origin. It never exposes a token-issuing endpoint. Forgejo 16+ must be able to reach it.</p>
+    </div>
+    <div :else>
+      <label :if="editing.id==='gitea'" class="field"><span class="label">Trusted HTTPS instance</span><input type="url" required class="field-input" placeholder="https://git.example.com" :value="instance" @input="instance=$event.target.value" /></label>
+      <p>Create a confidential OAuth application in your provider settings. Set the following redirect URI:</p>
+      <code class="callback">{{callback}}</code>
+      <p :if="editing.id==='gitlab'">Select only read_api, create_runner and manage_runner.</p>
+      <p :else>Authorize only read:user and write:repository. Use a dedicated non-site-administrator account with access to the private repositories you trust.</p>
+      <label class="field"><span class="label">Application ID</span><input required class="field-input" autocomplete="off" :value="clientId" @input="clientId=$event.target.value" /></label>
+      <label class="field"><span class="label">Application secret</span><input required class="field-input" type="password" autocomplete="off" :value="secret" @input="secret=$event.target.value" /></label>
+    </div>
+    <p class="muted">Application keys and refresh credentials are kept in the gateway's private database. The selected runner receives only its ephemeral runner credential. Disconnect in the provider settings to revoke authorization.</p>
+    <div class="actions"><button type="button" class="btn btn-ghost" :disabled="busy" @click="cancel">Cancel</button><button type="submit" class="btn btn-primary" :disabled="busy">Continue</button></div>
+  </form>
+  <CodeModal :if="confirm" title="Authorize application connection" message="Use your lan-c0d3r authenticator code before connecting the provider." button="Continue" :skew :submit="submit" @close="confirm=false" />
+  <CodeModal :if="completing" title="Confirm Forgejo integration" message="Verify the authorized integration with a fresh lan-c0d3r code." button="Verify and connect" :skew :submit="complete" @close="completing=false" />
+  <CodeModal :if="disconnecting" title="Disconnect application" message="Drain active runners first. This deletes the stored gateway credentials; revoke the grant on the provider as well." button="Disconnect" :skew :submit="remove" @close="disconnecting=null" />
+</section>
+<style scoped>
+.integrations {display:grid; gap:.75rem;max-width:48rem;}
+h2,h3,p{margin:0;} h3{font-size:.95rem;}
+.integration{border:1px solid var(--border);border-radius:var(--radius-lg);padding:1rem;display:grid;gap:.75rem;}
+.integration p{font-size:.83rem;color:var(--ink-2);line-height:1.55;margin:.4rem 0;}
+.actions{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;}
+.connected{font-size:.7rem;color:var(--ok);font-weight:500;margin-left:.5rem;}
+.callback{overflow-wrap:anywhere;display:block;padding:.5rem;background:var(--surface-subtle);font-size:.78rem;}
+.field{display:grid;gap:.25rem;margin:.75rem 0;}
+.config{background:var(--surface-subtle);}
+</style>

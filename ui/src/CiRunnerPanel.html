@@ -39,6 +39,32 @@
   let context = ''
   let labels = ''
   let token = ''
+  let authMode = 'token'
+  let integrations = []
+  let repositories = []
+  let loadingRepos = false
+  let integrationError = ''
+  const integration = () => integrations.find(x=>x.provider===provider)
+  const application = () => authMode === 'application'
+  const repositoryKey = repo => repo.project_id !== null ? String(repo.project_id) : repo.full_name
+  const chooseRepository = key => {
+    const repo=repositories.find(r=>repositoryKey(r)===key)
+    if (!repo) { owner='';repository='';projectId='';return }
+    owner=repo.owner;repository=repo.repository;projectId=repo.project_id===null?'':String(repo.project_id)
+  }
+  const selectedRepository = () => provider==='gitlab' ? projectId : owner && repository ? owner+'/'+repository : ''
+  const authMethod = async value => {
+    authMode=value;token='';integrationError='';owner='';repository='';projectId='';repositories=[]
+    if (!application() || !integration()?.connected) return
+    if (provider==='gitea' || provider==='forgejo') instance=integration().instance || ''
+    const expected=provider
+    loadingRepos=true
+    try {
+      const rows=await api.integrationRepositories(provider)
+      if (editing && provider===expected && application()) repositories=rows
+    } catch (failure) { if (editing && provider===expected && application()) integrationError=failure.message }
+    finally { loadingRepos=false }
+  }
   let trusted = false
   let bound = machine.id
   let dialog = null
@@ -46,7 +72,7 @@
   const clearEditor = () => {
     editing = false
     steppingUp = false
-    token = ''; error = ''; trusted = false
+    token = ''; error = ''; trusted = false; repositories=[]; integrationError='';authMode='token' 
   }
   const closeEditor = () => {
     clearEditor()
@@ -71,6 +97,8 @@
     const id = machine.id
     error = ''; token = ''; trusted = false; owner = ''; repository = ''; projectId = ''; instance = ''; group = '1'; scope = 'repository'; labels = ''
     provider = value
+    authMode = 'application'
+    integrations=[];repositories=[];integrationError=''
     mode = containerAvailable() ? 'container' : 'native'
     context = contexts().includes(cap()?.docker_context) ? cap().docker_context : contexts().includes('default') ? 'default' : contexts()[0] ?? ''
     editing = true
@@ -78,13 +106,23 @@
     await $tick()
     if (editing && machine.id === id && ready() && !active() && dialog?.isConnected && !dialog.open) dialog.showModal()
     else if (!dialog?.open) clearEditor()
+    if (editing && machine.id===id) {
+      try {
+        const list=await api.listIntegrations()
+        if (editing && machine.id===id && provider===value) {
+          integrations=list
+          if (application() && integration()?.connected) authMethod('application')
+        }
+      } catch { if(editing && machine.id===id) { integrationError='Could not load connections. You can still use a manual access token.' } }
+    }
   }
   const update = (id, value) => {
     if (machine.id === id) { $emit('replace', { ...machine, ci_runner: value }); $emit('refresh') }
   }
   const availableForActivation = () => editing && ready() && !active() && providerAvailable(provider) &&
-    (provider === 'github' || nativeAvailable()) && (mode === 'container' ? containerAvailable() : nativeAllowed())
-  const draft = () => ({ provider, githubScope: scope, instance, projectId, owner, repository, group, mode, context, labels, token, trusted })
+    (provider === 'github' || nativeAvailable()) && (mode === 'container' ? containerAvailable() : nativeAllowed()) &&
+    (!application() || (integration()?.connected && !loadingRepos && (provider === 'github' && scope === 'organization' ? integration().accounts.includes(owner) : repositories.some(r=>repositoryKey(r)===selectedRepository()))))
+  const draft = () => ({ provider, githubScope: scope, instance, projectId, owner, repository, group, mode, context, labels, token, trusted, application:application() })
   const requestActivation = () => {
     error = ''
     if (!availableForActivation() || busy || steppingUp) return
@@ -99,12 +137,12 @@
     token = ''
     // The non-secret draft remains; focus returns to the emptied token field.
     await $tick()
-    if (editing && dialog?.open && !steppingUp) $self('.ci-form input[type=password]')?.focus()
+    if (editing && dialog?.open && !steppingUp) ($self('.ci-form input[type=password]') ?? $self('.ci-form button[type=submit]'))?.focus()
   }
   const enable = async (value) => {
     const normalized = normalizeCode(value)
     if (!normalized) throw new Error('Enter a fresh six-digit lan-c0d3r authenticator code.')
-    if (!steppingUp || busy || !availableForActivation() || !trusted || !token.trim()) {
+    if (!steppingUp || busy || !availableForActivation() || !trusted || (!application() && !token.trim())) {
       error = 'Runner is not available. Check the configuration and machine status.'
       closeStep()
       return
@@ -117,7 +155,7 @@
     } catch (failure) {
       // Return to the still-populated configuration on failure. Never retain
       // the provider token after a request, or automatically retry activation.
-      if (machine.id === id) error = `${failure.message} Re-enter the provider access token before trying again.`
+      if (machine.id === id) error = application() ? failure.message : `${failure.message} Re-enter the provider access token before trying again.`
     } finally { if (machine.id === id) { busy = false; token = ''; if (steppingUp) closeStep() } }
   }
   const drain = async () => {
@@ -176,24 +214,35 @@
     <div class="ci-modal-room">
     <form class="ci-form" :inert="steppingUp" @submit.prevent="requestActivation">
     <fieldset class="ci-form-body" :disabled="busy || steppingUp">
+    <div class="ci-auth" role="group" aria-label="Authentication method">
+      <label><input type="radio" name="ci-auth-mode" value="application" :checked="application()" @change="authMethod('application')" /> Connected application <span class="recommended">Recommended</span></label>
+      <label><input type="radio" name="ci-auth-mode" value="token" :checked="!application()" @change="authMethod('token')" /> Access token</label>
+      <p :if="application() && !integration()?.connected" class="ci-note">Connect this provider once in <a href="#/integrations" @click="cancel">Settings → Integrations</a>, then return here.</p>
+      <p :if="integrationError" class="notice error">{{integrationError}}</p>
+    </div>
     <div class="ci-fields">
-      <label :if="provider==='gitea' || provider==='forgejo'" class="field"><span class="label">{{provider==='forgejo' ? 'Forgejo' : 'Gitea'}} instance (HTTPS)</span><input class="field-input" type="url" autocomplete="off" required :value="instance" @input="instance=$event.target.value" placeholder="https://git.example.com" /><small>Trusted instance origin, no subpath.</small></label>
-      <label :if="provider==='gitlab'" class="field"><span class="label">Private project ID</span><input class="field-input" type="number" min="1" step="1" required :value="projectId" @input="projectId=$event.target.value" placeholder="12345678" /><small>From the GitLab project overview.</small></label>
+      <label :if="application() && integration()?.connected && !(provider==='github' && scope==='organization')" class="field"><span class="label">Private {{provider==='gitlab'?'project':'repository'}}</span>
+        <select class="field-input ci-repo-picker" :aria-label="provider==='gitlab'?'Private project':'Private repository'" required :disabled="loadingRepos" :value="selectedRepository()" @change="chooseRepository($event.target.value)"><option value="">{{loadingRepos?'Loading…':'Choose a private repository'}}</option><option :each="r in repositories" :key="repositoryKey(r)" :value="repositoryKey(r)">{{r.full_name}}</option></select>
+      </label>
+      <label :if="application() && integration()?.connected && provider==='github' && scope==='organization'" class="field"><span class="label">Organization</span><select class="field-input" required :value="owner" @change="owner=$event.target.value"><option value="">Choose account</option><option :each="account in integration().accounts" :key="account" :value="account">{{account}}</option></select></label>
+      <label :if="!application() && (provider==='gitea' || provider==='forgejo')" class="field"><span class="label">{{provider==='forgejo' ? 'Forgejo' : 'Gitea'}} instance (HTTPS)</span><input class="field-input" type="url" autocomplete="off" required :value="instance" @input="instance=$event.target.value" placeholder="https://git.example.com" /><small>Trusted instance origin, no subpath.</small></label>
+      <label :if="!application() && provider==='gitlab'" class="field"><span class="label">Private project ID</span><input class="field-input" type="number" min="1" step="1" required :value="projectId" @input="projectId=$event.target.value" placeholder="12345678" /><small>From the GitLab project overview.</small></label>
       <label :if="provider==='github'" class="field"><span class="label">Scope</span><select class="field-input" :value="scope" @change="scope=$event.target.value"><option value="repository">Private repository</option><option value="organization">Restricted organization group</option></select></label>
-      <label :if="provider!=='gitlab'" class="field"><span class="label">{{provider==='forgejo' ? 'Forgejo owner' : provider==='gitea' ? 'Gitea owner' : 'GitHub owner'}}</span><input class="field-input" autocomplete="off" required :value="owner" @input="owner=$event.target.value" placeholder="my-org" /></label>
-      <label :if="provider==='gitea' || provider==='forgejo' || (provider==='github' && scope==='repository')" class="field"><span class="label">Repository</span><input class="field-input" autocomplete="off" required :value="repository" @input="repository=$event.target.value" placeholder="my-project" /></label>
+      <label :if="!application() && provider!=='gitlab'" class="field"><span class="label">{{provider==='forgejo' ? 'Forgejo owner' : provider==='gitea' ? 'Gitea owner' : 'GitHub owner'}}</span><input class="field-input" autocomplete="off" required :value="owner" @input="owner=$event.target.value" placeholder="my-org" /></label>
+      <label :if="!application() && (provider==='gitea' || provider==='forgejo' || (provider==='github' && scope==='repository'))" class="field"><span class="label">Repository</span><input class="field-input" autocomplete="off" required :value="repository" @input="repository=$event.target.value" placeholder="my-project" /></label>
       <label :if="provider==='github' && scope==='organization'" class="field"><span class="label">Runner group ID</span><input class="field-input" type="number" min="1" required :value="group" @input="group=$event.target.value" /><small>Group must be restricted to selected private repositories.</small></label>
       <label class="field"><span class="label">Execution</span><select class="field-input" :value="mode" @change="mode=$event.target.value"><option value="container" :disabled="!containerAvailable()">Linux container (default)</option><option value="native" :disabled="!nativeAllowed()">Native (dedicated SSH user)</option></select></label>
       <label :if="mode==='container'" class="field"><span class="label">Local Docker context</span><select class="field-input" :value="context" @change="context=$event.target.value"><option :each="ctx in contexts()" :key="ctx" :value="ctx">{{ctx}}</option></select></label>
       <label class="field"><span class="label">{{ provider==='gitlab' ? 'Extra tags' : 'Extra labels' }}</span><input class="field-input" autocomplete="off" :value="labels" @input="labels=$event.target.value" placeholder="build, test" /><small>Includes {{ provider === 'github' ? 'self-hosted, ' : '' }}lan-c0d3r, lan-c0d3r-{{machine.id}}, OS and architecture.</small></label>
-      <label class="field"><span class="label">{{ provider==='forgejo' ? 'Forgejo access token' : provider==='gitea' ? 'Gitea access token' : provider==='gitlab' ? 'GitLab access token' : 'GitHub access token' }}</span><input class="field-input" type="password" autocomplete="off" required :value="token" @input="token=$event.target.value" /><small>Scoped runner-management token. Stored only in gateway memory.</small></label>
+      <label :if="!application()" class="field"><span class="label">{{ provider==='forgejo' ? 'Forgejo access token' : provider==='gitea' ? 'Gitea access token' : provider==='gitlab' ? 'GitLab access token' : 'GitHub access token' }}</span><input class="field-input" type="password" autocomplete="off" required :value="token" @input="token=$event.target.value" /><small>Scoped runner-management token. Stored only in gateway memory.</small></label>
     </div>
-    <p :if="provider==='github'" class="ci-note">Use a <a href="https://docs.github.com/en/rest/actions/self-hosted-runners" target="_blank" rel="noopener noreferrer">scoped GitHub token</a> (repository Administration: write or organization Self-hosted runners: write). Re-enter the token after a restart.</p>
+    <p :if="application() && integration()?.connected" class="ci-note">The gateway automatically renews the application token. The runner receives only its ephemeral runner credential.</p>
+    <p :if="provider==='github' && !application()" class="ci-note">Use a <a href="https://docs.github.com/en/rest/actions/self-hosted-runners" target="_blank" rel="noopener noreferrer">scoped GitHub token</a> (repository Administration: write or organization Self-hosted runners: write). Re-enter the token after a restart.</p>
     <p :if="provider==='github' && mode==='container'" class="ci-note">Pulls the official GitHub Actions runner image. Each job gets a new unprivileged container without host mounts or a Docker socket; Docker-in-Docker and container actions are not enabled. The machine must already have a running local Docker context.</p>
     <div :if="provider==='github' && mode==='native'" class="ci-note"><p>Native jobs run as the SSH user. Use a dedicated non-administrator account with no personal files or credentials. Download and unpack the <a href="https://github.com/actions/runner/releases/latest" target="_blank" rel="noopener noreferrer">official runner archive</a>, without configuring it, into the following template directory. Each job gets its own fresh copy.</p><code>{{ cap()?.os === 'windows' ? '%LOCALAPPDATA%\\lan-c0d3r\\ci\\github-template' : '~/.local/share/lan-c0d3r/ci/github-template' }}</code></div>
-    <div :if="provider==='gitlab'" class="ci-note"><p>Use an expiring access token with <code>read_api</code>, <code>create_runner</code> and <code>manage_runner</code> for a private project you own. Re-enter it after a restart. Jobs must be tagged and use protected refs. The official <a href="https://docs.gitlab.com/runner/install/" target="_blank" rel="noopener noreferrer">GitLab Runner</a> (17.1 or later) must be prepared manually under a dedicated non-administrator SSH account:</p><code>{{ cap()?.os === 'windows' ? '%LOCALAPPDATA%\\lan-c0d3r\\ci\\gitlab-template\\gitlab-runner.exe' : '~/.local/share/lan-c0d3r/ci/gitlab-template/gitlab-runner' }}</code><p>{{ mode==='container' ? 'Jobs run in unprivileged Docker containers, without host mounts or a Docker socket. The runner manager uses your selected local Docker context.' : 'Native jobs execute as the dedicated SSH user and can access that account’s files and credentials. Use only a trusted, disposable account.' }}</p><p :if="!nativeAvailable()" class="notice error">GitLab requires a dedicated non-administrator SSH user in either mode.</p></div>
-    <div :if="provider==='gitea'" class="ci-note"><p>Use a trusted Gitea instance with valid HTTPS and Gitea 1.26+ repository runner API. Enter a repository-scoped access token with repository administrator permission. Only private repositories and ephemeral one-job runners are supported. Prepare <a href="https://docs.gitea.com/runner/installation/binary/" target="_blank" rel="noopener noreferrer">Gitea Runner 5.x</a> manually under a dedicated non-administrator SSH account:</p><code>{{ cap()?.os === 'windows' ? '%LOCALAPPDATA%\\lan-c0d3r\\ci\\gitea-template\\gitea-runner.exe' : '~/.local/share/lan-c0d3r/ci/gitea-template/gitea-runner' }}</code><p>{{ mode==='container' ? 'Jobs use the selected local Docker daemon without privileged mode, host mounts or a Docker socket inside jobs.' : 'Native jobs execute as the dedicated SSH user. Use only a trusted, disposable account.' }}</p><p :if="!nativeAvailable()" class="notice error">Gitea requires a dedicated non-administrator SSH user.</p></div>
-    <div :if="provider==='forgejo'" class="ci-note"><p>Use your trusted Forgejo HTTPS origin and an expiring access token scoped to this private repository with <code>write:repository</code>. Requires the modern runner registration and job-handle API (Forgejo 15+ with job handles; current release recommended). The gateway creates an ephemeral runner only when a matching job is queued.</p><p :if="mode==='container'">The official Forgejo Runner 13 image runs in the selected Linux Docker context. The manager uses the daemon socket, but jobs receive no socket or host mounts. No native Forgejo binary needed on macOS.</p><div :else><p>Native mode is officially supported on Linux only. Prepare the <a href="https://forgejo.org/docs/latest/admin/actions/installation/binary/" target="_blank" rel="noopener noreferrer">official Forgejo Runner 13.x binary</a> under the dedicated SSH account:</p><code>~/.local/share/lan-c0d3r/ci/forgejo-template/forgejo-runner</code></div><p :if="!nativeAvailable()" class="notice error">Forgejo requires a dedicated non-administrator SSH account.</p></div>
+    <div :if="provider==='gitlab'" class="ci-note"><p :if="!application()">Use an expiring access token with <code>read_api</code>, <code>create_runner</code> and <code>manage_runner</code> for a private project you own. Re-enter it after a restart.</p><p>Jobs must be tagged and use protected refs. The official <a href="https://docs.gitlab.com/runner/install/" target="_blank" rel="noopener noreferrer">GitLab Runner</a> (17.1 or later) must be prepared manually under a dedicated non-administrator SSH account:</p><code>{{ cap()?.os === 'windows' ? '%LOCALAPPDATA%\\lan-c0d3r\\ci\\gitlab-template\\gitlab-runner.exe' : '~/.local/share/lan-c0d3r/ci/gitlab-template/gitlab-runner' }}</code><p>{{ mode==='container' ? 'Jobs run in unprivileged Docker containers, without host mounts or a Docker socket. The runner manager uses your selected local Docker context.' : 'Native jobs execute as the dedicated SSH user and can access that account’s files and credentials. Use only a trusted, disposable account.' }}</p><p :if="!nativeAvailable()" class="notice error">GitLab requires a dedicated non-administrator SSH user in either mode.</p></div>
+    <div :if="provider==='gitea'" class="ci-note"><p>Use a trusted Gitea instance with valid HTTPS and Gitea 1.26+ repository runner API. {{ application() ? 'The connected application must have repository administrator permission.' : 'Enter a scoped access token with repository administrator permission.' }} Only private repositories and ephemeral one-job runners are supported. Prepare <a href="https://docs.gitea.com/runner/installation/binary/" target="_blank" rel="noopener noreferrer">Gitea Runner 5.x</a> manually under a dedicated non-administrator SSH account:</p><code>{{ cap()?.os === 'windows' ? '%LOCALAPPDATA%\\lan-c0d3r\\ci\\gitea-template\\gitea-runner.exe' : '~/.local/share/lan-c0d3r/ci/gitea-template/gitea-runner' }}</code><p>{{ mode==='container' ? 'Jobs use the selected local Docker daemon without privileged mode, host mounts or a Docker socket inside jobs.' : 'Native jobs execute as the dedicated SSH user. Use only a trusted, disposable account.' }}</p><p :if="!nativeAvailable()" class="notice error">Gitea requires a dedicated non-administrator SSH user.</p></div>
+    <div :if="provider==='forgejo'" class="ci-note"><p>{{ application() ? 'The authorized integration must belong to a dedicated account with access to the intended private repositories.' : 'Use your trusted Forgejo HTTPS origin and an expiring access token with write:repository and repository administration permission.' }} Requires the modern runner registration and job-handle API (Forgejo 15+ with job handles; current release recommended). The gateway creates an ephemeral runner only when a matching job is queued.</p><p :if="mode==='container'">The official Forgejo Runner 13 image runs in the selected Linux Docker context. The manager uses the daemon socket, but jobs receive no socket or host mounts. No native Forgejo binary needed on macOS.</p><div :else><p>Native mode is officially supported on Linux only. Prepare the <a href="https://forgejo.org/docs/latest/admin/actions/installation/binary/" target="_blank" rel="noopener noreferrer">official Forgejo Runner 13.x binary</a> under the dedicated SSH account:</p><code>~/.local/share/lan-c0d3r/ci/forgejo-template/forgejo-runner</code></div><p :if="!nativeAvailable()" class="notice error">Forgejo requires a dedicated non-administrator SSH account.</p></div>
     <label class="ci-trust"><input type="checkbox" :checked="trusted" @change="trusted=$event.target.checked" /> I trust the workflows in this private scope and will use a dedicated account or isolated container. A runner executes repository code on this machine.</label>
     </fieldset>
     <p :if="error" class="notice error" role="alert">{{error}}</p>
@@ -235,6 +284,7 @@
 .ci-form-header h1 { margin:0; color:var(--ink); font-size:1.0625rem; font-weight:650; letter-spacing:-.02em; }
 .ci-subtitle { margin:.3rem 0 0; color:var(--ink-2); font-size:.8rem; overflow-wrap:anywhere; }
 .ci-form-body { min-width:0; margin:0; padding:0; border:0; }
+.ci-auth {display:flex;flex-wrap:wrap;gap:.75rem;align-items:center;margin-bottom:1rem;} .ci-auth label {display:flex;gap:.35rem;align-items:center;font-size:.85rem;} .recommended {font-size:.7rem;color:var(--ok);}.ci-auth p{flex-basis:100%;}
 .ci-fields {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.85rem;}
 .ci-fields .field {min-width:0;}.ci-fields .field-input {width:100%;min-width:0;}
 @media (max-width: 35rem) { .ci-form, .ci-form-header { padding:1rem; } .ci-fields { grid-template-columns:minmax(0,1fr); } }
