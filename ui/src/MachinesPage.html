@@ -39,6 +39,7 @@
   }
 
   const disconnected = () => !!loadError
+  const verifiedAvailable = (m, r) => !disconnected() && available(m, r)
   const selected = () => machines.find((m) => m.id === selectedId) ?? machines[0] ?? null
 
   // Auto-open log panel while a tmux install is running (e.g. after reload),
@@ -114,7 +115,7 @@
     { name: "agents", label: "Agents", runners: windowsRunners.slice(1) },
   ]
   const windows = (m) => m.ssh.capabilities?.os === "windows"
-  const available = (m, r) => !disconnected() && m.status.state === "online" && (r.name === "shell" || !!m.ssh.capabilities.tools[r.name])
+  const available = (m, r) => m.status.state === "online" && (r.name === "shell" || !!m.ssh.capabilities.tools[r.name])
   const missingTmux = (machine) =>
     machine.ssh.state === "ready" && !!machine.ssh.capabilities && !windows(machine) && !machine.ssh.capabilities.tools.tmux
 
@@ -404,9 +405,9 @@
       <h2>Sessions</h2>
       <div :if="windows(selected()) && selected().ssh.state === 'ready'" class="windows-shell" aria-label="PowerShell sessions">
         <ToolIcon name="shell" />
-        <a :if="available(selected(),windowsRunners[0])" class="btn btn-sm" :href="terminalHref(selected().id,windowsRunners[0].session)">PowerShell</a>
-        <a :if="available(selected(),windowsRunners[0]) && selected().ssh.capabilities.windows_helper" class="btn btn-sm" :href="terminalHref(selected().id,windowsRunners[0].session + '-saved')">Attach persistent</a>
-        <small :if="!available(selected(),windowsRunners[0])">{{ disconnected() ? "Unverified" : "Offline" }}</small>
+        <a :if="verifiedAvailable(selected(),windowsRunners[0])" class="btn btn-sm" :href="terminalHref(selected().id,windowsRunners[0].session)">PowerShell</a>
+        <a :if="verifiedAvailable(selected(),windowsRunners[0]) && selected().ssh.capabilities.windows_helper" class="btn btn-sm" :href="terminalHref(selected().id,windowsRunners[0].session + '-saved')">Attach persistent</a>
+        <small :if="!verifiedAvailable(selected(),windowsRunners[0])">{{ disconnected() ? "Unverified" : "Offline" }}</small>
       </div>
       <button
         type="button"
@@ -428,9 +429,9 @@
           <article :each="runner in group.runners" :key="runner.name" :data-runner="runner.name">
             <strong><ToolIcon :name="runner.name" />{{ runner.label }}</strong>
             <div class="windows-actions">
-              <a :if="available(selected(), runner)" class="btn btn-sm" :href="terminalHref(selected().id,runner.session)">Open direct</a>
+              <a :if="verifiedAvailable(selected(), runner)" class="btn btn-sm" :href="terminalHref(selected().id,runner.session)">Open direct</a>
               <small :else>{{ disconnected() ? "Unverified" : selected().status.state === 'online' ? "Not detected" : "Offline" }}</small>
-              <a :if="available(selected(),runner) && selected().ssh.capabilities.windows_helper && (runner.name !== 'opencode' || selected().ssh.capabilities.windows_opencode_helper)" class="btn btn-sm" :href="terminalHref(selected().id,runner.session + '-saved')">Attach persistent</a>
+              <a :if="verifiedAvailable(selected(),runner) && selected().ssh.capabilities.windows_helper && (runner.name !== 'opencode' || selected().ssh.capabilities.windows_opencode_helper)" class="btn btn-sm" :href="terminalHref(selected().id,runner.session + '-saved')">Attach persistent</a>
             </div>
           </article>
         </div>
