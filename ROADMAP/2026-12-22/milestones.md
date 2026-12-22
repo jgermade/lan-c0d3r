@@ -257,6 +257,17 @@ released.
 **Done when** the measurements are in a record, the egress limits are tested, and v0.2.0
 is released.
 
+## M14: Optional CI runners
+
+- GitHub Actions first: per-machine explicit enable, status, drain and revoke;
+  JIT one-job slots with a fresh container or dedicated native template.
+- Trusted private scopes, scoped in-memory credentials, pinned SSH, fresh TOTP,
+  no host Docker socket or mounts.
+- Later: provider adapters (GitLab, Buildkite), queue-based WoL and suspension.
+
+**Done when** configuration, lifecycle and security checks pass in tests, and
+a trusted private workflow runs on a registered real machine in each mode.
+
 ## Schedule
 
 ```mermaid
@@ -284,6 +295,9 @@ gantt
     AppleContainer backend             :i1, after h2, 5d
     section M9 Kiri
     Kiri through DockerCompatible      :j1, after i1, 3d
+    section M14 CI runners
+    GitHub JIT integration and UI     :ci1, 2026-12-22, 2d
+    Real hardware check and other CI  :ci2, after ci1, 3d
     section M10 Hardening
     Benchmarks on the Mac mini M4      :k1, after j1, 2d
     Egress limits and audit log        :k2, after k1, 3d

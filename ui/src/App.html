@@ -876,7 +876,7 @@
     <div class="stage-slot">
       <main class="stage" :class.turn-right="alwaysRight" :class.edges="atEdges" :class.stage-terminal="active === HOST || !!currentMachine()" :class.stage-multi="visibleCount() > 1">
       <div :if="active === MACHINES && !selectedId" class="stage-scroll">
-        <MachinesPage :api :machines :loaded :loadError :now @add="openEditor('new')" @refresh="refreshMachines()" />
+        <MachinesPage :api :machines :loaded :loadError :now :ciAuthorized="auth?.state === 'signed_in'" @add="openEditor('new')" @refresh="refreshMachines()" />
       </div>
       <div :elseif="active === PROFILES" class="stage-scroll pad">
         <ProfilesPage :api @changed="refreshProfiles()" />
@@ -933,6 +933,7 @@
         <div :if="tab.key === MACHINES && isTabVisible(tab.key)" class="stage-scroll machine-book" @pointerdown="focusPane(tab)">
         <MachinesPage
           :api
+          :ciAuthorized="auth?.state === 'signed_in'"
           :machines
           :selectedId
           :loaded

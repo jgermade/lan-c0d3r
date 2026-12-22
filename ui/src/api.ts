@@ -158,6 +158,23 @@ export interface AppSettings {
   terminal_scroll: TerminalScroll
 }
 
+export type CiRunnerState = "disabled" | "starting" | "idle" | "running_job" | "draining" | "unknown" | "failed"
+export type CiRunnerMode = "container" | "native"
+export type CiRunnerScope = { kind: "repository"; owner: string; repository: string } | { kind: "organization"; owner: string; runner_group_id: number }
+export interface CiRunnerView {
+  state: CiRunnerState
+  enabled: boolean
+  mode: CiRunnerMode | null
+  name: string | null
+  message: string | null
+}
+export interface CiRunnerRequest {
+  config: { scope: CiRunnerScope; mode: CiRunnerMode; labels: string[]; docker_context: string | null }
+  token: string
+  code: string
+  trusted_workflows: boolean
+}
+
 export interface Machine {
   id: number
   name: string
@@ -173,6 +190,7 @@ export interface Machine {
   updated_at: number
   status: MachineStatus
   ssh: SshSummary
+  ci_runner?: CiRunnerView
 }
 
 /** What `POST /api/machines` and `PUT /api/machines/{id}` take. */
@@ -642,6 +660,15 @@ export function parseRotation(value: unknown): Rotation {
   }
 }
 
+export function parseCiRunner(value: unknown): CiRunnerView {
+  if (!isObject(value)) fail("CI runner is not an object")
+  const state = field(value, "state", isString, "a runner state")
+  const mode = field(value, "mode", orNull(isString), "a runner mode or null")
+  if (!["disabled", "starting", "idle", "running_job", "draining", "unknown", "failed"].includes(state)) fail("unknown CI runner state")
+  if (mode !== null && mode !== "container" && mode !== "native") fail("unknown CI runner mode")
+  return { state: state as CiRunnerState, mode: mode as CiRunnerMode | null, enabled: field(value, "enabled", isBoolean, "a boolean"), name: field(value, "name", orNull(isString), "a string or null"), message: field(value, "message", orNull(isString), "a string or null") }
+}
+
 export function parseMachine(value: unknown): Machine {
   if (!isObject(value)) fail("machine is not an object")
   return {
@@ -659,6 +686,7 @@ export function parseMachine(value: unknown): Machine {
     updated_at: field(value, "updated_at", isNumber, "a number"),
     status: parseStatus(value.status),
     ssh: parseSshSummary(value.ssh),
+    ...(value.ci_runner === undefined ? {} : { ci_runner: parseCiRunner(value.ci_runner) }),
   }
 }
 
@@ -884,6 +912,9 @@ export interface Api {
   health(): Promise<Health>
   listMachines(): Promise<Machine[]>
   getMachine(id: number): Promise<Machine>
+  enableCiRunner(id: number, input: CiRunnerRequest): Promise<CiRunnerView>
+  disableCiRunner(id: number): Promise<CiRunnerView>
+  revokeCiRunner(id: number, code: string): Promise<CiRunnerView>
   createMachine(input: MachineInput): Promise<Machine>
   updateMachine(id: number, input: MachineInput): Promise<Machine>
   /** With `removeLine`, lan-c0d3r' line is removed from the machine first. */
@@ -1002,6 +1033,9 @@ export function createApi(rawFetch: Fetch = browserFetch): Api {
     health: () => call("GET", "/api/health", parseHealth),
     listMachines: () => call("GET", "/api/machines", parseMachines),
     getMachine: (id) => call("GET", machine(id), parseMachine),
+    enableCiRunner: (id, input) => call("POST", `${machine(id)}/ci`, parseCiRunner, input),
+    disableCiRunner: id => call("POST", `${machine(id)}/ci/disable`, parseCiRunner),
+    revokeCiRunner: (id, code) => call("POST", `${machine(id)}/ci/revoke`, parseCiRunner, { code }),
     createMachine: (input) => call("POST", "/api/machines", parseMachine, input),
     updateMachine: (id, input) => call("PUT", machine(id), parseMachine, input),
     deleteMachine: (id, removeLine = false) =>

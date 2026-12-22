@@ -40,6 +40,7 @@ pub struct AppState {
     pub status: StatusBoard,
     pub wol: WolSender,
     pub access: Access,
+    pub ci: crate::ci::Manager,
     /// One permit per open terminal.
     pub terminals: Arc<Semaphore>,
     pub(super) windows_helper_install: Arc<Semaphore>,
@@ -55,6 +56,7 @@ impl AppState {
             passkeys: Arc::default(),
             updates: Arc::default(),
             access: Access::new(db.clone()),
+            ci: crate::ci::Manager::default(),
             tunnel: crate::tunnel::Tunnel::new(
                 db.clone(),
                 auth.clone(),
@@ -117,6 +119,12 @@ pub fn router(state: AppState) -> Router {
             "/machines/{id}",
             get(get_machine).put(update_machine).delete(delete_machine),
         )
+        .route(
+            "/machines/{id}/ci",
+            get(super::ci::get).post(super::ci::enable),
+        )
+        .route("/machines/{id}/ci/disable", post(super::ci::disable))
+        .route("/machines/{id}/ci/revoke", post(super::ci::revoke))
         .route("/machines/{id}/files", post(super::files::handle))
         .route("/machines/{id}/wake", post(wake_machine))
         .route("/machines/{id}/check", post(check_machine))
@@ -358,6 +366,7 @@ struct MachineView {
     machine: Machine,
     status: Status,
     ssh: Summary,
+    ci_runner: crate::ci::View,
 }
 
 impl AppState {
@@ -365,6 +374,7 @@ impl AppState {
         Ok(MachineView {
             status: self.status.status(&machine),
             ssh: self.access.summary(machine.id).await?,
+            ci_runner: self.ci.view(machine.id),
             machine,
         })
     }
@@ -417,6 +427,10 @@ async fn update_machine(
     let Path(id) = id?;
     let Json(input) = input?;
     let fields = input.validate().map_err(ApiError::Invalid)?;
+    let _guard = state.ci.operations.lock().await;
+    if state.ci.active(id) {
+        return Err(ci_busy());
+    }
     let machine = state
         .db
         .update_machine(id, fields)
@@ -446,10 +460,15 @@ async fn delete_machine(
     options: Result<Query<DeleteOptions>, QueryRejection>,
 ) -> ApiResult<StatusCode> {
     let Query(options) = options?;
+    let _guard = state.ci.operations.lock().await;
     let machine = state.machine(id).await?;
+    if state.ci.active(machine.id) {
+        return Err(ci_busy());
+    }
     if !state.access.delete(&machine, options.remove_line).await? {
         return Err(ApiError::NotFound);
     }
+    state.ci.clear(machine.id);
     tracing::info!(machine = machine.name, "machine deleted");
     Ok(StatusCode::NO_CONTENT)
 }
@@ -554,12 +573,20 @@ async fn check_machine(
     Ok(Json(state.view(machine).await?))
 }
 
+fn ci_busy() -> ApiError {
+    ApiError::Conflict { message: "Disable the CI runner and wait for its slot to finish before changing, deleting or sleeping this machine.".into(), field: None }
+}
+
 /// Puts a machine to sleep over SSH.
 async fn sleep_machine(
     State(state): State<AppState>,
     id: Result<Path<i64>, PathRejection>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
+    let _guard = state.ci.operations.lock().await;
     let machine = state.machine(id).await?;
+    if state.ci.active(machine.id) {
+        return Err(ci_busy());
+    }
     state.access.sleep(&machine).await?;
     Ok((StatusCode::ACCEPTED, Json(json!({ "sleeping": true }))))
 }
