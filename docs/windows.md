@@ -37,7 +37,13 @@ lan-c0d3r-session.exe serve shell
 lan-c0d3r-session.exe serve agy
 lan-c0d3r-session.exe serve claude
 lan-c0d3r-session.exe serve codex
+lan-c0d3r-session.exe serve opencode
 ```
+
+OpenCode persistence requires an updated helper that supports that runner. Rebuild
+from the version documenting [OpenCode setup](opencode.md), replace the helper on
+the target user's PATH and select **Check now**; older helpers still support the
+original runners but cannot attach an OpenCode console.
 
 Choose **Attach persistent** on the matching card. The button signifies
 helper discovery, not a running console. Each runner has one console and
