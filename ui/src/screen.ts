@@ -17,6 +17,8 @@ export interface Screen {
   machineStatus(status: MachineStatus): void
   retry(): void
   focus(): void
+  /** Paste literal text, without a newline or automatically submitting it. */
+  paste(text: string): void
   /** Closes the connection and removes the terminal. */
   dispose(): void
 }
@@ -100,6 +102,7 @@ export async function openScreen(
     machineStatus: (status) => connection.machineStatus(status),
     retry: () => connection.retry(),
     focus: () => term.focus(),
+    paste: (text) => { term.paste(text); term.focus() },
     dispose: () => {
       clearTimeout(settle)
       observer.disconnect()

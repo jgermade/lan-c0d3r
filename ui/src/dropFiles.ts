@@ -1,0 +1,21 @@
+export const MAX_DROP_FILE = 32 * 1024 * 1024
+export const MAX_DROP_BATCH = 64 * 1024 * 1024
+export const MAX_DROP_FILES = 8
+
+/** The server enforces its own size and name limits as well. */
+export function dropBatch(files: readonly File[]): File[] {
+  if (!files.length) return []
+  if (files.length > MAX_DROP_FILES) throw new Error("Drop up to 8 files at once.")
+  if (files.some(file => file.size > MAX_DROP_FILE)) throw new Error("Files may be at most 32 MiB each.")
+  if (files.reduce((sum, file) => sum + file.size, 0) > MAX_DROP_BATCH) throw new Error("A batch may be at most 64 MiB.")
+  return [...files]
+}
+
+/** Text only, no Enter; single quotes preserve spaces and shell metacharacters. */
+export function pastePath(path: string, windows: boolean): string {
+  return windows ? "'" + path.replaceAll("'", "''") + "'" : "'" + path.replaceAll("'", "'\\''") + "'"
+}
+
+export function isFileDrag(data: DataTransfer | null): boolean {
+  return !!data && Array.from(data.types).includes("Files")
+}

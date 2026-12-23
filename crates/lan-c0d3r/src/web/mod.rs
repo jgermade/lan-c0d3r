@@ -6,6 +6,7 @@ pub mod asset_meta;
 pub mod assets;
 pub mod auth;
 mod ci;
+mod drops;
 mod files;
 pub mod guard;
 mod host;

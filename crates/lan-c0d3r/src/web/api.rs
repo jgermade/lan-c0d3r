@@ -45,6 +45,7 @@ pub struct AppState {
     /// One permit per open terminal.
     pub terminals: Arc<Semaphore>,
     pub(super) windows_helper_install: Arc<Semaphore>,
+    pub(super) drops: Arc<Semaphore>,
     /// Root-managed local broker socket. Not a web setting; injectable by tests.
     pub host_terminal_socket: std::path::PathBuf,
     /// The tunnel, and the HTTPS client it uses.
@@ -70,6 +71,7 @@ impl AppState {
             wol,
             terminals: Arc::new(Semaphore::new(terminal::MAX_TERMINALS)),
             windows_helper_install: Arc::new(Semaphore::new(1)),
+            drops: Arc::new(Semaphore::new(1)),
             host_terminal_socket: crate::host_terminal::SOCKET.into(),
         }
     }
@@ -151,6 +153,10 @@ pub fn router(state: AppState) -> Router {
         .route("/machines/{id}/ci/disable", post(super::ci::disable))
         .route("/machines/{id}/ci/revoke", post(super::ci::revoke))
         .route("/machines/{id}/files", post(super::files::handle))
+        .route(
+            "/machines/{id}/sessions/{name}/drop",
+            post(super::drops::upload),
+        )
         .route("/machines/{id}/wake", post(wake_machine))
         .route("/machines/{id}/check", post(check_machine))
         .route("/machines/{id}/sleep", post(sleep_machine))

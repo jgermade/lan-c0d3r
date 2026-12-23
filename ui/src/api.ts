@@ -929,7 +929,11 @@ async function send<T>(
   // An API request is not a browser navigation. Do not follow an access
   // proxy's cross-origin sign-in redirect (or send a mutation to a new URL).
   const init: RequestInit = { method, headers, redirect: "manual", credentials: "same-origin", ...(reading ? { cache: "no-store" } : {}) }
-  if (body !== undefined) {
+  if (body instanceof Blob) {
+    headers["content-type"] = "application/octet-stream"
+    if (body instanceof File) headers["X-Lan-C0d3r-Filename"] = encodeURIComponent(body.name)
+    init.body = body
+  } else if (body !== undefined) {
     headers["content-type"] = "application/json"
     init.body = JSON.stringify(body)
   }
@@ -1018,6 +1022,20 @@ async function send<T>(
 
 const nothing = (): void => undefined
 
+export interface StagedFile {
+  path: string
+  size: number
+}
+
+export function parseStagedFile(value: unknown): StagedFile {
+  if (!isObject(value)) fail("file staging result is not an object")
+  const path = field(value, "path", isString, "a string")
+  const size = field(value, "size", isNumber, "a number")
+  if (!(/^(?:\/|[A-Za-z]:\\)/.test(path)) || /[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/u.test(path) ||
+      !Number.isSafeInteger(size) || size < 0) fail("invalid staged path or size")
+  return { path, size }
+}
+
 export interface FileRequest {
   session: string | null
   root: string | null
@@ -1092,6 +1110,7 @@ export interface Api {
   rotateKey(id: number): Promise<Rotation>
   resetKey(id: number): Promise<Enrollment>
   listSessions(id: number): Promise<TmuxSession[]>
+  dropFile(id: number, name: string, file: File): Promise<StagedFile>
   /** Starts a detached session running the SSH user's shell, or a profile's program. */
   createSession(id: number, session: NewSession): Promise<TmuxSession>
   /** Ends the session and everything running in it. */
@@ -1293,6 +1312,12 @@ export function createApi(rawFetch: Fetch = browserFetch, origin = typeof locati
     resetKey: (id) => call("POST", `${machine(id)}/ssh/reset`, parseEnrollment),
     files: (id, input) => call("POST", `${machine(id)}/files`, parseFiles, input),
     listSessions: (id) => call("GET", `${machine(id)}/sessions`, parseSessions),
+    dropFile: (id, name, file) =>
+      call("POST", `${session(id, name)}/drop`, parseStagedFile, file)
+        .then(result => {
+          if (result.size !== file.size) fail("the staged file size does not match")
+          return result
+        }),
     createSession: (id, { name, profile = null, folder = null, remote_control }) =>
       call(
         "POST",

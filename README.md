@@ -36,6 +36,21 @@ There is no change to the issuer, secret, code algorithm or existing enrollments
 The gateway and its web UI do not fetch the image; an authenticator may
 optionally retrieve it over HTTPS.
 
+## Share files with a session
+
+Drop files directly onto a connected tmux shell or agent terminal, or select
+files with the upload button in its header. Native Windows sessions can use
+the same control. lan-c0d3r uploads the bytes over the machine's verified SSH
+connection to a new private directory in that machine's OS temporary area;
+it never writes to the panel's current workspace or overwrites an existing
+file. Copy the full remote path or insert it as a quoted string into the
+terminal without submitting it. The path is not a gateway download link.
+Files are limited to 32 MiB each (up to eight files and 64 MiB per selection),
+with one upload at a time on the gateway. Temporary files follow the target's
+ordinary temp-directory cleanup policy; make a permanent copy yourself if
+needed. The separate passkey-gated local gateway shell does not support this
+feature yet.
+
 ## Local gateway terminal
 
 Select **Terminal** from **Host overview**. The Linux gateway needs no SSH
