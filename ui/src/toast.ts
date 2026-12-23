@@ -108,7 +108,7 @@ export function showToast(message: string, { tone = "ok", duration, key, persist
     action.type = "button"
     action.className = "lc-toast-action"
     action.textContent = "Reconnect"
-    action.title = "Reload this tab to restore gateway access."
+    action.title = "Reload this tab to restore gateway access; unsaved page state will be discarded."
     action.addEventListener("click", () => window.location.reload())
     toast.append(action)
   }
@@ -142,7 +142,7 @@ export function showToast(message: string, { tone = "ok", duration, key, persist
 /** One shared notification across all pages; recovery replaces the outage. */
 export function showConnectionToast(connected: boolean, issue: ConnectionIssue | null = null): void {
   const access = !connected && issue === "access"
-  showToast(connected ? "Connection restored" : access ? "Gateway access needs to be restored." : "Connection lost. Reconnecting…", {
+  showToast(connected ? "Gateway API restored" : access ? "Gateway API access needs to be restored." : "Gateway API unavailable. Reconnecting…", {
     key: "gateway-connection",
     tone: connected ? "ok" : "error",
     persistent: !connected,

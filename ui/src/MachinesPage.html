@@ -1,4 +1,4 @@
-<script :setup="{ api, machines = [], selectedId = null, loaded = false, loadError = '', now = Date.now() / 1000, openSessionsFor = null, sessionsByMachine = {}, profiles = [], ciAuthorized = false }">
+<script :setup="{ api, machines = [], selectedId = null, loaded = false, loadError = '', apiUnavailable = false, now = Date.now() / 1000, openSessionsFor = null, sessionsByMachine = {}, profiles = [], ciAuthorized = false }">
   const FilesButton = await import("./FilesButton.html")
   const CiRunnerPanel = await import("./CiRunnerPanel.html")
   // Details for the machine selected in the top bar.
@@ -40,8 +40,9 @@
   }
 
   const { isConnectionMessage } = await import("./api")
-  const disconnected = () => !!loadError
-  const verifiedAvailable = (m, r) => !disconnected() && available(m, r)
+  const statusStale = () => !!loadError
+  const disconnected = () => apiUnavailable || statusStale()
+  const verifiedAvailable = (m, r) => !statusStale() && available(m, r)
   const selected = () => machines.find((m) => m.id === selectedId) ?? machines[0] ?? null
 
   // Auto-open log panel while a tmux install is running (e.g. after reload),
@@ -276,25 +277,25 @@
             <span class="sep">·</span>
             <span>{{ selected().power_method === "wol" ? "Wake-on-LAN" : "Manual power" }}</span>
           </span>
-          <span :if="statusDetail(selected().status, now, !disconnected())" class="fact probe">
+          <span :if="statusDetail(selected().status, now, !statusStale())" class="fact probe">
             <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="10" cy="10" r="7.5" />
               <path d="M10 6v4l2.5 1.5" />
             </svg>
-            {{ statusDetail(selected().status, now, !disconnected()) }}
+            {{ statusDetail(selected().status, now, !statusStale()) }}
           </span>
         </div>
       </div>
 
       <div class="header-right">
         <div class="pills">
-          <span class="pill" :class="sshView(selected().ssh, !disconnected()).tone">
+          <span class="pill" :class="sshView(selected().ssh, !statusStale()).tone">
             <span class="dot" aria-hidden="true"></span>
-            {{ sshView(selected().ssh, !disconnected()).label }}
+            {{ sshView(selected().ssh, !statusStale()).label }}
           </span>
-          <span class="pill" :class="statusView(selected().status, !disconnected()).tone">
+          <span class="pill" :class="statusView(selected().status, !statusStale()).tone">
             <span class="dot" aria-hidden="true"></span>
-            {{ statusView(selected().status, !disconnected()).label }}
+            {{ statusView(selected().status, !statusStale()).label }}
           </span>
         </div>
 
@@ -420,9 +421,9 @@
       <h2>Sessions</h2>
       <div :if="windows(selected()) && selected().ssh.state === 'ready'" class="windows-shell" aria-label="PowerShell sessions">
         <ToolIcon name="shell" />
-        <a :if="verifiedAvailable(selected(),windowsRunners[0])" class="btn btn-sm" :href="terminalHref(selected().id,windowsRunners[0].session)">PowerShell</a>
-        <a :if="verifiedAvailable(selected(),windowsRunners[0]) && selected().ssh.capabilities.windows_helper" class="btn btn-sm" :href="terminalHref(selected().id,windowsRunners[0].session + '-saved')">Attach persistent</a>
-        <small :if="!verifiedAvailable(selected(),windowsRunners[0])">{{ disconnected() ? "Unverified" : "Offline" }}</small>
+        <a :if="verifiedAvailable(selected(),windowsRunners[0])" class="btn btn-sm" :href="disconnected() ? null : terminalHref(selected().id,windowsRunners[0].session)" :aria-disabled="disconnected()">PowerShell</a>
+        <a :if="verifiedAvailable(selected(),windowsRunners[0]) && selected().ssh.capabilities.windows_helper" class="btn btn-sm" :href="disconnected() ? null : terminalHref(selected().id,windowsRunners[0].session + '-saved')" :aria-disabled="disconnected()">Attach persistent</a>
+        <small :if="!verifiedAvailable(selected(),windowsRunners[0])">{{ statusStale() ? "Unverified" : "Offline" }}</small>
       </div>
       <button
         type="button"
@@ -444,9 +445,9 @@
           <article :each="runner in group.runners" :key="runner.name" :data-runner="runner.name">
             <strong><ToolIcon :name="runner.name" />{{ runner.label }}</strong>
             <div class="windows-actions">
-              <a :if="verifiedAvailable(selected(), runner)" class="btn btn-sm" :href="terminalHref(selected().id,runner.session)">Open direct</a>
-              <small :else>{{ disconnected() ? "Unverified" : selected().status.state === 'online' ? "Not detected" : "Offline" }}</small>
-              <a :if="verifiedAvailable(selected(),runner) && selected().ssh.capabilities.windows_helper && (runner.name !== 'opencode' || selected().ssh.capabilities.windows_opencode_helper)" class="btn btn-sm" :href="terminalHref(selected().id,runner.session + '-saved')">Attach persistent</a>
+              <a :if="verifiedAvailable(selected(), runner)" class="btn btn-sm" :href="disconnected() ? null : terminalHref(selected().id,runner.session)" :aria-disabled="disconnected()">Open direct</a>
+              <small :else>{{ statusStale() ? "Unverified" : selected().status.state === 'online' ? "Not detected" : "Offline" }}</small>
+              <a :if="verifiedAvailable(selected(),runner) && selected().ssh.capabilities.windows_helper && (runner.name !== 'opencode' || selected().ssh.capabilities.windows_opencode_helper)" class="btn btn-sm" :href="disconnected() ? null : terminalHref(selected().id,runner.session + '-saved')" :aria-disabled="disconnected()">Attach persistent</a>
             </div>
           </article>
         </div>
@@ -480,6 +481,7 @@
       :checking="busy[selected().id] === 'check'"
       :checkDisabled="cardBusy(selected())"
       :gatewayDisconnected="disconnected()"
+      :statusUnverified="statusStale()"
       @check="check(selected())"
       @tool="selectedTool = $event.detail"
       @refresh="$emit('refresh-sessions', $event.detail)"
@@ -489,7 +491,7 @@
       <button type="button" class="btn btn-primary btn-sm" :disabled="disconnected()" @click="openSsh(selected())">Set up SSH</button>
     </div>
 
-    <CiRunnerPanel :api :machine="selected()" :authorized="ciAuthorized" :disconnected="disconnected()"
+    <CiRunnerPanel :api :machine="selected()" :authorized="ciAuthorized" :disconnected="disconnected()" :unverified="statusStale()"
       @replace="$emit('replace', $event.detail)" @refresh="$emit('refresh')" />
 
     <ToolDetailModal

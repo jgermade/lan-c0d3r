@@ -64,6 +64,23 @@ The local shell uses the existing optional passkey check.
 
 ## Connection recovery
 
+The dashboard uses an authenticated, read-only WebSocket (`/api/events`) to
+receive machine, SSH, runner and session observations. One gateway-side producer
+shares the status board and bounded session queries across viewing tabs. A
+complete snapshot every three seconds is also the heartbeat; an unavailable
+session list is distinct from an empty one. The browser falls back to HTTP
+polling if the event stream is unavailable. The HTTP API is monitored
+separately, and commands and configuration changes still use HTTP only. If
+HTTP fails while authorized events remain live, verified status stays visible
+but HTTP actions are disabled. If both channels fail, cached data becomes
+unverified. Terminal and screen sockets are independent.
+
+Device revocation closes the events stream. Tunnel event sockets have a
+30-second maximum lease and must perform a fresh proxy-authorized upgrade;
+an explicit HTTP access rejection immediately closes the browser's event
+stream until HTTP authorization is restored. This bounds proxy authorization
+rechecks rather than reusing an existing socket as indefinite access.
+
 A gateway outage leaves the last known machine and session data visible but
 unverified. The application probes for recovery with bounded read deadlines,
 then refreshed reads re-verify the machine status without reloading the tab.

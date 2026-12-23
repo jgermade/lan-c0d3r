@@ -1,4 +1,4 @@
-<script :setup="{ api, machine, authorized = false, disconnected = false }">
+<script :setup="{ api, machine, authorized = false, disconnected = false, unverified = false }">
   const { normalizeCode } = await import("./auth")
   const { prepareCiRunner } = await import("./ciRunnerForm")
   const { confirmDialog, wireLightDismiss } = await import("./dialog")
@@ -27,7 +27,7 @@
   const providers = [{ id: 'github', name: 'GitHub Actions' }, { id: 'gitlab', name: 'GitLab CI' }, { id: 'gitea', name: 'Gitea Actions' }, { id: 'forgejo', name: 'Forgejo Actions' }]
   const providerName = (id) => providers.find(p => p.id === id)?.name ?? 'CI'
   const currentProvider = () => view().provider ?? (active() ? 'github' : null)
-  const stateFor = (id) => disconnected ? 'unknown' : currentProvider() === id ? view().state : 'disabled'
+  const stateFor = (id) => unverified ? 'unknown' : currentProvider() === id ? view().state : 'disabled'
   let provider = 'github'
   let instance = ''
   let projectId = ''
@@ -199,7 +199,7 @@
       </div>
     </article>
   </div>
-  <p :if="view().message && !disconnected" class="ci-note">{{ view().message }}</p>
+  <p :if="view().message && !unverified" class="ci-note">{{ view().message }}</p>
   <small :if="!authorized && !disconnected" class="ci-note">Sign in with a device to manage CI runners.</small>
   <dialog class="lc-modal wide ci-config-dialog" closedby="any" :aria-labelledby="'ci-config-title-' + machine.id" @cancel="onCancel" @close="onClose">
     <header class="ci-form-header">

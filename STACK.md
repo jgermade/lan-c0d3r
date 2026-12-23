@@ -179,6 +179,7 @@ crates/lan-c0d3r/          # library + the `lan-c0d3r` binary
   src/web/screen.rs         # WebSocket <-> SSH direct-tcpip bridge (noVNC remote screen)
   src/web/sessions.rs       # /api/machines/{id}/sessions
   src/web/terminal.rs       # WebSocket <-> SSH PTY bridge (browser terminals)
+  src/web/events.rs         # bounded, read-only dashboard observations over WebSocket
   src/web/tunnel.rs         # /api/tunnel: set-up, state, TOTP over it, key rotation
   tests/                    # end-to-end tests over TCP (signed in as a device)
   tests/access.rs           # setup, sign-in, devices, lockout, a new secret

@@ -68,11 +68,18 @@ pub async fn list(
     id: Result<Path<i64>, PathRejection>,
 ) -> ApiResult<Json<Vec<TmuxSession>>> {
     let machine = state.machine(id).await?;
-    let tmux = state.access.tmux_path(&machine).await?;
-    let session = state.access.session(&machine).await?;
+    Ok(Json(read_sessions(&state, &machine).await?))
+}
+
+pub(super) async fn read_sessions(
+    state: &AppState,
+    machine: &Machine,
+) -> ApiResult<Vec<TmuxSession>> {
+    let tmux = state.access.tmux_path(machine).await?;
+    let session = state.access.session(machine).await?;
     let result = tmux::list(&session, &tmux).await;
     session.close().await;
-    Ok(Json(result?))
+    Ok(result?)
 }
 
 #[derive(Deserialize)]
