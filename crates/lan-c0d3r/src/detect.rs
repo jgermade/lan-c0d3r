@@ -83,7 +83,7 @@ case "${SHELL:-}" in
   /*/fish)
     login_path=$(limited "$SHELL" -lc 'printf "\nlan-c0d3r-path=%s\n" (string join : -- $PATH)' | sed -n 's/^lan-c0d3r-path=//p' | tail -n 1)
     ;;
-  /*/bash|/*/zsh|/*/sh|/*/dash|/*/ksh|/*/ash)
+  /*/bash|/*/zsh|/*/sh|/*/dash|/*/ksh|/*/mksh|/*/ash)
     login_path=$(limited "$SHELL" -lc 'printf "\nlan-c0d3r-path=%s\n" "$PATH"' | sed -n 's/^lan-c0d3r-path=//p' | tail -n 1)
     ;;
   *) login_path= ;;

@@ -372,7 +372,7 @@ export function sshErrorHint(code: string | null | undefined, machine: Machine):
   switch (code) {
     case "key_refused":
       return (
-        `Check that the command in step 1 ran on this machine as ${machine.ssh_user}. If it did, the ` +
+        `Check that the command in step 2 ran on this machine as ${machine.ssh_user}. If it did, the ` +
         "gateway's address may have changed since: reset the key and run the new command."
       )
     case "password_refused":

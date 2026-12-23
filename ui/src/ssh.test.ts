@@ -299,6 +299,7 @@ describe("SSH views", () => {
 
   it("hint at the fix for an error code", () => {
     expect(sshErrorHint("key_refused", ready())).toContain("as coder")
+    expect(sshErrorHint("key_refused", ready())).toContain("step 2")
     expect(sshErrorHint("unreachable", ready())).toContain("from the gateway")
     expect(sshErrorHint("password_refused", ready())).toContain("password authentication")
     expect(sshErrorHint(null, ready())).toBe("")
