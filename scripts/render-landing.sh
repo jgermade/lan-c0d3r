@@ -13,3 +13,4 @@ root=$(dirname "$0")/..
 mkdir -p "$out"
 sed "s/__RELEASE_VERSION__/$version/g" "$root/site/index.html" > "$out/index.html"
 cp "$root/ui/public/favicon.svg" "$out/favicon.svg"
+cp "$root/site/logo.png" "$out/logo.png"

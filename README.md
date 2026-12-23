@@ -25,6 +25,17 @@ lan-c0d3r runs no daemon on the machines it manages and installs nothing on them
 tmux with the machine's own Homebrew, or the signed optional Windows session helper,
 when you ask. Everything else it needs there is listed, with the commands to run, in [`docs/machine-setup.md`](docs/machine-setup.md).
 
+## Authenticator icon
+
+New TOTP enrollment and replacement QR codes include the optional `image`
+parameter pointing to the public [lan-c0d3r logo](https://jgermade.github.io/lan-c0d3r/logo.png).
+Authenticators that support this extension (such as FreeOTP) can display it;
+Authy chooses a logo based on the issuer and allows manual customization.
+The image is identical for every gateway and contains no credentials.
+There is no change to the issuer, secret, code algorithm or existing enrollments.
+The gateway and its web UI do not fetch the image; an authenticator may
+optionally retrieve it over HTTPS.
+
 ## Local gateway terminal
 
 Select **Terminal** from **Host overview**. The Linux gateway needs no SSH
