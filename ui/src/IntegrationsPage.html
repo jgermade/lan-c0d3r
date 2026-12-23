@@ -113,7 +113,7 @@
 </script>
 
 <section class="integrations">
-  <h2>CI integrations</h2>
+  <h2 class="settings-heading">CI integrations</h2>
   <p class="muted">Connect an application once, then select a private repository when configuring a runner. Manual access tokens remain available on each machine.</p>
   <p :if="error" class="notice error" role="alert">{{error}}</p>
   <article :each="p in providers" :key="p.id" class="integration">

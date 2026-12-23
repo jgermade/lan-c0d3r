@@ -17,13 +17,16 @@
   const { machineColor, platformLabel, statusView, wakeBlocker } = await import("./machines")
   const { DEVICES_HREF, SETTINGS_HREF, TUNNEL_HREF, UPDATES_HREF, directHref, parseRoute, screenHref, sessionsHref, terminalHref } = await import("./routes")
   const { inRunnerOrder, sessionsBlocker } = await import("./sessions")
-  const { DEVICES, HOST, MACHINES, PROFILES, SETTINGS, TUNNEL, SECURITY, UPDATES, INTEGRATIONS, close, follow, isPage, loadTabs, pageStorage, saveTabs, tabTitle, toneOf } =
+  const { DEVICES, HOST, MACHINES, PROFILES, SETTINGS, APPEARANCE, TUNNEL, SECURITY, UPDATES, INTEGRATIONS, close, follow, isPage, loadTabs, pageStorage, saveTabs, tabTitle, toneOf } =
     await import("./tabs")
+  const { settingsSection } = await import("./settingsTabs")
   const { isExposed } = await import("./tunnel")
 
   const storage = pageStorage()
   let tabs = loadTabs(storage)
   let active = HOST
+  // Where closing Settings goes back to.
+  let beforeSettings = "#/"
   let sessionsFor = null
   let started = {}
   let tones = {}
@@ -127,6 +130,7 @@
     else if (active === PROFILES) document.title = "Profiles · lan-c0d3r"
     else if (active === DEVICES) document.title = "Devices · lan-c0d3r"
     else if (active === SETTINGS) document.title = "Settings · lan-c0d3r"
+    else if (active === APPEARANCE) document.title = "Appearance · Settings · lan-c0d3r"
     else if (active === SECURITY) document.title = "Security · Settings · lan-c0d3r"
     else if (active === INTEGRATIONS) document.title = "Integrations · Settings · lan-c0d3r"
     else if (active === UPDATES) document.title = "Updates · Settings · lan-c0d3r"
@@ -440,6 +444,7 @@
   }
   const go = () => {
     const route = parseRoute(window.location.hash)
+    if (!settingsSection(route.page)) beforeSettings = window.location.hash || "#/"
     if (route.page === "machines") {
       sessionsFor = route.sessionsFor
       if (route.sessionsFor !== null) {
@@ -464,6 +469,8 @@
   }
   window.addEventListener("hashchange", navigate)
   $destroyed(() => window.removeEventListener("hashchange", navigate))
+
+  const closeSettings = () => { window.location.hash = beforeSettings }
 
   const closeNavMenu = () => {
     const menu = $self("#main-nav-menu")
@@ -613,8 +620,8 @@
     // Ignore.
   }
 
-  const cycleTheme = () => {
-    theme = theme === "auto" ? "light" : theme === "light" ? "dark" : "auto"
+  const setTheme = (next) => {
+    theme = next
     if (theme === "auto") document.documentElement.removeAttribute("data-theme")
     else document.documentElement.setAttribute("data-theme", theme)
     try {
@@ -624,6 +631,8 @@
       // Ignore.
     }
   }
+
+  const cycleTheme = () => setTheme(theme === "auto" ? "light" : theme === "light" ? "dark" : "auto")
 
   const themeTitle = () =>
     theme === "auto"
@@ -936,7 +945,7 @@
           </svg>
           Devices
         </a>
-        <a class="nav-item" :class.current="active === SETTINGS || active === TUNNEL || active === SECURITY || active === UPDATES || active === INTEGRATIONS" :href="SETTINGS_HREF" @click="closeNavMenu">
+        <a class="nav-item" :class.current="!!settingsSection(active)" :href="SETTINGS_HREF" @click="closeNavMenu">
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="10" cy="10" r="2.75" />
             <path d="M10 3.2v1.6M10 15.2v1.6M3.2 10h1.6M15.2 10h1.6M5.2 5.2l1.1 1.1M13.7 13.7l1.1 1.1M14.8 5.2l-1.1 1.1M6.3 13.7l-1.1 1.1" />
@@ -966,15 +975,16 @@
       <div :elseif="active === DEVICES" class="stage-scroll pad">
         <DevicesPage :api :skew @signedout="$emit('signedout')" />
       </div>
-      <div :elseif="active === SETTINGS || active === TUNNEL || active === SECURITY || active === UPDATES || active === INTEGRATIONS" class="settings-stage">
+      <div :elseif="settingsSection(active)" class="settings-stage">
         <SettingsPage
           :theme
-          @cycle-theme="cycleTheme"
+          @theme="setTheme($event.detail)"
+          @close="closeSettings"
           :api
           :skew
           :tunnel
           @updates-changed="updateAvailable = $event.detail"
-          :initialTab="active === SECURITY ? 'security' : active === UPDATES ? 'updates' : active === INTEGRATIONS ? 'integrations' : active === TUNNEL ? 'tunnel' : 'general'"
+          :initialTab="settingsSection(active)"
           @spines="atEdges = $event.detail"
           @turns="alwaysRight = $event.detail"
           @tunnel-changed="tunnelChanged($event.detail)"
