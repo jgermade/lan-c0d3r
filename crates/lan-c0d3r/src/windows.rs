@@ -17,6 +17,28 @@ pub fn install_helper() -> RemoteCommand {
     RemoteCommand::windows_powershell(include_str!("windows-install-helper.ps1"))
 }
 
+/// Keep the encoded launcher below cmd.exe's command-line limit. The
+/// first stdin line is the restricted public key (data), the remaining
+/// stdin is the fixed gateway-owned script, never request content.
+pub fn enroll_key() -> RemoteCommand {
+    RemoteCommand::windows_powershell(concat!(
+        "$ErrorActionPreference = 'Stop'; ",
+        "if ($env:OS -ne 'Windows_NT') { exit 1 }; ",
+        "$identity = [Security.Principal.WindowsIdentity]::GetCurrent(); ",
+        "if ($identity.Groups.Value -contains 'S-1-5-32-544') { exit 3 }; ",
+        "$line = [Console]::In.ReadLine(); ",
+        "$body = [Console]::In.ReadToEnd(); ",
+        ". ([ScriptBlock]::Create($body)); Add-LanKey $env:USERPROFILE $line",
+    ))
+}
+
+pub fn enrollment_input(line: &str) -> Vec<u8> {
+    let mut input = line.as_bytes().to_vec();
+    input.push(b'\n');
+    input.extend_from_slice(include_bytes!("windows-enroll-key.ps1"));
+    input
+}
+
 pub fn launcher(caps: &Capabilities, name: &str) -> Option<RemoteCommand> {
     if caps.os != "windows" {
         return None;
@@ -66,6 +88,19 @@ fn base_program(program: &'static str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn enrollment_launcher_fits_windows_command_limit() {
+        let line = "fixture restricted public key";
+        assert!(enroll_key().as_str().len() < 8191);
+        let input = enrollment_input(line);
+        assert!(input.starts_with(b"fixture restricted public key\n"));
+        assert_eq!(
+            &input[line.len() + 1..],
+            include_bytes!("windows-enroll-key.ps1")
+        );
+        assert!(!enroll_key().as_str().contains(line));
+    }
+
     #[test]
     fn managed_helper_uses_fixed_windows_path() {
         let c = crate::detect::parse(

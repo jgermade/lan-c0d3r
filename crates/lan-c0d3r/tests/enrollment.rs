@@ -629,3 +629,185 @@ async fn check_now_detects_again_once_ssh_is_ready() {
     assert_eq!(status, StatusCode::OK, "{checked}");
     assert_ne!(checked["status"]["state"], "online");
 }
+
+/// A real SSH password exchange, fixed script and second key-only connection
+/// through the same HTTP endpoint as the UI. No password crosses host-key
+/// verification, authentication, target or TOTP boundaries.
+#[tokio::test]
+async fn password_setup_is_pinned_explicit_and_key_only_afterwards() {
+    use common::sshd::{TEST_PASSWORD, USER};
+    use std::sync::atomic::Ordering;
+    let app = start().await;
+    let sshd = TestSshd::start_with("automatic-ssh", "/bin/sh", true).await;
+    let id = machine_for(&app, &sshd).await;
+    let fingerprint = keys::fingerprint(&sshd.host_key());
+    let payload = |fingerprint: &str, password: &str, code: String| {
+        json!({
+            "user": USER, "host": "127.0.0.1", "port": sshd.port, "fingerprint": fingerprint,
+            "password": password, "windows": false, "code": code
+        })
+    };
+    let count = || sshd.password_attempts.load(Ordering::SeqCst);
+    let endpoint = app.url(&format!("/api/machines/{id}/ssh/enroll"));
+    let anonymous = common::anonymous_client()
+        .post(&endpoint)
+        .header(reqwest::header::ORIGIN, app.origin())
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(payload(&fingerprint, TEST_PASSWORD, app.fresh_code()).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+    let cross_origin = app
+        .client
+        .post(&endpoint)
+        .header(reqwest::header::ORIGIN, "https://not-the-gateway.example")
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(payload(&fingerprint, TEST_PASSWORD, app.fresh_code()).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cross_origin.status(), StatusCode::FORBIDDEN);
+    assert_eq!(count(), 0);
+
+    let (status, _) = post(
+        &app,
+        id,
+        "ssh/enroll",
+        Some(payload(&fingerprint, TEST_PASSWORD, app.fresh_code())),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(count(), 0);
+    pin(&app, id, &sshd).await;
+    let (status, _) = post(
+        &app,
+        id,
+        "ssh/enroll",
+        Some(payload("SHA256:wrong", TEST_PASSWORD, app.fresh_code())),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(count(), 0);
+    let mut wrong_target = payload(&fingerprint, TEST_PASSWORD, app.fresh_code());
+    wrong_target["user"] = json!("another-user");
+    let (status, _) = post(&app, id, "ssh/enroll", Some(wrong_target)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(count(), 0);
+    let (status, _) = post(
+        &app,
+        id,
+        "ssh/enroll",
+        Some(payload(&fingerprint, TEST_PASSWORD, "invalid".into())),
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK);
+    assert_eq!(count(), 0);
+    let (status, rejected) = post(
+        &app,
+        id,
+        "ssh/enroll",
+        Some(payload(&fingerprint, "wrong", app.fresh_code())),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(rejected["code"], "password_refused");
+    assert_eq!(count(), 1);
+    assert!(!sshd.authorized_keys_path().exists());
+    // An attacker presenting a different host key receives no password.
+    sshd.change_host_key(keys::generate());
+    let (status, changed) = post(
+        &app,
+        id,
+        "ssh/enroll",
+        Some(payload(&fingerprint, TEST_PASSWORD, app.fresh_code())),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(changed["code"], "host_key_changed");
+    assert_eq!(count(), 1);
+    assert!(sshd.commands.lock().unwrap().is_empty());
+    pin(&app, id, &sshd).await;
+    let fingerprint = keys::fingerprint(&sshd.host_key());
+    let other = keys::authorized_keys_line(
+        keys::generate().public_key(),
+        "127.0.0.1".parse().unwrap(),
+        "aabbccddeeff",
+        123,
+    );
+    sshd.authorize(&other);
+    let expected = enrollment(&app, id).await["line"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (status, result) = post(
+        &app,
+        id,
+        "ssh/enroll",
+        Some(payload(&fingerprint, TEST_PASSWORD, app.fresh_code())),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["state"], "ready");
+    assert!(!result.to_string().contains(TEST_PASSWORD));
+    assert_eq!(lines(&sshd), [other.clone(), expected.clone()]);
+    assert_eq!(count(), 2);
+    // Retrying explicitly is idempotent; no duplicate line is added.
+    let (status, result) = post(
+        &app,
+        id,
+        "ssh/enroll",
+        Some(payload(&fingerprint, TEST_PASSWORD, app.fresh_code())),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(lines(&sshd), [other, expected]);
+    assert_eq!(count(), 3);
+    let (status, detected) = post(&app, id, "ssh/detect", None).await;
+    assert_eq!(status, StatusCode::OK, "{detected}");
+    assert_eq!(detected["capabilities"]["shell"], "/bin/sh");
+    assert_eq!(count(), 3, "detect never uses password");
+    assert!(
+        sshd.commands
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|command| !command.contains(TEST_PASSWORD))
+    );
+}
+
+#[tokio::test]
+async fn password_setup_and_detection_work_with_fish_login() {
+    use common::sshd::{TEST_PASSWORD, USER};
+    use std::sync::atomic::Ordering;
+    let output = std::process::Command::new("which")
+        .arg("fish")
+        .output()
+        .unwrap();
+    if !output.status.success() {
+        eprintln!("Fish is not installed; CI installs it.");
+        return;
+    }
+    let shell = String::from_utf8(output.stdout).unwrap().trim().to_string();
+    let app = start().await;
+    let sshd = TestSshd::start_with("automatic-fish", &shell, true).await;
+    let id = machine_for(&app, &sshd).await;
+    pin(&app, id, &sshd).await;
+    let (status, result) = post(
+        &app,
+        id,
+        "ssh/enroll",
+        Some(json!({
+            "user": USER, "host": "127.0.0.1", "port": sshd.port,
+            "fingerprint": keys::fingerprint(&sshd.host_key()),
+            "password": TEST_PASSWORD, "windows": false, "code": app.fresh_code()
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["state"], "ready");
+    let (status, detected) = post(&app, id, "ssh/detect", None).await;
+    assert_eq!(status, StatusCode::OK, "{detected}");
+    assert_eq!(detected["capabilities"]["shell"], shell);
+    assert_eq!(sshd.password_attempts.load(Ordering::SeqCst), 1);
+}

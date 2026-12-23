@@ -1,5 +1,13 @@
 # lan-c0d3r: milestones (2026-12-23)
 
+**Automatic SSH setup and login shells (2026-12-23).** Extend M2 with
+a one-time password login only after exact host pinning, signed-in device
+and fresh TOTP. Install the existing restricted public key, then verify
+key-only authentication. Keep the manual flow. Support native Linux/macOS
+and standard Windows OpenSSH accounts; detect the login shell and preserve
+Fish PATH/argument semantics while using fixed POSIX scripts. Test refusal,
+changed host key, duplicate prevention, key-only detection and Windows ACLs.
+
 **Session file drops (2026-12-23).** Extend the remote-files milestone with explicitly selected binary uploads to private temporary directories on registered machine sessions; separate from arbitrary path edits. Test bytes, authorization, no overwrite and native Windows ACLs.
 
 **Native Windows targets (2026-12-21).** OpenSSH and PowerShell, read-only SFTP, native CLI launchers and an optional manually started ConPTY owner. Verify reconnection on Windows. Publish signed native x64/ARM64 helper assets and install the matching helper on explicit request; the user starts the persistent runner manually. Defer writable workspaces until the working directory and atomic replacement can be guaranteed.

@@ -1,7 +1,7 @@
 //! Commands for a machine's shell (STACK.md, security invariant 11).
 //!
 //! SSH sends a command as one string, which the remote login shell (zsh on
-//! macOS, usually bash on Linux) parses. So every command is built here:
+//! macOS, Bash or Fish on Linux) parses. So every command is built here:
 //! programs and scripts come from this crate's code (`&'static str`), and
 //! every value is single-quoted, which both shells read literally. Nothing
 //! else may put text into a command.
@@ -20,16 +20,29 @@ impl fmt::Display for QuoteError {
 
 impl std::error::Error for QuoteError {}
 
-/// Quotes `value` as one POSIX shell word: `'…'`, with each `'` written as
-/// `'\''`. Control characters are refused: no value lan-c0d3r sends needs
-/// them, and a newline or NUL in an argument is how quoting bugs start.
+/// Quotes one word for POSIX shells and Fish. Close the single-quoted
+/// segment and escape both apostrophes and backslashes outside it.
+/// Control characters are refused.
 pub fn quote(value: &str) -> Result<String, QuoteError> {
     if value.chars().any(char::is_control) {
         return Err(QuoteError(
             "control characters cannot be sent to a remote shell",
         ));
     }
-    Ok(format!("'{}'", value.replace('\'', r"'\''")))
+    let mut word = String::from("'");
+    for ch in value.chars() {
+        match ch {
+            '\\' | '\'' => {
+                word.push('\'');
+                word.push('\\');
+                word.push(ch);
+                word.push('\'');
+            }
+            _ => word.push(ch),
+        }
+    }
+    word.push('\'');
+    Ok(word)
 }
 
 /// A command line for the remote shell.
@@ -180,6 +193,31 @@ touch "$file"
 if grep -qxF -- "$line" "$file"; then
   echo "added=0"
   exit 0
+fi
+if [ -s "$file" ] && [ -n "$(tail -c 1 "$file")" ]; then
+  printf '\n' >> "$file"
+fi
+printf '%s\n' "$line" >> "$file"
+echo "added=1"
+"#;
+
+/// Enrollment only accepts a native Linux/macOS shell. Do not follow a
+/// symlink for either SSH path. Preserve every existing key.
+pub const ENROLL_AUTHORIZED_KEY: &str = r#"set -eu
+case "$(uname -s)" in Linux|Darwin) ;; *) exit 3 ;; esac
+line=$1
+umask 077
+dir="$HOME/.ssh"
+file="$dir/authorized_keys"
+[ ! -L "$dir" ] && [ ! -L "$file" ] || exit 3
+mkdir -p "$dir"
+[ -d "$dir" ] || exit 3
+if [ -e "$file" ]; then
+  [ -f "$file" ] || exit 3
+  if grep -qxF -- "$line" "$file"; then
+    echo "added=0"
+    exit 0
+  fi
 fi
 if [ -s "$file" ] && [ -n "$(tail -c 1 "$file")" ]; then
   printf '\n' >> "$file"
@@ -426,7 +464,7 @@ mod tests {
     /// The shells a login can land in that are installed here: macOS logs in
     /// with zsh, most Linux machines with bash.
     fn shells() -> Vec<&'static str> {
-        ["sh", "bash", "zsh"]
+        ["sh", "bash", "zsh", "fish"]
             .into_iter()
             .filter(|shell| {
                 Command::new(shell)
@@ -442,9 +480,9 @@ mod tests {
     fn words_seen_by(shell: &str, command: &str) -> Vec<String> {
         let output = Command::new(shell)
             .arg("-c")
-            .arg(format!(
-                "for word in {command}; do printf '%s\\0' \"$word\"; done"
-            ))
+            // printf is supported by all these shells; the argument list is
+            // parsed by the actual shell, not a second POSIX parser.
+            .arg(format!("printf '%s\\0' {command}"))
             .output()
             .unwrap();
         assert!(
@@ -470,6 +508,9 @@ mod tests {
             "-oProxyCommand=sh",
             "",
             "ünïcödé ✓",
+            r"two\\slashes",
+            r"backslash-before-\'quote",
+            r"trailing\",
         ];
         let command = values
             .iter()
@@ -658,6 +699,22 @@ mod tests {
         );
         assert_eq!(reported("x=1\nremoved=2\n", "removed"), Some("2"));
         assert_eq!(reported("removed=2", "added"), None);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn automatic_setup_refuses_linked_ssh_directory() {
+        let home = temp_home("enroll-link");
+        let other = home.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        std::os::unix::fs::symlink(&other, home.join(".ssh")).unwrap();
+        let (code, _, _) = run(
+            &Script::new(ENROLL_AUTHORIZED_KEY, &["line"]).unwrap(),
+            &home,
+        );
+        assert_ne!(code, 0);
+        assert!(!other.join("authorized_keys").exists());
         std::fs::remove_dir_all(&home).unwrap();
     }
 

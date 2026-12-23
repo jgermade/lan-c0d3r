@@ -400,21 +400,31 @@ each one needs tests.
       fingerprint.
     - A host key that does not match refuses the connection until the user pins it
       again.
-    - lan-c0d3r never asks for, sends or stores the passwords of target machines.
+    - User-approved automatic SSH enrollment is the only password exception
+      (2026-12-23): a signed-in device, fresh TOTP, exact registered account,
+      pinned host fingerprint and explicit request are required. The password
+      travels once over trusted HTTPS and pinned SSH authentication, never
+      in a command, response, log, persistent storage or automatic retry.
+      The one bounded operation only appends the restricted public key to the
+      user's own authorized_keys; verify a new key-only connection before
+      marking ready. Keep manual setup; never elevate or change sshd.
+      A tunnel terminates TLS at the proxy, so use only a trusted gateway or
+      trusted tunnel. Windows enrollment supports standard accounts only.
     - The local gateway PTY is started only via a root-owned Unix socket restricted
       to the gateway service group; its separate dynamic user cannot read the
       web service state, use its update socket, or elevate privileges. Closing
       its connection ends the shell and its service cgroup.
 11. **Remote commands.** Values that come from users (names, paths, images) are checked
-   against strict patterns and quoted for the remote shell. They are never pasted into a
-   command string unchecked.
+   against strict patterns and quoted for the remote shell (including Fish). Fixed Unix
+   scripts run through /bin/sh, not the detected interactive login shell. They are never
+   pasted into a command string unchecked.
 12. **Containers.**
     - Never mount a container runtime's socket.
     - Run as a non-root user, with `--cap-drop=ALL` (adding back only what is
       documented) and `--security-opt no-new-privileges`.
     - Set memory, CPU and PID limits on every container.
     - A container mounts only its own account volume and workspace.
-13. **No secrets in logs**: no TOTP secrets or codes, cookies, keys or agent tokens.
+13. **No secrets in logs**: no TOTP secrets or codes, cookies, keys, target passwords or agent tokens.
 
 ## Git workflow
 

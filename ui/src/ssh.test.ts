@@ -129,6 +129,21 @@ describe("SSH requests", () => {
     expect(bodies[2]).toEqual({ fingerprint: "SHA256:abc" })
   })
 
+  it("sends one enrollment POST with the exact selected account and fingerprint, without redirect or retry", async () => {
+    const calls: Array<{ path: string; init?: RequestInit }> = []
+    const input = { user: "coder", host: "box.lan", port: 22, fingerprint: "SHA256:abc", password: "fixture-password", windows: false, code: "123456" }
+    const api = createApi(async (path, init) => {
+      calls.push({ path, init })
+      return new Response(null, { status: 302, headers: { location: "https://example.test/sign-in" } })
+    })
+    await expect(api.enrollSsh(2, input)).rejects.toBeInstanceOf(ApiError)
+    expect(calls).toHaveLength(1)
+    expect(calls[0].path).toBe("/api/machines/2/ssh/enroll")
+    expect(calls[0].init?.method).toBe("POST")
+    expect(calls[0].init?.redirect).toBe("manual")
+    expect(JSON.parse(String(calls[0].init?.body))).toEqual(input)
+  })
+
   it("carry the error code", async () => {
     const api = createApi(async () => jsonResponse({ error: "refused", code: "key_refused" }, 409))
     const error = await api.detect(1).catch((e) => e)
@@ -284,7 +299,9 @@ describe("SSH views", () => {
 
   it("hint at the fix for an error code", () => {
     expect(sshErrorHint("key_refused", ready())).toContain("as coder")
-    expect(sshErrorHint("unreachable", ready())).toContain("Wake it")
+    expect(sshErrorHint("key_refused", ready())).toContain("step 2")
+    expect(sshErrorHint("unreachable", ready())).toContain("from the gateway")
+    expect(sshErrorHint("password_refused", ready())).toContain("password authentication")
     expect(sshErrorHint(null, ready())).toBe("")
   })
 })

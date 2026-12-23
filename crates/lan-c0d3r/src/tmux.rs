@@ -680,7 +680,7 @@ mod tests {
             script.command.as_str(),
             "/bin/sh -s -- '/usr/bin/tmux' 'work' '~/code' '7' 'full' 'on' \
              '11111111-2222-4333-8444-555555555555' 'tmux' '-e' 'LANG=C.UTF-8' \
-             '/bin/zsh' '-c' 'x\\;'"
+             '/bin/zsh' '-c' 'x'\\\\';'"
         );
         let shell = new_session_script(tmux, "work", "~", &NewSession::default()).unwrap();
         assert_eq!(

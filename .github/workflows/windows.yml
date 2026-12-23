@@ -6,6 +6,8 @@ on:
       - 'crates/lan-c0d3r/src/windows-probe.ps1'
       - 'crates/lan-c0d3r/src/windows-install-helper.ps1'
       - 'crates/lan-c0d3r/src/windows-drop-directory.ps1'
+      - 'crates/lan-c0d3r/src/windows-enroll-key.ps1'
+      - 'scripts/test-ssh-enroll.ps1'
       - 'scripts/test-drop-directory.ps1'
       - 'crates/lan-c0d3r/src/windows.rs'
       - 'crates/lan-c0d3r/src/windows_helper.rs'
@@ -59,6 +61,9 @@ jobs:
       - name: Verify private native file staging directory
         shell: powershell
         run: ../scripts/test-drop-directory.ps1
+      - name: Verify native SSH enrollment writer
+        shell: powershell
+        run: ../scripts/test-ssh-enroll.ps1
       - name: Reattach to the same PowerShell console
         run: |
           $log = cargo test --locked -- --nocapture 2>&1

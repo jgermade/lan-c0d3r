@@ -1086,6 +1086,7 @@
     :machine="editing === 'new' ? null : editing"
     :initialTab="editingTab"
     :gatewayDisconnected="disconnected()"
+    :sshAuthorized="auth?.state === 'signed_in'"
     @saved="onMachineSaved($event.detail)"
     @changed="refreshMachines()"
     @deleted="editing = null; onMachineDeleted($event.detail)"

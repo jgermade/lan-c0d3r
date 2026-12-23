@@ -56,8 +56,11 @@ jobs:
       # The session and terminal tests run the real tmux (and util-linux `script`,
       # which the runner has); they skip themselves without it. shellcheck checks
       # scripts/ (the runner has it).
-      - name: tmux
-        run: command -v tmux || (sudo apt-get update && sudo apt-get install -y tmux)
+      - name: Terminal and login shells
+        run: |
+          if ! command -v tmux || ! command -v fish || ! command -v zsh; then
+            sudo apt-get update && sudo apt-get install -y tmux fish zsh
+          fi
 
       - run: make install
       - run: make test

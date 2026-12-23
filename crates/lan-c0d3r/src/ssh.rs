@@ -1,9 +1,8 @@
 //! The SSH client: every connection to a machine goes through here.
 //!
 //! A connection is made only to a machine whose host key the user pinned,
-//! and only with that machine's own key pair (STACK.md, security invariant
-//! 10). Fetching a host key to show the user is the one exception: that
-//! connection stops before authenticating.
+//! using its own key pair, except for explicitly authorized one-time password
+//! enrollment (STACK.md, invariant 10). Scanning stops before authenticating.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -39,6 +38,8 @@ pub enum SshError {
     /// The machine refused the key: its line is not in `authorized_keys`, or
     /// its `from=` does not match the gateway's address.
     KeyRefused,
+    /// Password authentication is disabled, declined or requires another factor.
+    PasswordRefused,
     /// Anything else that went wrong in the protocol.
     Protocol(String),
 }
@@ -53,6 +54,7 @@ impl std::fmt::Display for SshError {
                  pinned again",
             ),
             SshError::KeyRefused => f.write_str("the machine refused lan-c0d3r' key"),
+            SshError::PasswordRefused => f.write_str("SSH password authentication was refused or is unavailable. Use manual setup if required."),
             SshError::Protocol(detail) => write!(f, "SSH: {detail}"),
         }
     }
@@ -265,6 +267,40 @@ pub async fn connect(
     if !auth.success() {
         let _ = handle.disconnect(Disconnect::ByApplication, "", "en").await;
         return Err(SshError::KeyRefused);
+    }
+    Ok(Session {
+        handle,
+        host_key: pinned.clone(),
+        local_address,
+    })
+}
+
+/// Only used for interactive enrollment. Move the password directly into
+/// the SSH library, never a command, response, log or database.
+pub(crate) async fn connect_password(
+    host: &str,
+    port: u16,
+    user: &str,
+    pinned: &PublicKey,
+    password: String,
+) -> Result<Session, SshError> {
+    let (result, seen) = handshake(host, port, Some(pinned)).await;
+    let (mut handle, local_address) = result.map_err(|error| explain(error, &seen, pinned))?;
+    // Require evidence of the exact host-key exchange before sending a secret.
+    if !take(&seen).is_some_and(|key| key.key_data() == pinned.key_data()) {
+        return Err(SshError::Protocol("host key was not verified".into()));
+    }
+    let auth = tokio::time::timeout(
+        CONNECT_TIMEOUT,
+        handle.authenticate_password(user, password),
+    )
+    .await
+    .map_err(|_| SshError::Timeout("authenticating"))?
+    // Suppress protocol details from the password-authenticated exchange.
+    .map_err(|_| SshError::PasswordRefused)?;
+    if !auth.success() {
+        let _ = handle.disconnect(Disconnect::ByApplication, "", "en").await;
+        return Err(SshError::PasswordRefused);
     }
     Ok(Session {
         handle,
