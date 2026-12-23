@@ -56,8 +56,10 @@ A protected Intergate tunnel with the opt-in renewal endpoint can renew
 its short access cookie using the browser's authenticated dashboard session;
 only safe reads are retried and no TOTP or write is replayed. Install compatible
 versions of both applications. If dashboard authentication has expired or
-the proxy is older, the Reconnect notification opens a separate browser tab
-to restore access without losing the original page.
+the proxy is older, select Reconnect in the notification to reload the
+current browser tab and restore access through the proxy's normal sign-in
+flow. Reloading starts from the current URL, including its route; it discards
+unsaved page state. Automatic recovery does not reload the page.
 
 ## Host terminal passkey
 

@@ -102,15 +102,14 @@ export function showToast(message: string, { tone = "ok", duration, key, persist
 
   toast.append(dot, body)
   if (reconnect) {
-    // Reauthorize in a separate top-level tab. Existing session tabs stay
-    // intact; the original page keeps probing and shares any renewed cookie.
-    const action = document.createElement("a")
-    action.href = "/"
-    action.target = "_blank"
-    action.rel = "noopener noreferrer"
+    // Only the explicit action reloads the document: a top-level navigation
+    // can restore proxy access while retaining the current URL and hash route.
+    const action = document.createElement("button")
+    action.type = "button"
     action.className = "lc-toast-action"
     action.textContent = "Reconnect"
-    action.title = "Open the gateway to restore access without reloading this tab."
+    action.title = "Reload this tab to restore gateway access."
+    action.addEventListener("click", () => window.location.reload())
     toast.append(action)
   }
   if (!persistent) toast.append(close)
