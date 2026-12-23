@@ -11,7 +11,7 @@
   const { stateText, canWakeTerminal } = await import("./terminal")
   const { attachUrl } = await import("./api")
   const DropMenu = await import("./DropMenu.html")
-  const { dropBatch, droppedFiles, pastePath, isFileDrag } = await import("./dropFiles")
+  const { dropBatch, droppedFiles, pastePath, dragKind } = await import("./dropFiles")
   const { MAX_PER_SESSION, clearDrops, dropStorage, loadDrops, recordDrop } = await import("./dropHistory")
   const { showToast } = await import("./toast")
   const { openScreen } = await import("./screen")
@@ -25,8 +25,10 @@
   // The host shell is separately passkey-gated and sandboxed; this picker is
   // only for registered coding/PowerShell/tmux sessions.
   const supportsDrop = () => !!api && machine > 0 && !direct
+  const canPaste = () => ready && state.kind === "open"
   const canDrop = () => supportsDrop() && !gatewayDisconnected && state.kind === "open" && !uploading
-  let dragging = false
+  // What is being dragged over the session: "files", "text" or nothing.
+  let dragging = ""
   let dragDepth = 0
   let uploading = false
   let uploads = loadDrops(dropStorage(), machine, session)
@@ -34,26 +36,35 @@
   let done = 0
   let total = 0
 
+  // The whole session, header and panel included, takes the drop. The file
+  // editor's dialog is inside it in the DOM, but keeps its own drag and drop.
+  const dragged = (event) => event.target.closest?.("dialog") ? "" : dragKind(event.dataTransfer)
+  const accepts = (kind) => kind === "files" ? canDrop() : canPaste()
   const dragEnter = (event) => {
-    if (!isFileDrag(event.dataTransfer)) return
+    const kind = dragged(event)
+    if (!kind) return
     event.preventDefault()
-    event.stopPropagation()
     dragDepth++
-    dragging = true
+    dragging = kind
   }
   const dragOver = (event) => {
-    if (!isFileDrag(event.dataTransfer)) return
+    const kind = dragged(event)
+    if (!kind) return
     event.preventDefault()
-    event.stopPropagation()
-    event.dataTransfer.dropEffect = canDrop() ? "copy" : "none"
-    dragging = true
+    event.dataTransfer.dropEffect = accepts(kind) ? "copy" : "none"
+    dragging = kind
   }
   const dragLeave = (event) => {
-    if (!dragging) return
-    event.preventDefault()
+    if (!dragging || !dragged(event)) return
     dragDepth = Math.max(0, dragDepth - 1)
-    if (!dragDepth) dragging = false
+    if (!dragDepth) dragging = ""
   }
+  const dropTitle = () => dragging === "text"
+    ? (canPaste() ? "Drop to paste the text" : "Cannot paste now")
+    : (canDrop() ? "Drop files to upload" : "File upload unavailable")
+  const dropHint = () => dragging === "text"
+    ? (canPaste() ? "It is pasted in the terminal, without pressing Enter" : "Requires a connected session")
+    : (canDrop() ? "Up to 8 files, 32 MiB each, to a temporary folder on " + (machineName || "the machine") : "Requires a connected registered machine session")
 
   const uploadFiles = async (input) => {
     if (!canDrop()) {
@@ -98,11 +109,18 @@
   }
 
   const dropped = (event) => {
-    if (!isFileDrag(event.dataTransfer) && !event.dataTransfer?.files.length) return
+    const kind = dragged(event)
+    if (!kind) return
     event.preventDefault()
-    event.stopPropagation()
     dragDepth = 0
-    dragging = false
+    dragging = ""
+    if (kind === "text") {
+      const text = event.dataTransfer.getData("text/plain")
+      if (!text) return
+      if (canPaste()) screen.paste(text)
+      else showToast("Connect to the session before pasting.", { tone: "error" })
+      return
+    }
     let files
     try { files = droppedFiles(event.dataTransfer) }
     catch (error) { showToast(error.message, {tone: "error"}); return }
@@ -114,7 +132,7 @@
     uploadError = ""
   }
   const insertPath = (path) => {
-    if (ready && state.kind === "open") screen.paste(pastePath(path, windows))
+    if (canPaste()) screen.paste(pastePath(path, windows))
   }
 
   const ephemeral = () => direct || (windows && !session.endsWith("-saved"))
@@ -170,7 +188,7 @@
   $: if (active && ready) requestAnimationFrame(() => screen?.focus())
 </script>
 
-<div class="terminal">
+<div class="terminal" @dragenter="dragEnter" @dragover="dragOver" @dragleave="dragLeave" @drop="dropped">
   <div class="chrome">
     <div class="chrome-left">
       <span class="term-icon" aria-hidden="true">
@@ -193,7 +211,7 @@
     </div>
     <div class="chrome-right">
       <DropMenu :if="supportsDrop()" :machine :session :machineName :records="uploads" :canDrop="canDrop()"
-        :canInsert="ready && state.kind === 'open'" :uploading :done :total :error="uploadError"
+        :canInsert="canPaste()" :uploading :done :total :error="uploadError"
         @files="uploadFiles($event.detail)" @insert="insertPath($event.detail)" @clear="clearHistory()" />
       <UsageMenu :if="api && provider() === 'agy' && tools?.agy" :api :machine :session agent="agy" :disabled="gatewayDisconnected" />
       <UsageMenu :elseif="api && provider() === 'codex' && tools?.codex" :api :machine :session agent="codex" :disabled="gatewayDisconnected" />
@@ -232,11 +250,11 @@
     </div>
   </div>
 
-  <div class="body" @dragenter="dragEnter" @dragover="dragOver" @dragleave="dragLeave" @drop="dropped">
+  <div class="body">
     <div class="screen" @click="screen?.focus()"></div>
     <div :if="dragging" class="drop-overlay" aria-hidden="true">
-      <strong>{{ canDrop() ? 'Drop files here' : 'File upload unavailable' }}</strong>
-      <small>{{ canDrop() ? 'Stage in the target temporary directory' : 'Requires a connected registered machine session' }}</small>
+      <strong>{{ dropTitle() }}</strong>
+      <small>{{ dropHint() }}</small>
     </div>
     <div :if="loadError" class="overlay bad" role="alert">{{ loadError }}</div>
     <div :elseif="state.kind !== 'open'" class="overlay" :class.bad="state.kind === 'failed'" role="status">

@@ -1,20 +1,18 @@
 <script :setup="{ machine, session, machineName = '', records = [], canDrop = false, canInsert = false, uploading = false, done = 0, total = 0, error = '' }">
-  // The upload button in a terminal's header and its floating panel: an area
-  // to drop files on or click, and the files already uploaded to this session.
-  // The terminal owns the uploads (files can be dropped on it as well); this
-  // only emits `files`, `insert` and `clear`.
+  // The upload button in a terminal's header and its floating panel: a button
+  // to choose files, and the files already uploaded to this session. The
+  // terminal owns the uploads and takes the drops, over this panel as well;
+  // this only emits `files`, `insert` and `clear`.
   const { ago } = await import("./machines")
   const { copyText } = await import("./clipboard")
-  const { droppedFiles, fileSize, isFileDrag } = await import("./dropFiles")
+  const { fileSize } = await import("./dropFiles")
   const { showToast } = await import("./toast")
 
   const popId = `drop-pop-${machine}-${session}`
   const anchor = `--drop-trigger-${machine}-${session}`
-  let dragging = false
   let now = Date.now() / 1000
 
   const onToggle = (event) => {
-    dragging = false
     if (event.newState === "open") now = Date.now() / 1000
   }
   // $self only exists in this script: in a template expression it fails silently.
@@ -22,27 +20,6 @@
   const picked = (event) => {
     const files = Array.from(event.target.files ?? [])
     event.target.value = ""
-    if (files.length) $emit("files", files)
-  }
-
-  // The whole panel takes the drop, so that a near miss does not make the
-  // browser navigate to the file.
-  const dragOver = (event) => {
-    if (!isFileDrag(event.dataTransfer)) return
-    event.preventDefault()
-    event.dataTransfer.dropEffect = canDrop ? "copy" : "none"
-    dragging = canDrop
-  }
-  const dragLeave = (event) => {
-    if (!event.currentTarget.contains(event.relatedTarget)) dragging = false
-  }
-  const dropped = (event) => {
-    if (!isFileDrag(event.dataTransfer)) return
-    event.preventDefault()
-    dragging = false
-    let files
-    try { files = droppedFiles(event.dataTransfer) }
-    catch (failure) { showToast(failure.message, { tone: "error" }); return }
     if (files.length) $emit("files", files)
   }
 
@@ -64,13 +41,12 @@
     </svg>
   </button>
 
-  <div :id="popId" class="lc-popover drop-pop" popover="auto" aria-label="Upload files" :style="`position-anchor: ${anchor}`"
-    @toggle="onToggle" @dragenter="dragOver" @dragover="dragOver" @dragleave="dragLeave" @drop="dropped">
+  <div :id="popId" class="lc-popover drop-pop" popover="auto" aria-label="Upload files" :style="`position-anchor: ${anchor}`" @toggle="onToggle">
     <input class="drop-picker" type="file" multiple hidden @change="picked" />
-    <button type="button" class="drop-zone" :class.over="dragging" :disabled="!canDrop" @click="pick()">
-      <strong role="status">{{ uploading ? `Uploading ${done + 1} of ${total}…` : canDrop ? "Drop files here or click to choose" : "Connect to the session to upload files" }}</strong>
-      <small>Up to 8 files, 32 MiB each, to a temporary folder on {{ machineName || "the machine" }}</small>
+    <button type="button" class="upload" :disabled="!canDrop" @click="pick()">
+      <span role="status">{{ uploading ? `Uploading ${done + 1} of ${total}…` : "Upload files" }}</span>
     </button>
+    <p class="muted">{{ canDrop || uploading ? "Or drop them anywhere on the session." : "Connect to the session to upload files." }}</p>
     <p :if="error" class="bad" role="alert">{{ error }}</p>
 
     <div class="top">
@@ -111,28 +87,19 @@
   }
   .toggle:hover { background: rgba(255, 255, 255, 0.1); color: #f1f5f9; }
   .toggle svg { width: 0.9375rem; height: 0.9375rem; }
-  .drop-zone {
-    display: grid;
-    justify-items: center;
-    align-content: center;
-    gap: 0.25rem;
+  .upload {
     width: 100%;
-    min-height: 7rem;
-    padding: 1rem;
-    border: 2px dashed #53627a;
-    border-radius: var(--radius-md);
-    background: #0b0e14;
-    color: #f1f5f9;
+    padding: 0.5rem 0.75rem;
+    border: 1px solid #f1f5f9;
+    border-radius: var(--radius-sm);
+    background: #f1f5f9;
+    color: #0b0e14;
     font: inherit;
-    text-align: center;
-    white-space: normal;
+    font-weight: 600;
     cursor: pointer;
-    transition: background-color 0.12s ease, border-color 0.12s ease;
   }
-  .drop-zone:hover:not(:disabled), .drop-zone.over { border-color: #93c5fd; background: #14203a; }
-  .drop-zone:disabled { cursor: not-allowed; color: #94a3b8; }
-  .drop-zone strong { font-weight: 600; }
-  .drop-zone small { color: #94a3b8; }
+  .upload:hover:not(:disabled) { background: #fff; }
+  .upload:disabled { opacity: 0.55; cursor: not-allowed; }
   .top { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; margin-top: 0.875rem; color: #94a3b8; }
   .clear {
     padding: 0;

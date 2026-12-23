@@ -16,8 +16,10 @@ export function pastePath(path: string, windows: boolean): string {
   return windows ? "'" + path.replaceAll("'", "''") + "'" : "'" + path.replaceAll("'", "'\\''") + "'"
 }
 
-export function isFileDrag(data: DataTransfer | null): boolean {
-  return !!data && Array.from(data.types).includes("Files")
+/** What a drag carries. Files win: an image dragged from a page has text too. */
+export function dragKind(data: DataTransfer | null): "files" | "text" | "" {
+  const types = Array.from(data?.types ?? [])
+  return types.includes("Files") ? "files" : types.includes("text/plain") ? "text" : ""
 }
 
 /** The files of a drop. A folder has no bytes of its own to upload. */

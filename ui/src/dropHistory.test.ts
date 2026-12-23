@@ -1,5 +1,5 @@
 import { expect, it } from "vitest"
-import { droppedFiles, fileSize } from "./dropFiles"
+import { dragKind, droppedFiles, fileSize } from "./dropFiles"
 import { clearDrops, loadDrops, MAX_PER_SESSION, MAX_RECORDS, recordDrop, type DropRecord } from "./dropHistory"
 
 function memory(initial: string | null = null) {
@@ -53,4 +53,13 @@ it("refuses folders and shows sizes", () => {
   expect(droppedFiles(data(false))).toEqual([file])
   expect(() => droppedFiles(data(true))).toThrow("folders")
   expect([0, 1536, 32 * 1024 * 1024].map(fileSize)).toEqual(["0 B", "1.5 KiB", "32 MiB"])
+})
+
+it("tells dragged files from dragged text", () => {
+  const kind = (...types: string[]) => dragKind({ types } as unknown as DataTransfer)
+  expect(kind("Files")).toBe("files")
+  expect(kind("text/uri-list", "text/plain", "Files")).toBe("files")
+  expect(kind("text/plain", "text/html")).toBe("text")
+  expect(kind("application/x-other")).toBe("")
+  expect(dragKind(null)).toBe("")
 })

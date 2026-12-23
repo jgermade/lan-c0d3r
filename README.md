@@ -38,8 +38,9 @@ optionally retrieve it over HTTPS.
 
 ## Share files with a session
 
-Drop files directly onto a connected tmux shell or agent terminal, or open
-the upload panel from its header to drop or choose them there. The panel also
+Drop files anywhere on a connected tmux shell or agent session, or choose
+them with the button in the upload panel of its header. Text dropped on a
+session is pasted into the terminal without pressing Enter. The panel also
 lists the last files uploaded to that session from this browser (names, sizes
 and remote paths, kept in the browser's local storage until you clear them). Native Windows sessions can use
 the same control. lan-c0d3r uploads the bytes over the machine's verified SSH
