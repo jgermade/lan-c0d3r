@@ -375,9 +375,12 @@ export function sshErrorHint(code: string | null | undefined, machine: Machine):
         `Check that the command in step 1 ran on this machine as ${machine.ssh_user}. If it did, the ` +
         "gateway's address may have changed since: reset the key and run the new command."
       )
+    case "password_refused":
+      return "Check the SSH account password and password authentication on the target, or use manual setup."
     case "unreachable":
+      return "The gateway could not reach the SSH port. Check the target SSH server, firewall and network from the gateway, then try again."
     case "timeout":
-      return "Is the machine on and awake? Wake it, wait until it shows online, and try again."
+      return "The gateway did not complete SSH in time. Check the target and try again."
     case "unresolved":
       return "Its address does not resolve: check it with Edit."
     default:

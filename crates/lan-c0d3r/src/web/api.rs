@@ -9,7 +9,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::Router;
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Extension, Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
@@ -47,6 +47,7 @@ pub struct AppState {
     pub(super) events: events::Hub,
     pub(super) windows_helper_install: Arc<Semaphore>,
     pub(super) drops: Arc<Semaphore>,
+    ssh_enrollment: Arc<Semaphore>,
     /// Root-managed local broker socket. Not a web setting; injectable by tests.
     pub host_terminal_socket: std::path::PathBuf,
     /// The tunnel, and the HTTPS client it uses.
@@ -74,6 +75,7 @@ impl AppState {
             events: events::Hub::default(),
             windows_helper_install: Arc::new(Semaphore::new(1)),
             drops: Arc::new(Semaphore::new(1)),
+            ssh_enrollment: Arc::new(Semaphore::new(1)),
             host_terminal_socket: crate::host_terminal::SOCKET.into(),
         }
     }
@@ -167,6 +169,10 @@ pub fn router(state: AppState) -> Router {
         .route("/machines/{id}/ssh/scan", post(scan_host_key))
         .route("/machines/{id}/ssh/pin", post(pin_host_key))
         .route("/machines/{id}/ssh/detect", post(detect))
+        .route(
+            "/machines/{id}/ssh/enroll",
+            post(enroll_ssh).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
         .route(
             "/machines/{id}/ssh/install-tmux",
             get(get_install_tmux).post(install_tmux),
@@ -339,6 +345,9 @@ impl From<AccessError> for ApiError {
                 (StatusCode::CONFLICT, "host_key_changed")
             }
             AccessError::Ssh(SshError::KeyRefused) => (StatusCode::CONFLICT, "key_refused"),
+            AccessError::Ssh(SshError::PasswordRefused) => {
+                (StatusCode::CONFLICT, "password_refused")
+            }
             AccessError::Ssh(SshError::Unresolved(_)) => (StatusCode::BAD_GATEWAY, "unresolved"),
             AccessError::Ssh(SshError::Unreachable(_)) => (StatusCode::BAD_GATEWAY, "unreachable"),
             AccessError::Ssh(SshError::Timeout(_)) => (StatusCode::GATEWAY_TIMEOUT, "timeout"),
@@ -765,6 +774,76 @@ async fn update_settings(
     Ok(Json(AppSettings {
         terminal_scroll: state.db.terminal_scroll().await?,
     }))
+}
+
+/// No Debug derive and no echoing extractor errors: this carries secrets.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EnrollSshInput {
+    user: String,
+    host: String,
+    port: u16,
+    fingerprint: String,
+    password: String,
+    windows: bool,
+    code: String,
+}
+
+async fn enroll_ssh(
+    State(state): State<AppState>,
+    Extension(caller): Extension<auth::Caller>,
+    id: Result<Path<i64>, PathRejection>,
+    input: Result<Json<EnrollSshInput>, JsonRejection>,
+) -> ApiResult<Json<Enrollment>> {
+    caller.device()?;
+    let Json(input) = input.map_err(|_| ApiError::BadRequest {
+        status: StatusCode::BAD_REQUEST,
+        message: "Invalid SSH enrollment request.".into(),
+    })?;
+    if input.password.is_empty() || input.password.len() > 4096 || input.password.contains('\0') {
+        return Err(ApiError::BadRequest {
+            status: StatusCode::BAD_REQUEST,
+            message: "Enter the SSH account password (up to 4096 bytes).".into(),
+        });
+    }
+    let _permit = state
+        .ssh_enrollment
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| ApiError::Conflict {
+            field: None,
+            message: "Another automatic SSH enrollment is running. Try again when it finishes."
+                .into(),
+        })?;
+    // Serialize with machine edits/deletion. The password only goes to the
+    // registered account and address the user saw.
+    let _guard = state
+        .ci
+        .operations
+        .try_lock()
+        .map_err(|_| ApiError::Conflict {
+            field: None,
+            message: "Another machine operation is running. Try again when it finishes.".into(),
+        })?;
+    let machine = state.machine(id).await?;
+    if input.host != machine.host
+        || input.port != machine.ssh_port
+        || input.user != machine.ssh_user
+    {
+        return Err(ApiError::Conflict {
+            field: None,
+            message: "The machine's SSH address changed. Reopen setup.".into(),
+        });
+    }
+    if state.ci.active(machine.id) {
+        return Err(ci_busy());
+    }
+    state.auth.verify_code(&input.code).await?;
+    state
+        .access
+        .enroll_password(&machine, &input.fingerprint, input.windows, input.password)
+        .await?;
+    Ok(Json(state.access.enrollment(&machine).await?))
 }
 
 /// Connects to the machine and detects what it has.

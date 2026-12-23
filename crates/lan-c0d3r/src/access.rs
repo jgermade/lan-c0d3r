@@ -446,6 +446,97 @@ impl Access {
         Ok(())
     }
 
+    /// One explicitly requested, password-authenticated enrollment. The
+    /// form's pinned fingerprint must still match. Only the gateway's
+    /// existing restricted key is installed.
+    pub(crate) async fn enroll_password(
+        &self,
+        machine: &Machine,
+        fingerprint: &str,
+        windows: bool,
+        password: String,
+    ) -> Result<(), AccessError> {
+        let _guard = tokio::time::timeout(Duration::from_secs(5), self.lock(machine.id))
+            .await
+            .map_err(|_| {
+                AccessError::Unsupported(
+                    "Another SSH operation is running. Try again when it finishes.".into(),
+                )
+            })?;
+        let host = self.db.host_keys(machine.id).await?;
+        let pinned = host.pinned.ok_or(AccessError::NotPinned)?;
+        if host.offered.is_some() || keys::fingerprint(&pinned) != fingerprint {
+            return Err(AccessError::Unsupported(
+                "Verify the current host key before automatic setup.".into(),
+            ));
+        }
+        let key = self.db.ensure_active_key(machine.id).await?;
+        let gateway_id = self.db.gateway_id().await?;
+        let session = match ssh::connect_password(
+            &machine.host,
+            machine.ssh_port,
+            &machine.ssh_user,
+            &pinned,
+            password,
+        )
+        .await
+        {
+            Ok(session) => session,
+            Err(SshError::HostKeyChanged { offered }) => {
+                self.db
+                    .offer_host_key(machine.id, (*offered).clone())
+                    .await?;
+                return Err(SshError::HostKeyChanged { offered }.into());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let line =
+            keys::authorized_keys_line(&key.public, session.local_address, &gateway_id, machine.id);
+        // Password login has no broader purpose. Neither branch installs
+        // software, changes sshd configuration, escalates privileges or
+        // accepts a user-supplied command/path.
+        let result = if windows {
+            session
+                .exec(
+                    &crate::windows::enroll_key(),
+                    Some(&crate::windows::enrollment_input(&line)),
+                    SCRIPT_TIMEOUT,
+                )
+                .await
+        } else {
+            session
+                .run_script(
+                    &Script::new(remote::ENROLL_AUTHORIZED_KEY, &[&line])?,
+                    SCRIPT_TIMEOUT,
+                )
+                .await
+        };
+        session.close().await;
+        // Never expose remote stderr from the password-authenticated channel.
+        if !result.is_ok_and(|output| {
+            output.success()
+                && !output.truncated
+                && matches!(
+                    remote::reported(&output.stdout_text(), "added"),
+                    Some("0" | "1")
+                )
+        }) {
+            return Err(AccessError::Remote(
+                "Could not install the restricted SSH key. Check the target OS and authorized_keys permissions (use a standard Windows account), or use manual setup.".into(),
+            ));
+        }
+        // Prove the normal pinned, key-only connection works before marking it
+        // ready. Never retry a password or remove an old key before this.
+        let verified = self.connect_with(machine, &key).await?;
+        if windows {
+            self.db.mark_key_verified(key.id).await?;
+        } else {
+            self.verified(machine, &verified, &key).await?;
+        }
+        verified.close().await;
+        Ok(())
+    }
+
     /// Connects, and detects what the machine has.
     pub async fn detect(&self, machine: &Machine) -> Result<Detected, AccessError> {
         self.detect_with_banner(machine, None).await

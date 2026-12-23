@@ -1088,6 +1088,7 @@ export interface Api {
   scanHostKey(id: number): Promise<Enrollment>
   /** Pins the fetched host key; `fingerprint` is the one the user compared. */
   pinHostKey(id: number, fingerprint: string): Promise<Enrollment>
+  enrollSsh(id: number, input: { user: string; host: string; port: number; fingerprint: string; password: string; windows: boolean; code: string }): Promise<Enrollment>
   detect(id: number): Promise<Enrollment>
   /** Returns the reviewed x11vnc systemd setup script without writing to the host. */
   getScreenSetupScript(id: number): Promise<ScreenSetupScript>
@@ -1292,6 +1293,7 @@ export function createApi(rawFetch: Fetch = browserFetch, origin = typeof locati
     scanHostKey: (id) => call("POST", `${machine(id)}/ssh/scan`, parseEnrollment),
     pinHostKey: (id, fingerprint) =>
       call("POST", `${machine(id)}/ssh/pin`, parseEnrollment, { fingerprint }),
+    enrollSsh: (id, input) => call("POST", machine(id) + "/ssh/enroll", parseEnrollment, input),
     detect: (id) => call("POST", `${machine(id)}/ssh/detect`, parseEnrollment),
     getScreenSetupScript: (id) => call("GET", `${machine(id)}/screen/setup-script`, parseScreenSetupScript),
     stageScreenSetupScript: (id) => call("POST", `${machine(id)}/screen/setup-script`, parseScreenSetupScript),

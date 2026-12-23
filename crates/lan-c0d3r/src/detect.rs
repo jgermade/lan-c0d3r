@@ -80,13 +80,17 @@ esac
 
 # The PATH the user's login shell sets up (Homebrew's goes in ~/.zprofile).
 case "${SHELL:-}" in
-  /*)
-    login_path=$(limited "$SHELL" -lc 'printf "\nlan-c0d3r-path=%s\n" "$PATH"' | sed -n 's/^lan-c0d3r-path=//p' | tail -n 1)
-    if [ -n "$login_path" ]; then
-      PATH="$login_path:$PATH"
-    fi
+  /*/fish)
+    login_path=$(limited "$SHELL" -lc 'printf "\nlan-c0d3r-path=%s\n" (string join : -- $PATH)' | sed -n 's/^lan-c0d3r-path=//p' | tail -n 1)
     ;;
+  /*/bash|/*/zsh|/*/sh|/*/dash|/*/ksh|/*/ash)
+    login_path=$(limited "$SHELL" -lc 'printf "\nlan-c0d3r-path=%s\n" "$PATH"' | sed -n 's/^lan-c0d3r-path=//p' | tail -n 1)
+    ;;
+  *) login_path= ;;
 esac
+if [ -n "$login_path" ]; then
+  PATH="$login_path:$PATH"
+fi
 
 tool() {
   name=$1

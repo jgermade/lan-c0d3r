@@ -13,6 +13,7 @@
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use lan_c0d3r::keys;
@@ -25,10 +26,12 @@ use tokio::process::ChildStdin;
 use tokio::sync::oneshot;
 
 pub const USER: &str = "coder";
+pub const TEST_PASSWORD: &str = "fixture-only passphrase \\ \" !";
 
 pub struct TestSshd {
     pub port: u16,
     pub home: PathBuf,
+    pub password_attempts: Arc<AtomicUsize>,
     config: Arc<Mutex<Arc<server::Config>>>,
     /// Every command it was asked to run.
     pub commands: Arc<Mutex<Vec<String>>>,
@@ -50,6 +53,13 @@ fn config(host_key: PrivateKey) -> Arc<server::Config> {
 
 impl TestSshd {
     pub async fn start(name: &str) -> Self {
+        Self::start_with(name, "/bin/sh", false).await
+    }
+
+    pub async fn start_with(name: &str, shell: &str, password_enabled: bool) -> Self {
+        let shell = shell.to_string();
+        let password_attempts = Arc::new(AtomicUsize::new(0));
+        let shared_attempts = Arc::clone(&password_attempts);
         let home =
             std::env::temp_dir().join(format!("lan-c0d3r-sshd-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
@@ -73,6 +83,9 @@ impl TestSshd {
                 };
                 let handler = Connection {
                     home: shared_home.clone(),
+                    shell: shell.clone(),
+                    password_enabled,
+                    password_attempts: Arc::clone(&shared_attempts),
                     peer: peer.ip(),
                     stdins: HashMap::new(),
                     ptys: HashMap::new(),
@@ -91,6 +104,7 @@ impl TestSshd {
         TestSshd {
             port,
             home,
+            password_attempts,
             config,
             commands,
             sizes,
@@ -171,6 +185,9 @@ fn line_allows(line: &str, key: &PublicKey, peer: IpAddr) -> bool {
 
 struct Connection {
     home: PathBuf,
+    shell: String,
+    password_enabled: bool,
+    password_attempts: Arc<AtomicUsize>,
     peer: IpAddr,
     stdins: HashMap<ChannelId, ChildStdin>,
     /// The PTY asked for on a channel: `(term, cols, rows)`.
@@ -195,6 +212,17 @@ impl Connection {
 
 impl server::Handler for Connection {
     type Error = russh::Error;
+
+    async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+        self.password_attempts.fetch_add(1, Ordering::SeqCst);
+        Ok(
+            if self.password_enabled && user == USER && password == TEST_PASSWORD {
+                Auth::Accept
+            } else {
+                Auth::reject()
+            },
+        )
+    }
 
     async fn auth_publickey_offered(
         &mut self,
@@ -337,7 +365,7 @@ impl server::Handler for Connection {
     ) -> Result<(), Self::Error> {
         let command = String::from_utf8_lossy(data).into_owned();
         self.commands.lock().unwrap().push(command.clone());
-        let mut child = spawn(&command, &self.home, self.ptys.get(&channel));
+        let mut child = spawn(&command, &self.home, &self.shell, self.ptys.get(&channel));
         self.stdins.insert(channel, child.stdin.take().unwrap());
         let (kill, killed) = oneshot::channel();
         self.kills.insert(channel, kill);
@@ -413,10 +441,15 @@ where
 
 /// Runs `command` as the machine's shell would. With a PTY, under
 /// `script`, which gives it a terminal of that size.
-fn spawn(command: &str, home: &Path, pty: Option<&(String, u32, u32)>) -> tokio::process::Child {
+fn spawn(
+    command: &str,
+    home: &Path,
+    shell: &str,
+    pty: Option<&(String, u32, u32)>,
+) -> tokio::process::Child {
     let mut process = match pty {
         None => {
-            let mut process = tokio::process::Command::new("sh");
+            let mut process = tokio::process::Command::new(shell);
             process.arg("-c").arg(command);
             process
         }
@@ -439,7 +472,7 @@ fn spawn(command: &str, home: &Path, pty: Option<&(String, u32, u32)>) -> tokio:
         .env("HOME", home)
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("USER", USER)
-        .env("SHELL", "/bin/sh")
+        .env("SHELL", shell)
         .env("TMUX_TMPDIR", home)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())

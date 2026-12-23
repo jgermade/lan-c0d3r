@@ -1,5 +1,13 @@
 # lan-c0d3r: plan overview (2026-12-23)
 
+**Automatic SSH setup and login shells (2026-12-23).** Extend M2 with
+a one-time password login only after exact host pinning, signed-in device
+and fresh TOTP. Install the existing restricted public key, then verify
+key-only authentication. Keep the manual flow. Support native Linux/macOS
+and standard Windows OpenSSH accounts; detect the login shell and preserve
+Fish PATH/argument semantics while using fixed POSIX scripts. Test refusal,
+changed host key, duplicate prevention, key-only detection and Windows ACLs.
+
 **Session file drops (2026-12-23).** A connected registered machine session
 accepts dropped or selected files into a newly created private temporary
 directory on that target (Linux/macOS and native Windows). Share the absolute

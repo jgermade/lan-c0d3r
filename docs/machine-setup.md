@@ -85,8 +85,7 @@ never shut it down.
 5. **FileVault.** With FileVault on, a Mac that restarts (a power cut, an update) waits
    at the unlock screen, and nothing runs until someone unlocks it. macOS 26 can unlock
    it over SSH: connect as a FileVault-enabled user and enter that user's password.
-   Keep password authentication on in the SSH server for this. lan-c0d3r never asks
-   for or stores that password; unlocking is up to you.
+   Keep password authentication on in the SSH server for this. Automatic setup is not FileVault unlocking; do not enter your FileVault administrator password into it. Unlocking is up to you.
 
 ### Sleep proxies
 
@@ -205,9 +204,20 @@ need neither WSL, tmux nor an extra lan-c0d3r helper.
    Use that address, a name for the machine, SSH port `22`, and the local
    non-administrator username from [A dedicated user on each machine](#a-dedicated-user-on-each-machine).
    Open **Set up SSH**; select **Windows OpenSSH** if it is not already selected.
-   Copy the entire restricted public key line displayed by lan-c0d3r.
+   Follow host-key verification in step 3 before entering a password or testing the key.
 
-3. **Authorize the gateway's key.** Switch to the dedicated Windows user.
+3. **Verify and pin the PC's host key.** Select **Fetch host key** in the SSH
+   panel. In PowerShell on the PC (not in an unverified remote session), run:
+
+   ```powershell
+   ssh-keygen.exe -lf "$env:ProgramData\ssh\ssh_host_ed25519_key.pub"
+   ```
+
+   If `ssh-keygen.exe` is missing, install the OpenSSH Client optional feature.
+   If the `SHA256:…` fingerprint matches exactly, select **It matches — pin it**.
+
+
+4. **Authorize the gateway's key.** Choose **Automatic setup** and supply the dedicated account password and a fresh lan-c0d3r authenticator code. It installs the restricted key once and verifies a key-only connection. No elevated accounts or sshd changes. If password authentication is unavailable, choose **Manual setup** and copy the restricted line. Switch to the dedicated Windows user.
    Open PowerShell without administrator permissions and create its SSH directory:
 
    ```powershell
@@ -223,17 +233,7 @@ need neither WSL, tmux nor an extra lan-c0d3r helper.
    See [Microsoft's key-based authentication guide](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_keymanagement)
    for Windows-specific key-file permissions.
 
-4. **Verify and pin the PC's host key.** Select **Fetch host key** in the SSH
-   panel. In PowerShell on the PC (not in an unverified remote session), run:
-
-   ```powershell
-   ssh-keygen.exe -lf "$env:ProgramData\ssh\ssh_host_ed25519_key.pub"
-   ```
-
-   If `ssh-keygen.exe` is missing, install the OpenSSH Client optional feature.
-   If the `SHA256:…` fingerprint matches exactly, select **It matches — pin it**.
-   Then select **Test connection** (or **Test & detect again**).
-   **Check now** on the machine updates discovery after installing tools.
+   Select **Test connection** (or **Test & detect again**) after manual setup. **Check now** updates discovery later.
 
 5. **Open a session.** Use **Open direct** on a detected shell or agent card.
    Install and configure any CLI manually on the PC as the SSH user and ensure it
@@ -264,14 +264,33 @@ broadcast address (such as `192.168.1.255`) under "Wake-on-LAN delivery".
 ### Setting up SSH access
 
 These steps are for macOS and Linux. For Windows, follow the
-[Windows-specific SSH instructions](#windows-11-experimental), including the manual
-key management and the Windows host-key path.
+[Windows-specific SSH instructions](#windows-11-experimental), including the Windows host-key path and standard-account restriction.
 
 lan-c0d3r gets into a machine with an SSH key of its own, one per machine, made when
 the machine is added. Its private half never leaves the gateway. Select "Set up SSH" on
 the machine and follow the three steps:
 
-1. **Add lan-c0d3r' key.** Copy the command and run it on the machine, logged in as
+1. **Check the machine's host key.** Select "Fetch the host key", then run this on the
+   machine:
+
+   ```bash
+   ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+   ```
+
+   If the `SHA256:…` it prints is the one lan-c0d3r shows, pin it. From then on
+   lan-c0d3r refuses any other host key from that address. The machine needs an
+   ed25519 host key; macOS and current Linux distributions make one when SSH is turned
+   on.
+
+2. **Choose automatic or manual setup.** With the verified host key pinned,
+   use **Automatic setup** with the registered account password and a fresh
+   lan-c0d3r authenticator code. The gateway installs the restricted key and
+   verifies a key-only connection. It never saves or logs the password,
+   retries it automatically, uses sudo or changes sshd. Use only a trusted
+   HTTPS gateway or tunnel proxy. If password authentication is disabled or
+   requires additional factors, use **Manual setup**.
+
+   **Manual setup.** Copy the command and run it on the machine, logged in as
    the machine's user (in Terminal on macOS). It adds one line to
    `~/.ssh/authorized_keys`, creating the file with private permissions if needed, and
    does nothing if the line is already there. The line looks like this:
@@ -285,18 +304,6 @@ the machine and follow the three steps:
    server at `127.0.0.1:5900`. The comment at the
    end marks the line as this gateway's, for this machine: lan-c0d3r edits only lines
    with its own comment or key, never yours.
-
-2. **Check the machine's host key.** Select "Fetch the host key", then run this on the
-   machine:
-
-   ```bash
-   ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
-   ```
-
-   If the `SHA256:…` it prints is the one lan-c0d3r shows, pin it. From then on
-   lan-c0d3r refuses any other host key from that address. The machine needs an
-   ed25519 host key; macOS and current Linux distributions make one when SSH is turned
-   on.
 
 3. **Test the connection.** lan-c0d3r logs in and runs a read-only script that reports
 the operating system, the architecture, and where tmux, Colima, Docker, Claude Code,
@@ -312,7 +319,7 @@ Later:
   the new key works, and only then removes the old line. Only the new line is left.
 - **Reset the key** is for a key that no longer works, such as after the gateway's
   address changed (the old line's `from=` no longer matches). It makes a new key whose
-  line you add by hand, as in step 1; once it works, lan-c0d3r removes the stale line.
+  line you add in step 2; once it works, lan-c0d3r removes the stale line.
 - **A changed host key** blocks the machine: lan-c0d3r shows the new fingerprint and
   connects to nothing until you check it on the machine and pin it again. Expect it
   after reinstalling the machine; otherwise, find out why first.
@@ -320,6 +327,9 @@ Later:
   reachable. If it is not, the UI asks before deleting it anyway; the line then stays on
   the machine until you remove it (it ends in `lan-c0d3r:…:<machine id>`). Without the
   gateway's key, the line is useless.
+
+
+On Unix, the detected login shell is shown in capabilities. Bash, Zsh, Fish and common POSIX shells keep their interactive behavior; fixed management scripts execute via /bin/sh. Fish login PATH is joined as a colon-separated list.
 
 ### Installing tmux
 
