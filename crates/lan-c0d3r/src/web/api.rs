@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
 use super::static_files::CACHE_NONE;
-use super::{auth, profiles, sessions, terminal, tunnel};
+use super::{auth, events, profiles, sessions, terminal, tunnel};
 use crate::access::{Access, AccessError, Enrollment, Rotation, SshState, Summary, TmuxInstall};
 use crate::db::{Db, DbError};
 use crate::keys::PinError;
@@ -44,6 +44,7 @@ pub struct AppState {
     pub integrations: Arc<crate::ci::integrations::Integrations>,
     /// One permit per open terminal.
     pub terminals: Arc<Semaphore>,
+    pub(super) events: events::Hub,
     pub(super) windows_helper_install: Arc<Semaphore>,
     pub(super) drops: Arc<Semaphore>,
     /// Root-managed local broker socket. Not a web setting; injectable by tests.
@@ -70,6 +71,7 @@ impl AppState {
             status,
             wol,
             terminals: Arc::new(Semaphore::new(terminal::MAX_TERMINALS)),
+            events: events::Hub::default(),
             windows_helper_install: Arc::new(Semaphore::new(1)),
             drops: Arc::new(Semaphore::new(1)),
             host_terminal_socket: crate::host_terminal::SOCKET.into(),
@@ -81,6 +83,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .merge(super::passkeys::routes())
         .route("/health", get(health))
+        .route("/events", get(events::connect))
         .route(
             "/integrations/forgejo/complete",
             post(super::integrations::forgejo_complete),
@@ -392,11 +395,11 @@ async fn no_store(mut response: Response) -> Response {
 
 /// A machine, its latest status and its SSH set-up.
 #[derive(Serialize)]
-struct MachineView {
+pub(super) struct MachineView {
     #[serde(flatten)]
-    machine: Machine,
-    status: Status,
-    ssh: Summary,
+    pub(super) machine: Machine,
+    pub(super) status: Status,
+    pub(super) ssh: Summary,
     ci_runner: crate::ci::View,
 }
 
@@ -419,12 +422,16 @@ impl AppState {
 /// Lists the machines. Listing counts as someone looking: the prober keeps
 /// their statuses fresh for a while.
 async fn list_machines(State(state): State<AppState>) -> ApiResult<Json<Vec<MachineView>>> {
+    Ok(Json(machine_views(&state).await?))
+}
+
+pub(super) async fn machine_views(state: &AppState) -> ApiResult<Vec<MachineView>> {
     state.status.watch();
     let mut views = Vec::new();
     for machine in state.db.list_machines().await? {
         views.push(state.view(machine).await?);
     }
-    Ok(Json(views))
+    Ok(views)
 }
 
 async fn get_machine(

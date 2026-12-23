@@ -7,6 +7,7 @@ pub mod assets;
 pub mod auth;
 mod ci;
 mod drops;
+mod events;
 mod files;
 pub mod guard;
 mod host;

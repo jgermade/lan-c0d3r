@@ -13,6 +13,7 @@
   const ToolIcon = await import("./ToolIcon.html")
   const { LOCAL_HOST_ID, CONNECTION_ERROR } = await import("./api")
   const { showToast } = await import("./toast")
+  const { watchEvents } = await import("./events")
   const { machineColor, platformLabel, statusView, wakeBlocker } = await import("./machines")
   const { DEVICES_HREF, SETTINGS_HREF, TUNNEL_HREF, UPDATES_HREF, directHref, parseRoute, screenHref, sessionsHref, terminalHref } = await import("./routes")
   const { inRunnerOrder, sessionsBlocker } = await import("./sessions")
@@ -30,7 +31,12 @@
   let machines = []
   let loaded = false
   let loadError = ""
-  const disconnected = () => !!loadError
+  let apiUnavailable = api.connectionLost()
+  let eventsLive = false
+  let watching = false
+  const statusStale = () => !!loadError
+  const disconnected = () => apiUnavailable || statusStale()
+  const sessionStale = (id) => statusStale() || !!sessionsByMachine[id]?.stale
   let now = Date.now() / 1000
   let selectedId = null
   // null, "new", or the machine object being edited in the modal.
@@ -56,7 +62,7 @@
       .catch(() => {})
 
   const refreshSessions = async (id, { background = false } = {}) => {
-    if (disconnected() || !id || id === LOCAL_HOST_ID || inFlightSessions.has(id)) return
+    if (disconnected() || (background && eventsLive) || !id || id === LOCAL_HOST_ID || inFlightSessions.has(id)) return
     inFlightSessions.add(id)
     const prev = sessionsByMachine[id] ?? { sessions: [], loaded: false, loading: false, error: "", updatedAt: 0 }
     if (!background || !prev.loaded) {
@@ -67,16 +73,21 @@
       if (!machines.some((m) => m.id === id) && loaded) return
       sessionsByMachine = {
         ...sessionsByMachine,
-        [id]: { sessions: inRunnerOrder(list, profiles), loaded: true, loading: false, error: "", updatedAt: Date.now() / 1000 },
+        [id]: { sessions: inRunnerOrder(list, profiles), loaded: true, loading: false, error: "", updatedAt: Date.now() / 1000, apiObservedAt: Math.floor(Date.now() / 1000 + skew), stale: false },
       }
     } catch (failure) {
       const latest = sessionsByMachine[id] ?? prev
+      if (eventsLive && latest.loaded && !latest.stale) {
+        sessionsByMachine = { ...sessionsByMachine, [id]: { ...latest, loading: false } }
+        return
+      }
       sessionsByMachine = {
         ...sessionsByMachine,
         [id]: {
           ...latest,
           loading: false,
           error: background && latest.loaded ? latest.error : failure.message,
+          stale: true,
         },
       }
     } finally {
@@ -124,49 +135,87 @@
   }
 
   let machineRefresh = null
+  let snapshotRevision = 0
+
+  const applyMachines = (list) => {
+    const recovering = statusStale()
+    machines = list
+    loaded = true
+    loadError = ""
+    now = Date.now() / 1000
+    if (recovering && !version && !apiUnavailable) loadHealth()
+    if (!selectedId || !list.some((m) => m.id === selectedId)) {
+      selectedId = (sessionsFor && list.some((m) => m.id === sessionsFor) ? sessionsFor : list[0]?.id) ?? null
+    }
+    if (active === MACHINES && selectedId !== null) {
+      const href = sessionsHref(selectedId)
+      if (window.location.hash !== href) window.history.replaceState(null, "", href)
+    }
+    if (editing && editing !== "new") editing = list.find((m) => m.id === editing.id) ?? editing
+    retitle()
+    if (!eventsLive && !apiUnavailable) refreshReadySessions(list, { force: recovering })
+  }
+
   const refreshMachines = () => {
     if (machineRefresh) return machineRefresh
-    machineRefresh = $raw(api
-      .listMachines()
+    const revision = snapshotRevision
+    machineRefresh = $raw(api.listMachines()
       .then((list) => {
-        const recovering = disconnected()
-        machines = list
-        loaded = true
-        // An older successful read cannot re-verify the list after a newer loss.
-        if (!api.connectionLost()) loadError = ""
-        now = Date.now() / 1000
-        if (recovering && !version) loadHealth()
-        if (!selectedId || !list.some((m) => m.id === selectedId)) {
-          selectedId = (sessionsFor && list.some((m) => m.id === sessionsFor) ? sessionsFor : list[0]?.id) ?? null
-        }
-        if (active === MACHINES && selectedId !== null) {
-          const href = sessionsHref(selectedId)
-          if (window.location.hash !== href) window.history.replaceState(null, "", href)
-        }
-        if (editing && editing !== "new") {
-          editing = list.find((m) => m.id === editing.id) ?? editing
-        }
-        retitle()
-        if (!disconnected()) refreshReadySessions(list, { force: recovering })
+        // A slower HTTP read cannot overwrite a more recent event snapshot.
+        if (snapshotRevision !== revision || api.connectionLost()) return
+        applyMachines(list)
       })
       .catch((error) => {
-        // A failed gateway read says nothing about the remote machines. Preserve
-        // the cached list and mark its observations unverified until the next success.
-        loadError = error.message || "the machine status could not be refreshed"
+        if (!eventsLive) loadError = error.message || "the machine status could not be refreshed"
         now = Date.now() / 1000
       })
       .finally(() => { machineRefresh = null }))
     return machineRefresh
   }
 
-  $destroyed(api.onConnectionChange(connected => {
+  const events = $raw(watchEvents({
+    snapshot: (snapshot) => {
+      snapshotRevision++
+      applyMachines(snapshot.machines)
+      const next = { ...sessionsByMachine }
+      for (const observation of snapshot.sessions) {
+        const id = observation.machine_id
+        const prev = next[id] ?? { sessions: [], loaded: false, loading: false, error: "", updatedAt: 0 }
+        // Explicit HTTP refreshes can be newer than the shared session cache.
+        if (observation.observed_at && observation.observed_at <= (prev.apiObservedAt ?? -1)) continue
+        if (observation.sessions === null) {
+          if (prev.apiObservedAt && Date.now() / 1000 + skew - prev.apiObservedAt < SESSIONS_TTL_S) continue
+          next[id] = { ...prev, stale: true, loading: false }
+        } else {
+          next[id] = { ...prev, sessions: inRunnerOrder(observation.sessions, profiles), loaded: true,
+            loading: false, error: "", stale: false, updatedAt: observation.observed_at - skew }
+        }
+      }
+      sessionsByMachine = next
+    },
+    state: (live) => {
+      eventsLive = live
+      if (!live) {
+        // A valid HTTP list can re-verify status, but not just an open socket.
+        loadError = CONNECTION_ERROR
+        if (watching && !document.hidden && !apiUnavailable) refreshMachines()
+      } else if (!profilesLoaded && !apiUnavailable) {
+        refreshProfiles()
+      }
+    },
+  }))
+  $destroyed(() => events.stop())
+
+  $destroyed(api.onConnectionChange((connected, issue) => {
+    apiUnavailable = !connected
+    events.block(!connected && issue === "access")
     if (!connected) {
-      loadError = CONNECTION_ERROR
+      if (!eventsLive) loadError = CONNECTION_ERROR
       now = Date.now() / 1000
     } else {
-      // The next successful machine read re-verifies status, not merely a
-      // successful health request. An in-flight poll still owns its result.
-      refreshMachines()
+      // Only a verified list or event snapshot clears stale observations.
+      if (!eventsLive) refreshMachines()
+      if (!profilesLoaded) refreshProfiles()
     }
   }))
 
@@ -195,8 +244,15 @@
     let timer = null
     let ageTimer = null
     let running = false
+    let lastHealth = 0
     const tick = async () => {
-      if (!document.hidden) await refreshMachines()
+      if (!document.hidden) {
+        if (!eventsLive) await refreshMachines()
+        else if (Date.now() - lastHealth >= 15_000) {
+          lastHealth = Date.now()
+          try { await api.health() } catch { /* recovery watcher handles HTTP */ }
+        }
+      }
       if (!running) return
       clearTimeout(timer)
       const fast = machines.some((m) => m.status.waking || m.ssh.tmux_install === "running")
@@ -329,7 +385,14 @@
     if (added) started = added
   }
 
+  const watchVisibility = () => {
+    if (document.hidden) events.stop()
+    else if (watching) events.start()
+  }
   $attached(() => {
+    watching = true
+    if (!document.hidden) events.start()
+    document.addEventListener("visibilitychange", watchVisibility)
     poller.start()
     const slot = $self(".stage-slot")
     if (slot) {
@@ -343,7 +406,10 @@
     }
   })
   $detached(() => {
+    watching = false
+    document.removeEventListener("visibilitychange", watchVisibility)
     poller.stop()
+    events.stop()
     slotObserver?.disconnect()
     slotObserver = null
   })
@@ -584,7 +650,7 @@
 
   const isWindows = (tab) => !tab.kind && machineById(tab.machine)?.ssh.capabilities?.os === "windows"
   const bookRunning = (tab) =>
-    tab.kind === "direct" || isWindows(tab) ? toneFor(tab.key) === "open" : !disconnected() && !!sessionByTab(tab)?.running
+    tab.kind === "direct" || isWindows(tab) ? toneFor(tab.key) === "open" : !sessionStale(tab.machine) && !!sessionByTab(tab)?.running
 
   const tabServiceIcon = (tab) => {
     if (tab.kind === "screen") return "screen"
@@ -647,7 +713,7 @@
   }
   const spineTitle = (tab) => {
     const session = sessionByTab(tab)
-    const status = session ? (disconnected() ? "Unverified" : session.running ? "Running" : "Standby") : ""
+    const status = session ? (sessionStale(tab.machine) ? "Unverified" : session.running ? "Running" : "Standby") : ""
     return tabLabel(tab) + (status ? " · " + status : "")
   }
 
@@ -675,13 +741,13 @@
         class="m-tab"
         :class.selected="active === MACHINES && machine.id === selectedId"
         :aria-current="active === MACHINES && machine.id === selectedId ? 'page' : null"
-        :aria-label="`${machine.name} · ${statusView(machine.status, !disconnected()).label}`"
-        :title="`${machine.name} · ${statusView(machine.status, !disconnected()).label}`"
+        :aria-label="`${machine.name} · ${statusView(machine.status, !statusStale()).label}`"
+        :title="`${machine.name} · ${statusView(machine.status, !statusStale()).label}`"
         @click="selectMachine(machine)"
       >
         <span class="m-icon">
           <OsIcon :kind="osKind(machine)" />
-          <span class="m-dot" :data-tone="statusView(machine.status, !disconnected()).tone" aria-hidden="true"></span>
+          <span class="m-dot" :data-tone="statusView(machine.status, !statusStale()).tone" aria-hidden="true"></span>
         </span>
       </button>
     </nav>
@@ -707,13 +773,13 @@
           class="group-os"
           :class.selected="active === MACHINES && group.machineId === selectedId"
           :aria-current="active === MACHINES && group.machineId === selectedId ? 'page' : null"
-          :title="group.machine ? group.name + ' · ' + statusView(group.machine.status, !disconnected()).label : group.name"
-          :aria-label="'Select machine ' + group.name + (group.machine ? ' · ' + statusView(group.machine.status, !disconnected()).label : '')"
+          :title="group.machine ? group.name + ' · ' + statusView(group.machine.status, !statusStale()).label : group.name"
+          :aria-label="'Select machine ' + group.name + (group.machine ? ' · ' + statusView(group.machine.status, !statusStale()).label : '')"
           @click="group.machine && selectMachine(group.machine)"
         >
           <OsIcon :kind="group.os" />
           <span class="machine-label">{{ group.name }}</span>
-          <span :if="group.machine" class="group-status" :data-tone="statusView(group.machine.status, !disconnected()).tone" aria-hidden="true"></span>
+          <span :if="group.machine" class="group-status" :data-tone="statusView(group.machine.status, !statusStale()).tone" aria-hidden="true"></span>
         </button>
         <span
           :each="tab in group.tabs"
@@ -818,8 +884,11 @@
           </button>
         </div>
       </nav>
-      <span :if="disconnected()" class="version down" role="status" title="Machine status cannot be verified">Disconnected</span>
-      <a :elseif="version" class="version" :href="UPDATES_HREF" :title="updateAvailable ? 'Update available' : 'Updates'">
+      <span :if="apiUnavailable" class="version down" role="status" :title="eventsLive ? 'HTTP API unavailable; status events are live' : 'HTTP API unavailable; status cannot be verified'">API unavailable</span>
+      <span :elseif="statusStale()" class="version down" role="status" title="Machine status cannot be verified">Status unknown</span>
+      <span :if="eventsLive" class="version" role="status" title="Real-time status events connected">Live</span>
+      <span :elseif="!apiUnavailable && loaded && !statusStale()" class="version" title="Status via HTTP polling">Polling</span>
+      <a :if="version" class="version" :href="UPDATES_HREF" :title="updateAvailable ? 'Update available' : 'Updates'">
         v{{ version }}<span :if="updateAvailable" class="update-dot" aria-label="Update available"></span>
       </a>
       <span :elseif="serverDown && !loaded" class="version down">Unknown</span>
@@ -889,7 +958,7 @@
     <div class="stage-slot">
       <main class="stage" :class.turn-right="alwaysRight" :class.edges="atEdges" :class.stage-terminal="active === HOST || !!currentMachine()" :class.stage-multi="visibleCount() > 1">
       <div :if="active === MACHINES && !selectedId" class="stage-scroll">
-        <MachinesPage :api :machines :loaded :loadError :now :ciAuthorized="auth?.state === 'signed_in'" @add="openEditor('new')" @refresh="refreshMachines()" />
+        <MachinesPage :api :machines :loaded :loadError :apiUnavailable :now :ciAuthorized="auth?.state === 'signed_in'" @add="openEditor('new')" @refresh="refreshMachines()" />
       </div>
       <div :elseif="active === PROFILES" class="stage-scroll pad">
         <ProfilesPage :api @changed="refreshProfiles()" />
@@ -928,7 +997,7 @@
           :icon="bookIcon(tab)"
           :machine="isPage(tab.key)"
           :running="bookRunning(tab)"
-          :unverified="disconnected() && !!sessionByTab(tab)"
+          :unverified="sessionStale(tab.machine) && !!sessionByTab(tab)"
           :gatewayDisconnected="disconnected()"
           :api
           :tab
@@ -951,6 +1020,7 @@
           :selectedId
           :loaded
           :loadError
+          :apiUnavailable
           :now
           :openSessionsFor
           :sessionsByMachine

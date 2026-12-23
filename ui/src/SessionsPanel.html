@@ -1,4 +1,4 @@
-<script :setup="{ api, machine, state = null, profiles = [], now = Date.now() / 1000, checking = false, checkDisabled = false, gatewayDisconnected = false }">
+<script :setup="{ api, machine, state = null, profiles = [], now = Date.now() / 1000, checking = false, checkDisabled = false, gatewayDisconnected = false, statusUnverified = false }">
   // A machine's tmux sessions, shown directly below the machine header.
   // Sessions and profiles are cached in App.html so switching machines is instant.
   // Launching a new session opens NewSessionModal.
@@ -25,6 +25,7 @@
   const shell = () => layout().shell
   const agents = () => layout().agents
   const offline = () => machine.status.state === "offline"
+  const unverified = () => statusUnverified || !!state?.stale || offline()
   const unavailable = () => gatewayDisconnected || offline()
   const disabled = () => unavailable() || !!busy || loading()
   const canCreate = (card) => card.found && (card.name === "shell" || !!card.profile)
@@ -112,10 +113,10 @@
       </button>
       <div :each="row in shell().rows" :key="row.session.name" class="shell-chip">
         <span class="shell-icon"><ToolIcon name="shell" /></span>
-        <span class="lamp" :class.idle="unavailable() || !row.session.attached" :title="gatewayDisconnected ? 'Unverified · last known: ' + sessionInfo(row.session) : sessionInfo(row.session)"></span>
+        <span class="lamp" :class.idle="unverified() || !row.session.attached" :title="unverified() ? 'Unverified · last known: ' + sessionInfo(row.session) : sessionInfo(row.session)"></span>
         <a :href="unavailable() ? null : terminalHref(machine.id, row.session.name)"
           :aria-disabled="unavailable()" :aria-label="'Open ' + row.session.name"
-          :title="row.session.name + ' · ' + (gatewayDisconnected ? 'Unverified · last known: ' : '') + sessionInfo(row.session) + ' · active ' + ago(row.session.activity_at, clock())">{{ row.label }}</a>
+          :title="row.session.name + ' · ' + (unverified() ? 'Unverified · last known: ' : '') + sessionInfo(row.session) + ' · active ' + ago(row.session.activity_at, clock())">{{ row.label }}</a>
         <button class="action more" type="button" :popovertarget="menuId(row)" :aria-label="'Actions for ' + row.session.name"
           :disabled="disabled()" :style="'anchor-name: --' + menuId(row)">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v.1M10 10v.1M10 16v.1" stroke-width="3" /></svg>
@@ -153,16 +154,16 @@
       </header>
       <ul class="list" :aria-label="card.label + ' sessions'">
         <li :each="row in card.rows" :key="row.session.name" class="session-row">
-          <span class="lamp" :class.exited="!gatewayDisconnected && row.state?.exited" :class.idle="unavailable() || (!row.state && !row.session.attached)"
-            :title="(gatewayDisconnected ? 'Unverified · last known: ' : '') + (row.state?.label || sessionInfo(row.session))"></span>
+          <span class="lamp" :class.exited="!unverified() && row.state?.exited" :class.idle="unverified() || (!row.state && !row.session.attached)"
+            :title="(unverified() ? 'Unverified · last known: ' : '') + (row.state?.label || sessionInfo(row.session))"></span>
           <div class="summary">
             <a class="open-session" :href="unavailable() ? null : terminalHref(machine.id, row.session.name)"
               :aria-disabled="unavailable()" :aria-label="'Open ' + row.session.name"
-              :title="row.session.name + ' · ' + (gatewayDisconnected ? 'Unverified · last known: ' : '') + (row.state?.label || sessionInfo(row.session)) + ' · active ' + ago(row.session.activity_at, clock())">
+              :title="row.session.name + ' · ' + (unverified() ? 'Unverified · last known: ' : '') + (row.state?.label || sessionInfo(row.session)) + ' · active ' + ago(row.session.activity_at, clock())">
               <code>{{ row.label }}</code>
               <small :if="row.custom">{{ row.custom }}</small>
             </a>
-            <small :if="row.state?.exited" class="exited-text">{{ gatewayDisconnected ? "Last: Exited" : "Exited" }}</small>
+            <small :if="row.state?.exited" class="exited-text">{{ unverified() ? "Last: Exited" : "Exited" }}</small>
             <small :else class="time">{{ ago(row.session.activity_at, clock()) }}</small>
           </div>
           <button
@@ -196,7 +197,7 @@
             :disabled="disabled()" :aria-label="'New ' + card.label + ' session'" @click="creating = card">
             <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 5v10M5 10h10" /></svg>
           </button>
-          <span :elseif="slot === 0 && !card.rows.length" class="empty">{{ gatewayDisconnected ? "Unverified" : loading() ? "Loading…" : offline() ? "Offline" : card.name === "custom" ? "" : "Unavailable" }}</span>
+          <span :elseif="slot === 0 && !card.rows.length" class="empty">{{ unverified() ? "Unverified" : loading() ? "Loading…" : offline() ? "Offline" : card.name === "custom" ? "" : "Unavailable" }}</span>
         </li>
       </ul>
     </article>
