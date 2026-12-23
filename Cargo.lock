@@ -1773,7 +1773,7 @@ dependencies = [
 
 [[package]]
 name = "lan-c0d3r"
-version = "0.0.23"
+version = "0.0.24"
 dependencies = [
  "axum",
  "brotli",
