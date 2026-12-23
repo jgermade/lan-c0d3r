@@ -17,6 +17,9 @@ pub const DIGITS: usize = 6;
 /// 160 bits, RFC 4226's recommendation.
 pub const SECRET_BYTES: usize = 20;
 pub const ISSUER: &str = "lan-c0d3r";
+/// A public, identical-for-every-installation logo, used only by authenticator
+/// apps that support the optional image extension to the Key URI format.
+pub const LOGO_URL: &str = "https://jgermade.github.io/lan-c0d3r/logo.png";
 
 /// Failures that cost nothing; the next one locks out.
 pub const FREE_FAILURES: u32 = 4;
@@ -111,10 +114,11 @@ pub fn base32(bytes: &[u8]) -> String {
 /// pasted). `label` tells this gateway from others in the app.
 pub fn otpauth_uri(secret: &[u8], label: &str) -> String {
     format!(
-        "otpauth://totp/{issuer}:{label}?secret={secret}&issuer={issuer}&algorithm=SHA1&digits={DIGITS}&period={STEP_SECONDS}",
+        "otpauth://totp/{issuer}:{label}?secret={secret}&issuer={issuer}&algorithm=SHA1&digits={DIGITS}&period={STEP_SECONDS}&image={image}",
         issuer = ISSUER,
         label = percent_encode(label),
         secret = base32(secret),
+        image = percent_encode(LOGO_URL),
     )
 }
 
@@ -262,7 +266,8 @@ mod tests {
         assert_eq!(
             otpauth_uri(b"12345678901234567890", "pi gw"),
             "otpauth://totp/lan-c0d3r:pi%20gw?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ\
-             &issuer=lan-c0d3r&algorithm=SHA1&digits=6&period=30"
+             &issuer=lan-c0d3r&algorithm=SHA1&digits=6&period=30\
+             &image=https%3A%2F%2Fjgermade.github.io%2Flan-c0d3r%2Flogo.png"
         );
     }
 

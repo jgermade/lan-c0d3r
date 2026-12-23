@@ -161,6 +161,12 @@ async fn first_run_serves_only_setup_to_the_link_holder() {
             .starts_with("otpauth://totp/lan-c0d3r:test-gw?secret="),
         "{enrollment}"
     );
+    assert!(
+        enrollment["uri"]
+            .as_str()
+            .unwrap()
+            .ends_with("&image=https%3A%2F%2Fjgermade.github.io%2Flan-c0d3r%2Flogo.png")
+    );
     let (status, body) = call(
         &app,
         Method::POST,
@@ -202,7 +208,7 @@ async fn first_run_serves_only_setup_to_the_link_holder() {
             .unwrap()
             .starts_with("default-src 'none'")
     );
-    assert!(qr.text().await.unwrap().contains("<svg"));
+    assert!(qr.text().await.unwrap() == totp::qr_svg(enrollment["uri"].as_str().unwrap()));
 
     // A code from the new secret ends setup and makes the first device.
     let secret = app.auth.setup_enrollment(&session).await.unwrap().secret;
@@ -519,8 +525,15 @@ async fn replacing_the_secret_takes_a_code_from_each() {
     assert_eq!(status, StatusCode::OK, "{enrollment}");
     let (_, again) = app.json(Method::GET, "/api/totp/replace", None).await;
     assert_eq!(again["secret"], enrollment["secret"]);
+    assert!(
+        enrollment["uri"]
+            .as_str()
+            .unwrap()
+            .ends_with("&image=https%3A%2F%2Fjgermade.github.io%2Flan-c0d3r%2Flogo.png")
+    );
     let qr = app.get("/api/totp/replace/qr.svg").send().await.unwrap();
     assert_eq!(qr.headers()[header::CONTENT_TYPE], "image/svg+xml");
+    assert!(qr.text().await.unwrap() == totp::qr_svg(enrollment["uri"].as_str().unwrap()));
 
     // Another device does not see it.
     let other = app
