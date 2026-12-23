@@ -39,7 +39,8 @@ function Add-LanKey([string]$HomePath, [string]$Line) {
         if ($item.Length -gt 1048576) { throw 'authorized_keys is too large' }
         $bytes = [IO.File]::ReadAllBytes($file)
         $text = $encoding.GetString($bytes)
-        if ($text.StartsWith([string][char]0xfeff) -or $text.Contains([char]0)) { throw 'Unsupported authorized_keys encoding' }
+        # A culture-sensitive StartsWith can ignore U+FEFF even when absent.
+        if ($text.StartsWith([string][char]0xfeff, [StringComparison]::Ordinal) -or $text.IndexOf([char]0) -ge 0) { throw 'Unsupported authorized_keys encoding' }
         if (($text -split '\r?\n') -ccontains $Line) { return 'added=0' }
         if ($text.Length -gt 0 -and -not $text.EndsWith([string][char]10)) {
             $Line = [string][char]10 + $Line

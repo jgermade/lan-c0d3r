@@ -28,6 +28,20 @@ try {
     }
     $encoding = [Text.UTF8Encoding]::new($false)
     if ([IO.File]::ReadAllText($file,$encoding) -cne ($key + [char]10 + 'ssh-ed25519 AAAAOTHER other' + [char]10 + $second + [char]10)) { throw 'Encoding mismatch' }
+    # Reject actual BOM, NUL and malformed UTF-8 bytes without modifying them.
+    $invalid = @{
+        bom = [byte[]]@(239,187,191,65)
+        nul = [byte[]]@(65,0,66)
+        invalidUtf8 = [byte[]]@(255,254,65)
+    }
+    foreach ($case in $invalid.Keys) {
+        $bytes = $invalid[$case]
+        [IO.File]::WriteAllBytes($file,$bytes)
+        $rejected = $false
+        try { [void](Add-LanKey $homePath $key) } catch { $rejected = $true }
+        if (-not $rejected) { throw "Accepted invalid encoding: $case" }
+        if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($file)) -cne [Convert]::ToBase64String($bytes)) { throw "Modified invalid encoding: $case" }
+    }
     Write-Output 'Native SSH setup key writer passed.'
 } finally {
     if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
