@@ -10,12 +10,112 @@
   const { quotaAgent } = await import("./sessions")
   const { stateText, canWakeTerminal } = await import("./terminal")
   const { attachUrl } = await import("./api")
+  const { dropBatch, pastePath, isFileDrag } = await import("./dropFiles")
+  const { copyText } = await import("./clipboard")
+  const { showToast } = await import("./toast")
   const { openScreen } = await import("./screen")
 
   let state = { kind: "connecting", attempt: 1 }
   let loadError = ""
   let ready = false
   let screen = null
+  let gone = false
+
+  // The host shell is separately passkey-gated and sandboxed; this picker is
+  // only for registered coding/PowerShell/tmux sessions.
+  const supportsDrop = () => !!api && machine > 0 && !direct
+  const canDrop = () => supportsDrop() && !gatewayDisconnected && state.kind === "open" && !uploading
+  let dragging = false
+  let dragDepth = 0
+  let uploading = false
+  let staged = []
+  let uploadError = ""
+  let done = 0
+  let total = 0
+
+  const dragEnter = (event) => {
+    if (!isFileDrag(event.dataTransfer)) return
+    event.preventDefault()
+    event.stopPropagation()
+    dragDepth++
+    dragging = true
+  }
+  const dragOver = (event) => {
+    if (!isFileDrag(event.dataTransfer)) return
+    event.preventDefault()
+    event.stopPropagation()
+    event.dataTransfer.dropEffect = canDrop() ? "copy" : "none"
+    dragging = true
+  }
+  const dragLeave = (event) => {
+    if (!dragging) return
+    event.preventDefault()
+    dragDepth = Math.max(0, dragDepth - 1)
+    if (!dragDepth) dragging = false
+  }
+
+  const uploadFiles = async (input) => {
+    if (!canDrop()) {
+      showToast(supportsDrop() ? "Connect to the session before uploading files." : "File staging is available on registered machine sessions.", { tone: "error" })
+      return
+    }
+    let files
+    try { files = dropBatch(Array.from(input)) }
+    catch (error) { showToast(error.message, {tone: "error"}); return }
+    if (!files.length) return
+    uploading = true
+    uploadError = ""
+    done = 0
+    total = files.length
+    const id = machine
+    const name = session
+    try {
+      for (const file of files) {
+        if (gone || gatewayDisconnected || state.kind !== "open" || id !== machine || name !== session) {
+          if (!gone) uploadError = "Session disconnected. Remaining files were not sent."
+          break
+        }
+        try {
+          const result = await api.dropFile(id, name, file)
+          if (gone || id !== machine || name !== session) break
+          staged = [...staged, { name: file.name, path: result.path, size: result.size }]
+          done++
+        } catch (error) {
+          if (!gone) uploadError = file.name + ": " + error.message
+          break
+        }
+      }
+      if (!gone && done) showToast(done === 1 ? "File staged on the target." : done + " files staged on the target.")
+    } finally {
+      if (!gone) uploading = false
+    }
+  }
+
+  const dropped = (event) => {
+    if (!isFileDrag(event.dataTransfer) && !event.dataTransfer?.files.length) return
+    event.preventDefault()
+    event.stopPropagation()
+    dragDepth = 0
+    dragging = false
+    const items = Array.from(event.dataTransfer?.items ?? [])
+    if (items.some(item => item.kind === "file" && item.webkitGetAsEntry?.()?.isDirectory)) {
+      showToast("Drop individual files, not folders.", {tone: "error"})
+      return
+    }
+    uploadFiles(Array.from(event.dataTransfer?.files ?? []))
+  }
+  const selectedFiles = (event) => {
+    const files = Array.from(event.target.files ?? [])
+    event.target.value = ""
+    uploadFiles(files)
+  }
+  const copyPath = async (path) => {
+    if (await copyText(path)) showToast("Path copied.")
+    else showToast("Could not copy. Select the path and copy it manually.", {tone:"error"})
+  }
+  const insertPath = (path) => {
+    if (ready && state.kind === "open") screen.paste(pastePath(path, windows))
+  }
 
   const ephemeral = () => direct || (windows && !session.endsWith("-saved"))
   const canRetry = (current) => (ephemeral() && current.kind === "ended") || current.kind === "detached" || current.kind === "failed"
@@ -48,7 +148,6 @@
 
   await $mounted()
 
-  let gone = false
   $destroyed(() => {
     gone = true
     screen?.dispose()
@@ -93,6 +192,14 @@
       <RemoteButton :api :machine :session :machineName :sessionData :profiles :disabled="gatewayDisconnected" @refresh-sessions="$emit('refresh-sessions')" />
     </div>
     <div class="chrome-right">
+      <input :if="supportsDrop()" class="drop-picker" type="file" multiple hidden @change="selectedFiles" />
+      <button :if="supportsDrop()" type="button" class="close-btn upload-btn" :disabled="!canDrop()"
+        aria-label="Upload files to session" title="Stage files in the target temporary directory"
+        @pointerdown="$event.stopPropagation()" @click.stop="$self('.drop-picker').click()">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M10 13V3m-4 4 4-4 4 4M3 11v5a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5" />
+        </svg>
+      </button>
       <UsageMenu :if="api && provider() === 'agy' && tools?.agy" :api :machine :session agent="agy" :disabled="gatewayDisconnected" />
       <UsageMenu :elseif="api && provider() === 'codex' && tools?.codex" :api :machine :session agent="codex" :disabled="gatewayDisconnected" />
       <UsageMenu :elseif="provider() === 'claude'" :api :machine :session agent="claude" :disabled="gatewayDisconnected"
@@ -130,8 +237,24 @@
     </div>
   </div>
 
-  <div class="body">
+  <div :if="uploading || staged.length || uploadError" class="drop-tray" role="status">
+    <div class="drop-tray-heading">
+      <span>{{ uploading ? 'Uploading ' + (done + 1) + ' of ' + total + '…' : 'Temporary files on ' + machineName }}</span>
+      <button :if="!uploading" type="button" class="drop-action" @click="staged = []; uploadError = ''">Dismiss</button>
+    </div>
+    <div :each="entry in staged" :key="entry.path" class="drop-entry">
+      <code class="drop-path" :title="entry.path">{{ entry.path }}</code>
+      <button type="button" class="drop-action" @click="copyPath(entry.path)">Copy path</button>
+      <button type="button" class="drop-action" :disabled="!ready || state.kind !== 'open'" @click="insertPath(entry.path)" title="Insert the quoted path without pressing Enter">Insert path</button>
+    </div>
+    <p :if="uploadError" class="drop-error">{{ uploadError }}</p>
+  </div>
+  <div class="body" @dragenter="dragEnter" @dragover="dragOver" @dragleave="dragLeave" @drop="dropped">
     <div class="screen" @click="screen?.focus()"></div>
+    <div :if="dragging" class="drop-overlay" aria-hidden="true">
+      <strong>{{ canDrop() ? 'Drop files here' : 'File upload unavailable' }}</strong>
+      <small>{{ canDrop() ? 'Stage in the target temporary directory' : 'Requires a connected registered machine session' }}</small>
+    </div>
     <div :if="loadError" class="overlay bad" role="alert">{{ loadError }}</div>
     <div :elseif="state.kind !== 'open'" class="overlay" :class.bad="state.kind === 'failed'" role="status">
       <span>{{ stateText(state) }}</span>
@@ -149,6 +272,22 @@
 </div>
 
 <style scoped>
+  .drop-tray {
+    flex: none; padding: 0.6rem 0.875rem; background: var(--term-chrome);
+    border-bottom: 1px solid rgba(255,255,255,.12); color: #e2e8f0;
+    font-size: 0.75rem; max-height: 10rem; overflow: auto;
+  }
+  .drop-tray-heading, .drop-entry { display:flex; align-items:center; gap:0.5rem; }
+  .drop-tray-heading { justify-content:space-between; margin-bottom:.3rem; }
+  .drop-entry { margin-top:.4rem; }
+  .drop-path { flex:1; min-width:0; overflow:auto; white-space:nowrap; user-select:text; color:#b6d2fb; }
+  .drop-action { flex:none; padding:.25rem .4rem; border:1px solid #53627a; color:inherit; border-radius:.3rem; background:transparent; font:inherit; cursor:pointer; }
+  .drop-action:disabled, .upload-btn:disabled { opacity:.45; cursor:not-allowed; }
+  .drop-error { color:#fca5a5; margin:.4rem 0 0; overflow-wrap:anywhere; }
+  .drop-overlay { position:absolute; inset:.5rem; z-index:8; display:grid; align-content:center; justify-items:center; gap:.3rem;
+    pointer-events:none; background:#0f172ae8; border:2px dashed #93c5fd; border-radius:.5rem; color:#e2e8f0; }
+  .drop-overlay strong { font-size:1.15rem; }
+
   .terminal {
     flex: 1;
     min-height: 0;

@@ -285,7 +285,14 @@ binary.
   - `%LOCALAPPDATA%\lan-c0d3r\bin\lan-c0d3r-session.exe` and its exclusive temporary sibling,
     only on explicit Windows helper installation, with signature and digest verification;
   - the default session folder `~/c0d3r` on demand when starting a session in it if it
-    does not exist yet.
+    does not exist yet;
+  - binary files explicitly dropped or selected by the user in a registered machine's
+    session, at most 32 MiB per file. Write only to a freshly created, private
+    `lan-c0d3r-drop-<random>` directory in the target OS's temporary area over pinned
+    SSH/SFTP; use exclusive creation (POSIX modes 0700/0600, Windows private ACL),
+    no overwrite, arbitrary destination, or execution. Return the resulting target path
+    only after the complete write. The isolated local gateway broker is unchanged
+    (approved 2026-12-23, record `2026-12-23.session-file-drops`).
 - **Installing tools: tmux, the optional Windows session helper, and the official GitHub/Forgejo CI runner containers.** When the user asks
   for it ("Install tmux with Homebrew" on the machine's card), lan-c0d3r runs
   `brew install tmux` as the machine's SSH user, with the `brew` detection found

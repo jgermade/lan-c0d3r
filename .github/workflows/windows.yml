@@ -5,6 +5,8 @@ on:
       - 'windows-session/**'
       - 'crates/lan-c0d3r/src/windows-probe.ps1'
       - 'crates/lan-c0d3r/src/windows-install-helper.ps1'
+      - 'crates/lan-c0d3r/src/windows-drop-directory.ps1'
+      - 'scripts/test-drop-directory.ps1'
       - 'crates/lan-c0d3r/src/windows.rs'
       - 'crates/lan-c0d3r/src/windows_helper.rs'
       - 'crates/lan-c0d3r/src/release.rs'
@@ -54,6 +56,9 @@ jobs:
             Write-Output "::error::PowerShell did not report complete capabilities"
             exit 1
           }
+      - name: Verify private native file staging directory
+        shell: powershell
+        run: ../scripts/test-drop-directory.ps1
       - name: Reattach to the same PowerShell console
         run: |
           $log = cargo test --locked -- --nocapture 2>&1
