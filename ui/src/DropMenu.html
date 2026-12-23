@@ -86,6 +86,12 @@
     transition: background-color 0.12s ease, color 0.12s ease;
   }
   .toggle:hover { background: rgba(255, 255, 255, 0.1); color: #f1f5f9; }
+  /* Open: the same look as the header's active width button. */
+  .drop-menu:has(.drop-pop:popover-open) .toggle {
+    background: rgba(99, 102, 241, 0.22);
+    border-color: rgba(129, 140, 248, 0.45);
+    color: #c7d2fe;
+  }
   .toggle svg { width: 0.9375rem; height: 0.9375rem; }
   .upload {
     width: 100%;
