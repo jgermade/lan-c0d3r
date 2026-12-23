@@ -1291,8 +1291,13 @@ dialog.lc-modal[open]::backdrop {
 
 .lc-toast-action {
   flex: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
   color: inherit;
+  font: inherit;
   font-weight: 650;
+  cursor: pointer;
   text-decoration: underline;
   text-underline-offset: .15em;
 }
