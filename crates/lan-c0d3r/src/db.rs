@@ -6,7 +6,11 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use passgate::SqliteStore;
 use rusqlite::{Connection, OptionalExtension};
+
+/// What passgate's tables start with.
+const PASSGATE_TABLES: &str = "passgate_";
 
 /// Schema migrations, in order. `PRAGMA user_version` records how many have
 /// been applied. Never edit one that has shipped: add a new one.
@@ -92,8 +96,8 @@ const MIGRATIONS: &[&str] = &[
         created_at   INTEGER NOT NULL
     ) STRICT;",
     // 5: the tunnel (M5): its server and subdomain (one tunnel at most), and
-    // its key pairs, the one in use and, during a rotation, the next. Whether
-    // TOTP applies over it is the `tunnel_totp` setting.
+    // its key pairs, the one in use and, during a rotation, the next. Who
+    // gets in through it is the `tunnel_totp` setting.
     "CREATE TABLE tunnel (
         id          INTEGER PRIMARY KEY CHECK (id = 1),
         kind        TEXT    NOT NULL CHECK (kind IN ('intergate', 'sish')),
@@ -116,6 +120,19 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE machines ADD COLUMN color TEXT;",
     // 7: default starting folder for built-in profiles is ~/c0d3r.
     "UPDATE agent_profiles SET folder = '~/c0d3r' WHERE builtin IS NOT NULL AND folder = '~';",
+    // 8: passkey sign-in over the tunnel (M15). passgate keeps the passkeys
+    // and their sessions in its own `passgate_` tables; these say at which
+    // address each passkey works, and which device a session is. A passkey
+    // cannot go while a session made with it is left.
+    "CREATE TABLE tunnel_passkeys (
+        id     INTEGER PRIMARY KEY,
+        origin TEXT    NOT NULL
+    ) STRICT;
+    CREATE TABLE passkey_sessions (
+        device_id  INTEGER PRIMARY KEY REFERENCES devices (id) ON DELETE CASCADE,
+        session_id TEXT    NOT NULL UNIQUE,
+        passkey_id INTEGER NOT NULL REFERENCES tunnel_passkeys (id)
+    ) STRICT;",
 ];
 
 /// Seconds since the Unix epoch.
@@ -129,6 +146,7 @@ pub fn unix_now() -> i64 {
 #[derive(Clone)]
 pub struct Db {
     connection: Arc<Mutex<Connection>>,
+    passgate: SqliteStore,
 }
 
 #[derive(Debug)]
@@ -189,8 +207,12 @@ impl Db {
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
         migrate(&mut connection)?;
         crate::agents::add_missing_builtins(&connection)?;
+        let connection = Arc::new(Mutex::new(connection));
+        let passgate = SqliteStore::shared(Arc::clone(&connection), PASSGATE_TABLES)
+            .map_err(|error| DbError::Corrupt(format!("passgate's tables: {error}")))?;
         Ok(Self {
-            connection: Arc::new(Mutex::new(connection)),
+            connection,
+            passgate,
         })
     }
 
@@ -212,6 +234,12 @@ impl Db {
         })
         .await
         .expect("database task panicked")
+    }
+
+    /// passgate's passkeys and sessions, in this same database. It locks the
+    /// connection itself: never use it inside `call`.
+    pub fn passgate(&self) -> &SqliteStore {
+        &self.passgate
     }
 
     /// The schema version, for tests and diagnostics.

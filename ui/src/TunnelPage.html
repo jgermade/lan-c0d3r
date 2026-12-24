@@ -1,10 +1,11 @@
 <script :setup="{ api, requestStep }">
   // The tunnel: its state, lan-c0d3r' key for it (and a new one, to rotate),
-  // setting it up (intergate or another sish server), removing it, and TOTP
-  // over it with the self-check. Emits `changed` with each new view, for the
+  // setting it up (intergate or another sish server), removing it, and who
+  // gets in through it, with the self-check. Emits `changed` with each new view, for the
   // warning App shows on every page.
   const { copyText } = await import("./clipboard")
   const { isConnectionMessage } = await import("./api")
+  const { SECURITY_HREF } = await import("./routes")
   const { showToast } = await import("./toast")
   const { when } = await import("./auth")
   const { addKeyHint, checkText, previewUrl, stateText } = await import("./tunnel")
@@ -63,7 +64,7 @@
   })
 
   $: state = view ? stateText(view.status, view.settings, now) : null
-  $: check = view ? checkText(view.check) : null
+  $: check = view ? checkText(view.check, view.access) : null
 
   const run = async (action, work) => {
     busy = action
@@ -101,15 +102,31 @@
       show(await api.discardTunnelKey())
     })
 
-  const turnOn = () =>
-    run("totp", async () => {
-      show(await api.setTunnelTotp(true))
-      say("Visitors through the tunnel sign in with a code again.")
+  // Who gets in through the tunnel.
+  const MODES = [
+    { id: "totp", title: "Code or passkey", text: "Visitors sign in with a code from your authenticator app, as on the LAN, or with a passkey." },
+    { id: "passkey", title: "Passkey only", text: "Codes do not work through the tunnel, so strangers cannot use up the attempts. The way to make its address public." },
+    { id: "off", title: "No sign-in here", text: "Whoever the tunnel server lets through gets in. Only if it keeps strangers out." },
+  ]
+  const MODE_STEP = {
+    totp: "Codes sign in through the tunnel again, next to passkeys.",
+    passkey: "Browsers that signed in through the tunnel with a code are signed out, this one included if it is one of them. If you lose your passkeys, sign in on the LAN with a code.",
+    off: "lan-c0d3r will let in whoever the tunnel server lets through. Do it only if the server keeps strangers out, such as a private intergate subdomain. lan-c0d3r then checks, now and every 15 minutes, that a stranger cannot get in, and warns if one can. The LAN always asks for a code.",
+  }
+  const askForMode = (event, mode) => {
+    // The choice moves only once the code is accepted.
+    event.preventDefault()
+    if (mode.id === view.access) return
+    requestStep({
+      title: `Through the tunnel: ${mode.title.toLowerCase()}`,
+      message: MODE_STEP[mode.id],
+      button: "Change it",
+      label: "A code, to confirm",
+      submit: async (code) => {
+        show(await api.setTunnelAccess(mode.id, code))
+        say(`Through the tunnel: ${mode.title.toLowerCase()}.`)
+      },
     })
-
-  const turnOff = async (code) => {
-    show(await api.setTunnelTotp(false, code))
-    say("TOTP is off for the tunnel. lan-c0d3r checks that strangers cannot get in, and warns if they can.")
   }
 
   const remove = async (code) => {
@@ -118,13 +135,8 @@
   }
 
   const askToRemove = () => requestStep({
-    title:"Remove tunnel", message:view.via==="tunnel" ? "This page came through the tunnel: removing it disconnects this page too. The LAN still works." : "Remove the tunnel? The LAN still works.",
+    title:"Remove tunnel", message:view.via==="tunnel" ? "This page came through the tunnel: removing it disconnects this page too. Everyone who signed in through it is signed out. The LAN still works." : "Remove the tunnel? Everyone who signed in through it is signed out. The LAN still works.",
     button:"Remove the tunnel", label:"A code, to confirm", submit:remove
-  })
-  const askToTurnOff = () => requestStep({
-    title:"Turn off tunnel TOTP",
-    message:"With it off, lan-c0d3r lets in whoever the tunnel server lets through. Turn it off only if the server keeps strangers out, such as a private or signed-in-only intergate subdomain. lan-c0d3r then checks, now and every 15 minutes, that a stranger cannot get in, and warns if one can. The LAN always asks for a code.",
-    button:"Turn it off", label:"A code, to confirm", submit:turnOff
   })
   const setMatches = (event) => {
     matches = event.target.checked
@@ -238,7 +250,7 @@
 
   const askToSave = () => requestStep({
     title:"Confirm tunnel setup",
-    message:url ? `lan-c0d3r will save these settings and connect at ${url}.` : "Enter a 6-digit code to save these tunnel settings and connect.",
+    message:url ? `lan-c0d3r will save these settings and connect at ${url}.${view.settings && view.settings.url !== url ? " Everyone who signed in at the old address is signed out." : ""}` : "Enter a 6-digit code to save these tunnel settings and connect.",
     button:"Save and connect", submit:save
   })
 
@@ -464,15 +476,25 @@
   </div>
 
   <div :if="view && view.settings" class="panel">
-    <h3>Signing in over the tunnel</h3>
-    <div :if="view.totp">
-      <p>On: visitors through the tunnel sign in with a code, as on the LAN.</p>
-      <div class="actions">
-        <button type="button" @click="askToTurnOff">Turn it off…</button>
-      </div>
+    <h3>Who gets in through the tunnel</h3>
+    <p :if="view.passkey_lapsed" class="warn">
+      “Passkey only” was on at the tunnel's previous address, and passkeys work at one address only. Codes sign in
+      again until you register a passkey at the new one.
+    </p>
+    <div class="modes" role="radiogroup" aria-label="Who gets in through the tunnel">
+      <label :each="mode in MODES" :key="mode.id" class="mode" :class.selected="view.access === mode.id">
+        <input type="radio" name="access" :value="mode.id" :checked="view.access === mode.id"
+          :disabled="mode.id === 'passkey' && !view.passkey_ready" @click="askForMode($event, mode)" />
+        <span>
+          <strong>{{ mode.title }}</strong>
+          <span class="mode-text">{{ mode.text }}</span>
+          <span :if="mode.id === 'passkey' && !view.passkey_ready" class="mode-text">
+            First <a :href="SECURITY_HREF">register a passkey</a> and sign in with it once.
+          </span>
+        </span>
+      </label>
     </div>
-    <div :else>
-      <p>Off: lan-c0d3r lets in whoever the tunnel server lets through. The LAN still asks for a code.</p>
+    <div :if="view.access !== 'totp'">
       <div class="check-result" :class.bad="check.tone === 'bad'">
         <span class="dot" :data-tone="check.tone"></span>
         <span>
@@ -483,9 +505,6 @@
       <div class="actions">
         <button type="button" :disabled="!!busy || view.status.state !== 'connected'" @click="checkNow">
           {{ busy === "check" ? "Checking…" : "Check now" }}
-        </button>
-        <button type="button" class="primary" :disabled="!!busy" @click="turnOn">
-          {{ busy === "totp" ? "Turning on…" : "Turn it back on" }}
         </button>
       </div>
     </div>
@@ -602,6 +621,26 @@
     background: var(--warn-soft);
     color: var(--warn);
     border: 1px solid color-mix(in srgb, var(--warn-dot) 22%, transparent);
+  }
+  .modes {
+    display: grid;
+    gap: 0.5rem;
+    margin-bottom: 0.75rem;
+  }
+  .mode {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 0.625rem;
+    padding: 0.625rem 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    cursor: pointer;
+  }
+  .mode.selected { border-color: var(--accent); }
+  .mode-text {
+    display: block;
+    color: var(--ink-2);
+    font-size: 0.8125rem;
   }
   .kinds {
     display: flex;

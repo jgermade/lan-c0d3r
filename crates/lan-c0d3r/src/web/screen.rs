@@ -55,9 +55,7 @@ pub async fn attach(
             message: "too many terminals or screens are open: close one first".into(),
         })?;
     let access = state.access.clone();
-    let watch = caller
-        .device
-        .map(|device| DeviceWatch::new(state.auth.clone(), device.id));
+    let watch = DeviceWatch::new(state.auth.clone(), &caller);
     Ok(upgrade
         .protocols(["binary"])
         .max_message_size(MAX_MESSAGE)
@@ -97,7 +95,7 @@ impl End {
     }
 }
 
-async fn run(mut socket: WebSocket, access: Access, watch: Option<DeviceWatch>, machine: Machine) {
+async fn run(mut socket: WebSocket, access: Access, watch: DeviceWatch, machine: Machine) {
     let (session, channel) = match open(&access, &machine).await {
         Ok(opened) => opened,
         Err(error) => {

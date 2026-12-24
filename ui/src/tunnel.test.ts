@@ -9,6 +9,7 @@ import {
   parseCheck,
   parseGateInfo,
   parseStatus,
+  parseTunnelPasskeys,
   parseTunnelView,
   previewUrl,
   stateText,
@@ -37,7 +38,9 @@ const view = {
   next_key: null,
   status: { state: "connected", since: 100, retry_at: null },
   check: { result: "not_checked", at: null },
-  totp: true,
+  access: "totp",
+  passkey_lapsed: false,
+  passkey_ready: false,
   via: "lan",
 }
 
@@ -72,7 +75,7 @@ describe("the tunnel's view", () => {
     expect(() => parseTunnelView({ ...view, status: { state: "sleeping", since: 1, retry_at: null } })).toThrow(/sleeping/)
     expect(() => parseStatus({ state: "host_key_changed", since: 1, retry_at: null })).toThrow(/offered/)
     expect(() => parseCheck({ result: "not_reached", at: 1 })).toThrow(/status/)
-    expect(() => parseTunnelView({ ...view, totp: "yes" })).toThrow(/totp/)
+    expect(() => parseTunnelView({ ...view, access: "yes" })).toThrow(/access/)
     expect(() => parseTunnelView({ ...view, via: "wifi" })).toThrow(/via/)
     // The address becomes a link: only https.
     expect(() => parseTunnelView({ ...view, settings: { ...settings, url: "javascript:alert(1)" } })).toThrow(/url/)
@@ -123,13 +126,15 @@ describe("the words for the tunnel", () => {
     expect(untilText(220, 100)).toBe("in 2\u00a0min")
   })
 
-  it("warn only when TOTP is off and a stranger got in", () => {
+  it("warn only when a stranger got in and codes are not asked for", () => {
     expect(checkText(parseCheck({ result: "exposed", at: 1 })).tone).toBe("bad")
     expect(checkText(parseCheck({ result: "not_reached", status: 302, at: 1 })).text).toContain("HTTP 302")
+    expect(checkText(parseCheck({ result: "not_reached", status: 401, at: 1 }), "passkey").text).toContain("without a passkey was refused")
     expect(isExposed(null)).toBe(false)
-    expect(isExposed(parseTunnelView({ ...view, totp: false, check: { result: "exposed", at: 1 } }))).toBe(true)
-    expect(isExposed(parseTunnelView({ ...view, totp: true, check: { result: "exposed", at: 1 } }))).toBe(false)
-    expect(isExposed(parseTunnelView({ ...view, totp: false, check: { result: "not_reached", status: 401, at: 1 } }))).toBe(
+    expect(isExposed(parseTunnelView({ ...view, access: "passkey", check: { result: "exposed", at: 1 } }))).toBe(true)
+    expect(isExposed(parseTunnelView({ ...view, access: "off", check: { result: "exposed", at: 1 } }))).toBe(true)
+    expect(isExposed(parseTunnelView({ ...view, access: "totp", check: { result: "exposed", at: 1 } }))).toBe(false)
+    expect(isExposed(parseTunnelView({ ...view, access: "off", check: { result: "not_reached", status: 401, at: 1 } }))).toBe(
       false,
     )
   })
@@ -160,8 +165,8 @@ describe("the tunnel's API", () => {
     await api.getTunnel()
     await api.discoverTunnel("gate.example.com")
     await api.saveTunnel({ kind: "intergate", dashboard: "gate.example.com", subdomain: "coders" }, "123456")
-    await api.setTunnelTotp(false, "654321")
-    await api.setTunnelTotp(true)
+    await api.setTunnelAccess("off", "654321")
+    await api.setTunnelAccess("passkey", "654322")
     await api.removeTunnel("111111")
     expect((await api.checkTunnel()).result).toBe("exposed")
     await api.newTunnelKey()
@@ -171,8 +176,8 @@ describe("the tunnel's API", () => {
       "GET /api/tunnel",
       "POST /api/tunnel/discover",
       "PUT /api/tunnel",
-      "POST /api/tunnel/totp",
-      "POST /api/tunnel/totp",
+      "POST /api/tunnel/access",
+      "POST /api/tunnel/access",
       "DELETE /api/tunnel",
       "POST /api/tunnel/check",
       "POST /api/tunnel/key/next",
@@ -181,8 +186,8 @@ describe("the tunnel's API", () => {
     ])
     expect(seen[1].body).toEqual({ dashboard: "gate.example.com" })
     expect(seen[2].body).toEqual({ kind: "intergate", dashboard: "gate.example.com", subdomain: "coders", code: "123456" })
-    expect(seen[3].body).toEqual({ on: false, code: "654321" })
-    expect(seen[4].body).toEqual({ on: true })
+    expect(seen[3].body).toEqual({ mode: "off", code: "654321" })
+    expect(seen[4].body).toEqual({ mode: "passkey", code: "654322" })
     expect(seen[5].body).toEqual({ code: "111111" })
   })
 
@@ -201,5 +206,20 @@ describe("the tunnel page's address", () => {
     const tabs = [{ key: "1/work", machine: 1, session: "work" }]
     expect(follow(tabs, parseRoute(TUNNEL_HREF))).toEqual({ tabs, active: TUNNEL })
     expect(isPage(TUNNEL)).toBe(true)
+  })
+})
+
+describe("the tunnel's passkeys", () => {
+  const passkeys = {
+    origin: "https://coders.gate.example.com",
+    passkeys: [{ id: 3, name: "phone", created_at: 10, last_used_at: null }],
+    can_register: true,
+  }
+
+  it("are checked", () => {
+    expect(parseTunnelPasskeys(passkeys)).toEqual(passkeys)
+    expect(parseTunnelPasskeys({ origin: null, passkeys: [], can_register: false }).origin).toBe(null)
+    // It becomes a link.
+    expect(() => parseTunnelPasskeys({ ...passkeys, origin: "javascript:alert(1)" })).toThrow(/origin/)
   })
 })

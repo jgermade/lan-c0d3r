@@ -175,12 +175,16 @@ async fn sessions_are_observed_by_the_shared_producer() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn tunnel_events_stop_when_device_authentication_becomes_required() {
+    use lan_c0d3r::auth::TunnelAccess;
     use lan_c0d3r::power::WolSender;
     use lan_c0d3r::probe::StatusBoard;
     use lan_c0d3r::web::{self, AccessPolicy, AppState, Assets};
 
     let app = start().await;
-    app.auth.set_tunnel_totp(false).await.unwrap();
+    app.auth
+        .set_tunnel_access(TunnelAccess::Off, "https://gateway.example")
+        .await
+        .unwrap();
     let (wol, _) = WolSender::recording();
     let state = AppState::new(
         app.db.clone(),
@@ -215,6 +219,9 @@ async fn tunnel_events_stop_when_device_authentication_becomes_required() {
 
     // An unauthenticated device is no longer allowed to read when the gateway
     // switches the tunnel's local authentication back on.
-    app.auth.set_tunnel_totp(true).await.unwrap();
+    app.auth
+        .set_tunnel_access(TunnelAccess::Totp, "https://gateway.example")
+        .await
+        .unwrap();
     assert_closed(&mut ws);
 }

@@ -959,8 +959,8 @@
 
   <div :if="isExposed(tunnel)" class="exposed" role="alert">
     <strong>Anyone can get in through the tunnel.</strong>
-    TOTP is off and a request without a sign-in reached {{ tunnel.settings.url }}.
-    <a :href="TUNNEL_HREF">Turn TOTP back on</a>.
+    A request without a sign-in got in at {{ tunnel.settings.url }}.
+    <a :href="TUNNEL_HREF">Change who gets in</a>.
   </div>
 
   <div class="workspace">

@@ -47,6 +47,26 @@ export type CheckResult =
 
 export type TunnelCheck = CheckResult & { at: number | null }
 
+/** `totp`: codes and passkeys. `passkey`: only passkeys. `off`: whoever the server lets through. */
+export type TunnelAccess = "totp" | "passkey" | "off"
+
+/** A passkey that signs in through the tunnel. Times are Unix seconds. */
+export interface TunnelPasskey {
+  id: number
+  name: string
+  created_at: number
+  /** `null` until it signs in for the first time. */
+  last_used_at: number | null
+}
+
+export interface TunnelPasskeys {
+  /** The tunnel's address, where they work; `null` without a tunnel. */
+  origin: string | null
+  passkeys: TunnelPasskey[]
+  /** This page is at that address, so it can register one. */
+  can_register: boolean
+}
+
 /** `GET /api/tunnel`, and what every change answers with. */
 export interface TunnelView {
   settings: TunnelSettings | null
@@ -54,8 +74,12 @@ export interface TunnelView {
   next_key: TunnelKey | null
   status: TunnelStatus
   check: TunnelCheck
-  /** Whether visitors through the tunnel need a code. */
-  totp: boolean
+  /** Who gets in through the tunnel. */
+  access: TunnelAccess
+  /** `passkey` was on at another address, so codes sign in again. */
+  passkey_lapsed: boolean
+  /** A passkey has signed in at this address: `passkey` can be turned on. */
+  passkey_ready: boolean
   /** How this browser reached lan-c0d3r. */
   via: Via
 }
@@ -103,6 +127,7 @@ const isNumberOrNull = (value: unknown): value is number | null => value === nul
 const isStringOrNull = (value: unknown): value is string | null => value === null || isString(value)
 const isKind = (value: unknown): value is TunnelKind => value === "intergate" || value === "sish"
 const isVia = (value: unknown): value is Via => value === "lan" || value === "tunnel"
+const isAccess = (value: unknown): value is TunnelAccess => value === "totp" || value === "passkey" || value === "off"
 const isHttpsUrl = (value: unknown): value is string => isString(value) && value.startsWith("https://")
 
 export function parseSettings(value: unknown): TunnelSettings {
@@ -167,8 +192,32 @@ export function parseTunnelView(value: unknown): TunnelView {
     next_key: value.next_key === null ? null : parseKey(value.next_key),
     status: parseStatus(value.status),
     check: parseCheck(value.check),
-    totp: get(value, "totp", isBoolean, "a boolean"),
+    access: get(value, "access", isAccess, "a known mode"),
+    passkey_lapsed: get(value, "passkey_lapsed", isBoolean, "a boolean"),
+    passkey_ready: get(value, "passkey_ready", isBoolean, "a boolean"),
     via: get(value, "via", isVia, "lan or tunnel"),
+  }
+}
+
+export function parseTunnelPasskey(value: unknown): TunnelPasskey {
+  if (!isObject(value)) fail("a passkey is not an object")
+  return {
+    id: get(value, "id", isNumber, "a number"),
+    name: get(value, "name", isString, "a string"),
+    created_at: get(value, "created_at", isNumber, "a number"),
+    last_used_at: get(value, "last_used_at", isNumberOrNull, "a number or null"),
+  }
+}
+
+export function parseTunnelPasskeys(value: unknown): TunnelPasskeys {
+  if (!isObject(value)) fail("the passkeys are not an object")
+  if (!Array.isArray(value.passkeys)) fail("passkeys is not a list")
+  const origin = value.origin
+  if (origin !== null && !isHttpsUrl(origin)) fail("origin is not an https address")
+  return {
+    origin,
+    passkeys: value.passkeys.map(parseTunnelPasskey),
+    can_register: get(value, "can_register", isBoolean, "a boolean"),
   }
 }
 
@@ -263,16 +312,17 @@ export interface CheckText {
 }
 
 /** The self-check's result, in words. */
-export function checkText(check: TunnelCheck): CheckText {
+export function checkText(check: TunnelCheck, access: TunnelAccess = "off"): CheckText {
   switch (check.result) {
     case "not_checked":
       return { tone: "idle", text: "Not checked yet." }
     case "exposed":
       return {
         tone: "bad",
-        text: "A request without a sign-in reached lan-c0d3r: anyone with the address gets in.",
+        text: "A request without a sign-in got in: anyone with the address does.",
       }
     case "not_reached":
+      if (access === "passkey") return { tone: "ok", text: `A request without a passkey was refused (HTTP ${check.status}).` }
       return {
         tone: "ok",
         text: `A request without a sign-in did not reach lan-c0d3r: the tunnel server answered it (HTTP ${check.status}).`,
@@ -284,7 +334,7 @@ export function checkText(check: TunnelCheck): CheckText {
 
 /** Whether to warn on every page: the tunnel lets anyone in. */
 export function isExposed(view: TunnelView | null): boolean {
-  return view !== null && !view.totp && view.check.result === "exposed"
+  return view !== null && view.access !== "totp" && view.check.result === "exposed"
 }
 
 /** `https://<subdomain>.<domain>`, as the form would make it; "" until both are there. */

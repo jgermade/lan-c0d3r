@@ -59,14 +59,20 @@ describe("tabs", () => {
     expect(isPage(DEVICES)).toBe(true)
   })
 
-  it("bring the next tab forward when the one in front closes", () => {
-    const tabs = [tab(1, "a"), tab(1, "b"), tab(2, "c")]
-    expect(close(tabs, "1/b", "1/b")).toEqual({ tabs: [tab(1, "a"), tab(2, "c")], active: "2/c" })
-    expect(close(tabs, "2/c", "2/c")).toEqual({ tabs: [tab(1, "a"), tab(1, "b")], active: "1/b" })
+  it("bring the same machine's next tab forward when the one in front closes", () => {
+    const tabs = [tab(1, "a"), tab(2, "x"), tab(1, "b"), tab(1, "c")]
+    expect(close(tabs, "1/b", "1/b").active).toBe("1/c")
+    expect(close(tabs, "1/a", "1/a").active).toBe("1/b")
+    expect(close(tabs, "1/c", "1/c").active).toBe("1/b")
+  })
+
+  it("show the machine's details after its last tab, not another machine", () => {
+    const tabs = [tab(1, "a"), tab(2, "c"), tab(3, "d")]
+    expect(close(tabs, "2/c", "2/c")).toEqual({ tabs: [tab(1, "a"), tab(3, "d")], active: MACHINES })
     expect(close([tab(1, "a")], "1/a", "1/a")).toEqual({ tabs: [], active: MACHINES })
   })
 
-  it("keeps a visible neighbor when another machine has the next tab", () => {
+  it("keeps a visible neighbor when it has one", () => {
     const tabs = [tab(1, "a"), tab(1, "b"), tab(2, "c")]
     expect(close(tabs, "1/b", "1/b", ["1/a"]).active).toBe("1/a")
     expect(close(tabs, "1/b", "1/b", [MACHINES]).active).toBe(MACHINES)

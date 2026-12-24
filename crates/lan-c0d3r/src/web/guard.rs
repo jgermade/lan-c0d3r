@@ -88,6 +88,11 @@ impl AccessPolicy {
         self.via
     }
 
+    /// The tunnel's public origin: where its passkeys work.
+    pub fn tunnel_origin(&self) -> Option<Arc<str>> {
+        (self.via == Via::Tunnel).then(|| format!("{}://{}", self.scheme, self.names[0]).into())
+    }
+
     /// Whether `host` (a Host header value) names this server.
     fn allows_host(&self, host: &str) -> bool {
         let Some(name) = host_name(host) else {
@@ -169,11 +174,15 @@ pub async fn middleware(
     match policy.check(request.method(), request.headers()) {
         Ok(()) => next.run(request).await,
         Err(reason) => {
+            let header = |name| {
+                let value = request.headers().get(name);
+                value.map(|value| brief(value.as_bytes()))
+            };
             tracing::warn!(
                 method = %request.method(),
-                path = request.uri().path(),
-                host = ?request.headers().get(header::HOST),
-                origin = ?request.headers().get(header::ORIGIN),
+                path = brief(request.uri().path().as_bytes()),
+                host = header(header::HOST),
+                origin = header(header::ORIGIN),
                 reason,
                 "request refused"
             );
@@ -202,9 +211,21 @@ fn forbidden(path: &str, reason: &str) -> Response {
         .expect("static response parts")
 }
 
+/// The start of what a request says, for the log: strangers choose it, and
+/// how long it is.
+fn brief(value: &[u8]) -> String {
+    value[..value.len().min(200)].escape_ascii().to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_log_takes_little_of_what_strangers_send() {
+        assert_eq!(brief(b"https://a.example\n"), "https://a.example\\n");
+        assert_eq!(brief(&[b'x'; 100_000]).len(), 200);
+    }
 
     fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
         let mut headers = HeaderMap::new();

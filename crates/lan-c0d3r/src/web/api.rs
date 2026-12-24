@@ -33,6 +33,9 @@ use crate::ssh::SshError;
 #[derive(Clone)]
 pub struct AppState {
     pub(super) passkeys: Arc<super::passkeys::Challenges>,
+    /// The tunnel passkey being registered, if any.
+    pub(super) registration: Arc<super::tunnel_passkeys::Registration>,
+    pub(super) tunnel_passkeys: crate::tunnel::passkeys::Gate,
     pub(super) updates: Arc<super::updates::Cache>,
     pub db: Db,
     /// Access control: the TOTP secret and the devices.
@@ -58,6 +61,8 @@ impl AppState {
     pub fn new(db: Db, status: StatusBoard, wol: WolSender, auth: crate::auth::Auth) -> Self {
         AppState {
             passkeys: Arc::default(),
+            tunnel_passkeys: crate::tunnel::passkeys::Gate::new(db.clone(), auth.clock().clone()),
+            registration: Arc::default(),
             updates: Arc::default(),
             access: Access::new(db.clone()),
             ci: crate::ci::Manager::default(),
@@ -84,6 +89,7 @@ impl AppState {
 pub fn router(state: AppState) -> Router {
     Router::new()
         .merge(super::passkeys::routes())
+        .merge(super::tunnel_passkeys::routes())
         .route("/health", get(health))
         .route("/events", get(events::connect))
         .route(
@@ -137,7 +143,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/tunnel/discover", post(tunnel::discover))
         .route("/tunnel/scan", post(tunnel::scan))
-        .route("/tunnel/totp", post(tunnel::set_totp))
+        .route("/tunnel/access", post(tunnel::set_access))
         .route("/tunnel/retry", post(tunnel::retry))
         .route("/tunnel/check", post(tunnel::check))
         .route(
@@ -146,6 +152,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/tunnel/key/next/try", post(tunnel::try_next_key))
         .route("/tunnel/probe/{nonce}", get(tunnel::probe))
+        .route("/tunnel/guarded-probe/{nonce}", get(tunnel::probe))
         .route("/machines", get(list_machines).post(create_machine))
         .route(
             "/machines/{id}",
@@ -387,8 +394,18 @@ impl From<PathRejection> for ApiError {
 
 pub type ApiResult<T> = Result<T, ApiError>;
 
-async fn health() -> Json<Value> {
-    Json(json!({ "status": "ok", "version": env!("CARGO_PKG_VERSION") }))
+/// Strangers on the Internet are not told the version.
+async fn health(
+    State(state): State<AppState>,
+    Extension(caller): Extension<super::auth::Caller>,
+) -> Json<Value> {
+    let known = caller.via == crate::auth::Via::Lan
+        || caller.device.is_some()
+        || !state.auth.device_required(caller.via).await;
+    Json(match known {
+        true => json!({ "status": "ok", "version": env!("CARGO_PKG_VERSION") }),
+        false => json!({ "status": "ok" }),
+    })
 }
 
 async fn not_found() -> ApiError {

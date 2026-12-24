@@ -19,10 +19,15 @@ import {
   type TunnelCheck,
   type TunnelInput,
   type TunnelView,
+  type TunnelAccess,
+  type TunnelPasskey,
+  type TunnelPasskeys,
   parseCheck,
   parseGateInfo,
   parseScan,
   parseTunnelView,
+  parseTunnelPasskey,
+  parseTunnelPasskeys,
 } from "./tunnel"
 
 export interface Health {
@@ -532,10 +537,11 @@ export function parseUpdates(value: unknown) {
 export function parseHealth(value: unknown): Health {
   if (!isObject(value)) fail("health is not a JSON object")
   const { status, version } = value
-  if (typeof status !== "string" || typeof version !== "string") {
-    fail("health has no status or version")
+  // Strangers are not told the version.
+  if (typeof status !== "string" || (version !== undefined && typeof version !== "string")) {
+    fail("health has no status, or a bad version")
   }
-  return { status, version }
+  return { status, version: version ?? "" }
 }
 
 export function parseStatus(value: unknown): MachineStatus {
@@ -1158,8 +1164,15 @@ export interface Api {
   saveTunnel(input: TunnelInput, code: string): Promise<TunnelView>
   /** Needs a code entered now. */
   removeTunnel(code: string): Promise<TunnelView>
-  /** Turning TOTP off for the tunnel needs a code entered now. */
-  setTunnelTotp(on: boolean, code?: string): Promise<TunnelView>
+  /** Changes who gets in through the tunnel; needs a code entered now. */
+  setTunnelAccess(mode: TunnelAccess, code: string): Promise<TunnelView>
+  /** The passkeys that sign in through the tunnel. */
+  tunnelPasskeys(): Promise<TunnelPasskeys>
+  beginTunnelPasskey(code: string): Promise<{ publicKey: PublicKeyCredentialCreationOptionsJSON }>
+  finishTunnelPasskey(name: string, credential: ReturnType<PublicKeyCredential["toJSON"]>): Promise<TunnelPasskey>
+  removeTunnelPasskey(id: number, code: string): Promise<void>
+  beginPasskeySignIn(): Promise<{ publicKey: PublicKeyCredentialRequestOptionsJSON }>
+  passkeySignIn(device: string, credential: ReturnType<PublicKeyCredential["toJSON"]>): Promise<Device>
   retryTunnel(): Promise<TunnelView>
   /** Runs the self-check now. */
   checkTunnel(): Promise<TunnelCheck>
@@ -1343,6 +1356,9 @@ export function createApi(rawFetch: Fetch = browserFetch, origin = typeof locati
     claimSetup: (token) => call("POST", "/api/auth/setup/claim", parseTotpEnrollment, { token }),
     setupEnrollment: () => call("GET", "/api/auth/setup", parseTotpEnrollment),
     confirmSetup: (code, name) => call("POST", "/api/auth/setup/confirm", device, { code, device: name }),
+    beginPasskeySignIn: () => call("POST", "/api/auth/passkey/options", value =>
+      value as { publicKey: PublicKeyCredentialRequestOptionsJSON }),
+    passkeySignIn: (name, credential) => call("POST", "/api/auth/passkey/sign-in", device, { device: name, credential }),
     signIn: (code, name) => call("POST", "/api/auth/sign-in", device, { code, device: name }),
     signOut: () => call("POST", "/api/auth/sign-out", nothing),
     listDevices: () => call("GET", "/api/devices", parseDeviceList),
@@ -1356,8 +1372,13 @@ export function createApi(rawFetch: Fetch = browserFetch, origin = typeof locati
     scanTunnel: (server) => call("POST", "/api/tunnel/scan", parseScan, { server }),
     saveTunnel: (input, code) => call("PUT", "/api/tunnel", parseTunnelView, { ...input, code }),
     removeTunnel: (code) => call("DELETE", "/api/tunnel", parseTunnelView, { code }),
-    setTunnelTotp: (on, code) =>
-      call("POST", "/api/tunnel/totp", parseTunnelView, code === undefined ? { on } : { on, code }),
+    setTunnelAccess: (mode, code) => call("POST", "/api/tunnel/access", parseTunnelView, { mode, code }),
+    tunnelPasskeys: () => call("GET", "/api/tunnel/passkeys", parseTunnelPasskeys),
+    beginTunnelPasskey: (code) => call("POST", "/api/tunnel/passkeys/register", value =>
+      value as { publicKey: PublicKeyCredentialCreationOptionsJSON }, { code }),
+    finishTunnelPasskey: (name, credential) =>
+      call("POST", "/api/tunnel/passkeys/register/finish", parseTunnelPasskey, { name, credential }),
+    removeTunnelPasskey: (id, code) => call("POST", `/api/tunnel/passkeys/${id}/remove`, nothing, { code }),
     retryTunnel: () => call("POST", "/api/tunnel/retry", parseTunnelView),
     checkTunnel: () => call("POST", "/api/tunnel/check", parseCheck),
     newTunnelKey: () => call("POST", "/api/tunnel/key/next", parseTunnelView),

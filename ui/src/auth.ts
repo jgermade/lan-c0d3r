@@ -11,6 +11,10 @@ export interface Device {
   via: Via
   created_at: number
   last_seen_at: number
+  /** It signed in through the tunnel with a passkey. */
+  passkey: boolean
+  /** Its session is bound to a key that cannot leave the device (DBSC). Only the device list says so. */
+  bound: boolean
 }
 
 /** `GET /api/auth`. */
@@ -24,6 +28,10 @@ export interface AuthState {
   /** This browser opened the setup link and has a secret to enroll. */
   enrolling: boolean
   locked_until: number | null
+  /** A passkey signs in at this address. */
+  passkey: boolean
+  /** A code signs in here: not where only passkeys do. */
+  code: boolean
 }
 
 /** A secret to add to an authenticator app. */
@@ -79,6 +87,8 @@ export function parseDevice(value: unknown): Device {
     via: get(value, "via", isVia, "lan or tunnel"),
     created_at: get(value, "created_at", isNumber, "a number"),
     last_seen_at: get(value, "last_seen_at", isNumber, "a number"),
+    passkey: get(value, "passkey", isBoolean, "a boolean"),
+    bound: get(value, "bound", isBoolean, "a boolean"),
   }
 }
 
@@ -92,6 +102,8 @@ export function parseAuthState(value: unknown): AuthState {
     device: value.device === null ? null : parseDevice(value.device),
     enrolling: get(value, "enrolling", isBoolean, "a boolean"),
     locked_until: get(value, "locked_until", isNumberOrNull, "a number or null"),
+    passkey: get(value, "passkey", isBoolean, "a boolean"),
+    code: get(value, "code", isBoolean, "a boolean"),
   }
 }
 

@@ -132,7 +132,8 @@ not listed still needs asking.
   (HTTPS on the LAN listener), reqwest with rustls and no default features (HTTPS
   requests to intergate, GitHub, GitLab, Gitea and Forgejo), sigstore-verify (offline public release
   attestations, with aws-lc-rs for verification only), webauthn-rs (optional
-  host terminal verification, approved 2026-12-20).
+  host terminal verification, approved 2026-12-20), passgate with
+  `sqlite` (passkey sign-in over the tunnel, M15, approved 2026-12-24).
 - Rust build (`build.rs`): sha2, brotli, flate2.
 - Rust, optional: ts-rs (TypeScript types generated from the API types).
 - Rust, tests only: tokio-tungstenite (WebSocket client; M3, the version axum's `ws`
@@ -172,6 +173,9 @@ crates/lan-c0d3r/          # library + the `lan-c0d3r` binary
   src/tunnel/mod.rs         # the tunnel: SSH forward, channels served, backoff, self-check
   src/tunnel/settings.rs    # tunnel settings and key pairs: validation, storage
   src/tunnel/https.rs       # outgoing HTTPS: /client.json, the self-check request
+  src/tunnel/passkeys.rs    # passkey sign-in with passgate (M15): the one user, pending sign-ins
+  src/tunnel/visitors.rs    # what strangers can hold of the gateway: connections, requests, buffers
+  src/tunnel/wire.rs        # the connection under russh: writing never waits for the server to read
   src/web/                  # HTTP server: API, embedded UI, caching
   src/web/auth.rs           # /api/auth, /api/devices, /api/totp; device check on the API
   src/web/guard.rs          # Host and Origin checks on every request
@@ -181,6 +185,7 @@ crates/lan-c0d3r/          # library + the `lan-c0d3r` binary
   src/web/terminal.rs       # WebSocket <-> SSH PTY bridge (browser terminals)
   src/web/events.rs         # bounded, read-only dashboard observations over WebSocket
   src/web/tunnel.rs         # /api/tunnel: set-up, state, TOTP over it, key rotation
+  src/web/tunnel_passkeys.rs # passkeys that sign in over the tunnel: routes
   tests/                    # end-to-end tests over TCP (signed in as a device)
   tests/access.rs           # setup, sign-in, devices, lockout, a new secret
   tests/cli.rs, tests/tls.rs # the binary itself (and as systemd starts it), the LAN listener over real TLS
@@ -331,9 +336,12 @@ each one needs tests.
      is printed with the setup link. It is also the way back in when the tunnel fails.
    - *Tunnel*: optional, set up from the web UI. The tunnel's SSH channels are served
      directly, without a local socket, so the server knows that a request came through
-     the tunnel without trusting any header. TOTP is required over the tunnel by
-     default; it can be turned off for the tunnel only, when the tunnel server protects
-     it (such as intergate with private access).
+     the tunnel without trusting any header. Who gets in through it is one of three
+     modes (approved 2026-12-24, M15): `totp` (default), where a code signs in, or a
+     passkey registered on the tunnel's own address; `passkey`, where only such a
+     passkey does; and `off`, for a tunnel server that protects it (such as intergate
+     with private access). `passkey` can be turned on only once a passkey has signed in
+     at that address, and at another address it counts as `totp`, never as `off`.
 2. **First-run setup.** Until TOTP is enrolled, the server serves nothing but the setup
    page, and only to the browser that opens the single-use setup link printed by the
    installer. `lan-c0d3r setup-url` prints a new link and invalidates the previous
@@ -347,22 +355,33 @@ each one needs tests.
      request comes from `127.0.0.1`, and `X-Forwarded-For` can be forged. After 5
      failures, the lockout doubles with each further failure, up to 1 hour. Failures
      and lockouts are logged.
+   - In `passkey` mode the tunnel refuses codes to sign in before looking at them, so
+     strangers cannot cause a lockout, and it does not accept TOTP device cookies.
    - The secret is generated on the gateway and stored with mode `0600`.
-   - Recovery: `lan-c0d3r totp reset` on the gateway removes the secret and every
-     device, and goes back to first-run setup.
+   - Recovery: `lan-c0d3r totp reset` on the gateway removes the secret, every device
+     and the tunnel's passkeys, and goes back to first-run setup.
    - The gateway has no real-time clock: the login page shows the server's time, so a
      clock that NTP has not set yet is easy to spot.
-4. **A fresh code for sensitive changes.** Tunnel settings, turning TOTP off for the
-   tunnel, resetting TOTP and revoking devices need a code entered at that moment, not
-   only a valid device cookie.
+4. **A fresh code for sensitive changes.** Tunnel settings, changing who gets in
+   through the tunnel, resetting TOTP, revoking devices, and registering or removing a tunnel
+   passkey need a code entered at that moment, not only a valid device cookie.
 5. **Device cookie.** A valid code sets a signed, `HttpOnly`, `Secure`,
    `SameSite=Strict` cookie that names a device record. Devices are listed in the UI and
    can be revoked; revoking one takes effect on the next request, WebSockets included.
    Wherever TOTP applies, every API request and WebSocket upgrade needs a valid device;
    static assets and the login endpoint do not.
-6. **Tunnel self-check.** When TOTP is off for the tunnel, the gateway requests its own
-   public URL without cookies at startup and periodically. If the request reaches
-   lan-c0d3r, the tunnel is unprotected: the UI shows a persistent warning and the log
+   - *Tunnel passkeys* (passgate) work only at the tunnel's exact origin, require user
+     verification, and answer each challenge once, from the browser that asked for it.
+     Their session's cookie has the same attributes and is accepted only through the
+     tunnel. It names a device record: neither is worth anything without the other.
+     It ends after 10 minutes without a request (24 hours, once it is bound to the
+     device with DBSC) and after 7 days in any case. Removing a passkey ends its
+     sessions; in `passkey` mode the last one that has worked cannot be removed. Turning
+     that mode on ends the sessions made over the tunnel with a code. Failures do not count toward the TOTP lockout, and pending sign-ins are
+     capped by dropping the oldest, so strangers can neither lock nor exhaust anything.
+6. **Tunnel self-check.** Unless the mode is `totp`, the gateway requests its own public
+   URL without cookies at startup and periodically. If the request reaches lan-c0d3r
+   (`off`), or gets past the sign-in (`passkey`), the tunnel is unprotected: the UI shows a persistent warning and the log
    records it. It warns; it does not block.
 7. **Origin check.** Every request other than `GET` or `HEAD`, and every WebSocket
    upgrade, is rejected unless `Origin` exactly matches a configured origin. Other

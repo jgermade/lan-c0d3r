@@ -11,6 +11,7 @@ use common::enroll::ready_machine;
 use common::gate::{self, DASHBOARD, FakeGate, PUBLIC_HOST, PUBLIC_URL, SUBDOMAIN, eventually};
 use common::sshd::TestSshd;
 use common::{TestApp, anonymous_client, have_tmux, read_json};
+use lan_c0d3r::auth::{TunnelAccess, Via};
 use lan_c0d3r::totp;
 use lan_c0d3r::tunnel::{Kind, Settings};
 use reqwest::{Client, Method, StatusCode, header};
@@ -173,7 +174,7 @@ async fn setting_up_takes_a_fresh_code_and_the_dashboards_host_key() {
     let before = view(&app).await;
     assert_eq!(before["settings"], Value::Null);
     assert_eq!(before["status"]["state"], "off");
-    assert_eq!(before["totp"], true);
+    assert_eq!(before["access"], "totp");
     assert_eq!(before["via"], "lan");
     assert!(
         before["key"]["public"]
@@ -481,26 +482,25 @@ async fn with_totp_off_the_tunnel_is_open_and_the_lan_is_not() {
     gate.set_public(true);
     let stranger = gate.visitor(None);
 
-    // Turning it off takes a code; turning it on does not.
-    let (status, refused) = post(&app, "/api/tunnel/totp", Some(json!({ "on": false }))).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
-    assert_eq!(refused["field"], "code");
+    // Changing it takes a code.
+    let (status, _) = post(&app, "/api/tunnel/access", Some(json!({ "mode": "off" }))).await;
+    assert!(status.is_client_error(), "{status}");
     let code = app.fresh_code();
     let (status, refused) = post(
         &app,
-        "/api/tunnel/totp",
-        Some(json!({ "on": false, "code": wrong(&code) })),
+        "/api/tunnel/access",
+        Some(json!({ "mode": "off", "code": wrong(&code) })),
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
     let (status, off) = post(
         &app,
-        "/api/tunnel/totp",
-        Some(json!({ "on": false, "code": code })),
+        "/api/tunnel/access",
+        Some(json!({ "mode": "off", "code": code })),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{off}");
-    assert_eq!(off["totp"], false);
+    assert_eq!(off["access"], "off");
 
     let (status, auth) = visit(&stranger, Method::GET, "/api/auth").await;
     assert_eq!(status, StatusCode::OK);
@@ -521,9 +521,14 @@ async fn with_totp_off_the_tunnel_is_open_and_the_lan_is_not() {
     })
     .await;
 
-    let (status, on) = post(&app, "/api/tunnel/totp", Some(json!({ "on": true }))).await;
+    let (status, on) = post(
+        &app,
+        "/api/tunnel/access",
+        Some(json!({ "mode": "totp", "code": app.fresh_code() })),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{on}");
-    assert_eq!(on["totp"], true);
+    assert_eq!(on["access"], "totp");
     let (status, _) = visit(&stranger, Method::GET, "/api/machines").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     eventually("the warning to clear", || async {
@@ -542,8 +547,8 @@ async fn the_self_check_tells_whether_strangers_reach_lan_c0d3r() {
     assert_eq!(check_result(&app).await["result"], "not_checked");
     let (status, _) = post(
         &app,
-        "/api/tunnel/totp",
-        Some(json!({ "on": false, "code": app.fresh_code() })),
+        "/api/tunnel/access",
+        Some(json!({ "mode": "off", "code": app.fresh_code() })),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -597,7 +602,10 @@ async fn before_set_up_the_tunnel_serves_only_the_setup_page() {
         })
         .await
         .unwrap();
-    app.auth.set_tunnel_totp(false).await.unwrap();
+    app.auth
+        .set_tunnel_access(TunnelAccess::Off, gate::PUBLIC_URL)
+        .await
+        .unwrap();
     app.tunnel.apply().await.unwrap();
     gate.wait_forward(SUBDOMAIN, &key.public_line()).await;
     gate.set_public(true);
@@ -686,10 +694,13 @@ async fn removing_the_tunnel_takes_a_code_and_disconnects() {
 #[tokio::test]
 async fn resetting_totp_turns_it_back_on_for_the_tunnel() {
     let (_gate, app) = ready().await;
-    app.auth.set_tunnel_totp(false).await.unwrap();
-    assert!(!app.auth.tunnel_totp().await);
+    app.auth
+        .set_tunnel_access(TunnelAccess::Off, gate::PUBLIC_URL)
+        .await
+        .unwrap();
+    assert!(!app.auth.device_required(Via::Tunnel).await);
     app.auth.reset().await.unwrap();
-    assert!(app.auth.tunnel_totp().await);
+    assert!(app.auth.device_required(Via::Tunnel).await);
     // Not a code of the old secret: there is none.
     let secret = app.secret.as_ref().unwrap();
     let code = totp::code(secret, totp::step_at(app.auth.now()));

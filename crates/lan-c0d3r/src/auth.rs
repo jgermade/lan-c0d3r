@@ -9,13 +9,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use hmac::{Hmac, KeyInit, Mac};
+use passgate::{CredentialStore, SessionStore};
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, broadcast};
 
 use crate::db::{Db, DbError, set_setting, setting};
 use crate::totp::{self, Limiter};
+use crate::tunnel::passkeys;
 
 /// The device cookie's name. `__Host-`: browsers keep it only if it is
 /// `Secure`, has `Path=/` and no `Domain`, so another subdomain of the tunnel
@@ -33,7 +35,12 @@ pub const LAST_SEEN_EVERY: i64 = 600;
 pub const PENDING_LIFETIME: i64 = 3600;
 pub const MAX_DEVICE_NAME: usize = 60;
 /// The setting that, set to `off`, lets the tunnel through without TOTP.
-const TUNNEL_TOTP: &str = "tunnel_totp";
+/// Who gets in through the tunnel: absent for `Totp`, "off", or `PASSKEY_AT`
+/// and the address. Older versions read anything but "off" as `Totp`.
+const TUNNEL_ACCESS: &str = "tunnel_totp";
+const PASSKEY_AT: &str = "passkey ";
+/// Sent to `revocations` instead of a device: who needs one may have changed.
+pub const ACCESS_CHANGED: i64 = 0;
 
 /// Wall-clock time in Unix seconds. Tests move it forward to reach the next
 /// TOTP step.
@@ -59,6 +66,18 @@ impl Clock {
 pub enum Via {
     Lan,
     Tunnel,
+}
+
+/// Who gets in through the tunnel (invariant 1). The LAN always takes TOTP.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TunnelAccess {
+    /// Whoever signs in with a code, or with a passkey.
+    Totp,
+    /// Only whoever signs in with a passkey.
+    Passkey,
+    /// Whoever the tunnel server lets through.
+    Off,
 }
 
 impl Via {
@@ -87,7 +106,32 @@ pub struct Device {
     pub via: Via,
     pub created_at: i64,
     pub last_seen_at: i64,
+    /// Signed in over the tunnel with a passkey: it ends with its session.
+    pub passkey: bool,
+    /// That session is bound to a key the device cannot give away (DBSC).
+    /// Only `devices` looks it up.
+    pub bound: bool,
 }
+
+/// A row of `DEVICE_COLUMNS`: the device and, for a passkey's, its session.
+fn device_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(Device, Option<String>)> {
+    let session: Option<String> = row.get(5)?;
+    Ok((
+        Device {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            via: Via::parse(&row.get::<_, String>(2)?),
+            created_at: row.get(3)?,
+            last_seen_at: row.get(4)?,
+            passkey: session.is_some(),
+            bound: false,
+        },
+        session,
+    ))
+}
+
+const DEVICE_COLUMNS: &str = "SELECT d.id, d.name, d.via, d.created_at, d.last_seen_at, s.session_id, d.token_hash \
+     FROM devices d LEFT JOIN passkey_sessions s ON s.device_id = d.id";
 
 #[derive(Debug)]
 pub enum AuthError {
@@ -121,6 +165,12 @@ impl From<DbError> for AuthError {
 impl From<rusqlite::Error> for AuthError {
     fn from(error: rusqlite::Error) -> Self {
         AuthError::Db(DbError::Sqlite(error))
+    }
+}
+
+impl From<passgate::AuthError> for AuthError {
+    fn from(error: passgate::AuthError) -> Self {
+        AuthError::Db(DbError::Corrupt(format!("passgate: {error}")))
     }
 }
 
@@ -419,20 +469,9 @@ impl Auth {
                 }
                 let row = connection
                     .query_row(
-                        "SELECT id, name, via, created_at, last_seen_at, token_hash FROM devices WHERE id = ?1",
+                        &format!("{DEVICE_COLUMNS} WHERE d.id = ?1 AND s.session_id IS NULL"),
                         [id],
-                        |row| {
-                            Ok((
-                                Device {
-                                    id: row.get(0)?,
-                                    name: row.get(1)?,
-                                    via: Via::parse(&row.get::<_, String>(2)?),
-                                    created_at: row.get(3)?,
-                                    last_seen_at: row.get(4)?,
-                                },
-                                row.get::<_, String>(5)?,
-                            ))
-                        },
+                        |row| Ok((device_row(row)?.0, row.get::<_, String>(6)?)),
                     )
                     .optional()?;
                 let Some((mut device, stored)) = row else {
@@ -446,104 +485,285 @@ impl Auth {
                     tracing::info!(device = device.id, "device expired: unused for 30 days");
                     return Ok(None);
                 }
-                if now - device.last_seen_at >= LAST_SEEN_EVERY {
-                    connection.execute(
-                        "UPDATE devices SET last_seen_at = ?2 WHERE id = ?1",
-                        params![device.id, now],
-                    )?;
-                    device.last_seen_at = now;
-                }
+                seen(connection, &mut device, now)?;
                 Ok(Some(device))
             })
             .await
     }
 
-    /// Whether device `id` still exists: open terminals check it now and then.
+    /// Whether device `id` still exists, and its session if it signed in with
+    /// a passkey: open terminals check it now and then.
     pub async fn is_device(&self, id: i64) -> Result<bool, AuthError> {
-        self.db
+        let found = self
+            .db
             .call(move |connection| {
                 Ok::<_, AuthError>(
                     connection
-                        .query_row("SELECT 1 FROM devices WHERE id = ?1", [id], |_| Ok(()))
-                        .optional()?
-                        .is_some(),
+                        .query_row(
+                            &format!("{DEVICE_COLUMNS} WHERE d.id = ?1"),
+                            [id],
+                            device_row,
+                        )
+                        .optional()?,
                 )
+            })
+            .await?;
+        match found {
+            Some((_, Some(session))) => Ok(self.keep_live(id, &session).await?.is_some()),
+            other => Ok(other.is_some()),
+        }
+    }
+
+    /// passgate's session `session`, if it is live; if it ended, device `id`
+    /// goes with it.
+    async fn keep_live(
+        &self,
+        id: i64,
+        session: &str,
+    ) -> Result<Option<passgate::Session>, AuthError> {
+        match self.db.passgate().session_by_id(session, self.now()).await {
+            Ok(session) => Ok(Some(session)),
+            Err(passgate::AuthError::NotFound) => {
+                self.revoke(id).await?;
+                Ok(None)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Makes a browser that just signed in with passkey `passkey` a device,
+    /// for as long as passgate's session `session` lives. Fails if the
+    /// passkey was removed meanwhile.
+    pub async fn add_passkey_device(
+        &self,
+        name: &str,
+        session: &str,
+        passkey: i64,
+    ) -> Result<Device, AuthError> {
+        let name = device_name(name)?;
+        let session = session.to_string();
+        let now = self.now();
+        let device = self
+            .db
+            .call(move |connection| {
+                let transaction = connection.transaction().map_err(DbError::from)?;
+                // Its device cookie is dropped here: only the session names it.
+                let mut device = create_device(&transaction, &name, Via::Tunnel, now)?.device;
+                transaction.execute(
+                    "INSERT INTO passkey_sessions (device_id, session_id, passkey_id) VALUES (?1, ?2, ?3)",
+                    params![device.id, session, passkey],
+                )?;
+                transaction.commit()?;
+                device.passkey = true;
+                Ok::<_, AuthError>(device)
+            })
+            .await?;
+        tracing::info!(device = device.id, passkey, "signed in with a passkey");
+        Ok(device)
+    }
+
+    /// The device of passgate's session `session`, which the caller has just
+    /// checked.
+    pub async fn passkey_device(&self, session: &str) -> Result<Option<Device>, AuthError> {
+        let session = session.to_string();
+        let now = self.now();
+        self.db
+            .call(move |connection| {
+                let device = connection
+                    .query_row(
+                        &format!("{DEVICE_COLUMNS} WHERE s.session_id = ?1"),
+                        [session],
+                        device_row,
+                    )
+                    .optional()?;
+                let Some((mut device, _)) = device else {
+                    return Ok(None);
+                };
+                seen(connection, &mut device, now)?;
+                Ok(Some(device))
             })
             .await
     }
 
-    /// Whether requests through `via` need a device. Always on the LAN.
-    /// Whether a request that came `via` needs a signed-in device: always on
-    /// the LAN; over the tunnel unless the user turned that off (invariant 1).
-    pub async fn totp_required(&self, via: Via) -> bool {
-        match via {
-            Via::Lan => true,
-            Via::Tunnel => self.tunnel_totp().await,
-        }
-    }
-
-    /// Whether TOTP applies over the tunnel. Read from the database each
-    /// time, so `lan-c0d3r totp reset` in another process counts at once;
-    /// when the database fails, it applies.
-    pub async fn tunnel_totp(&self) -> bool {
-        !matches!(
-            self.db.setting(TUNNEL_TOTP).await,
-            Ok(Some(value)) if value == "off"
-        )
-    }
-
-    /// Turns TOTP over the tunnel on or off. Callers ask for a fresh code
-    /// first when turning it off (invariant 4).
-    pub async fn set_tunnel_totp(&self, on: bool) -> Result<(), AuthError> {
-        self.db
+    /// Ends every device that signed in with passkey `passkey` and forgets
+    /// where it works. `false` if there was none.
+    pub async fn forget_passkey(&self, passkey: i64) -> Result<bool, AuthError> {
+        let (known, ended) = self
+            .db
             .call(move |connection| {
-                if on {
-                    connection.execute("DELETE FROM settings WHERE name = ?1", [TUNNEL_TOTP])?;
-                } else {
-                    set_setting(connection, TUNNEL_TOTP, "off")?;
+                let transaction = connection.transaction().map_err(DbError::from)?;
+                let ended = transaction
+                    .prepare(
+                        "SELECT device_id, session_id FROM passkey_sessions WHERE passkey_id = ?1",
+                    )?
+                    .query_map([passkey], |row| {
+                        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                for (device, _) in &ended {
+                    transaction.execute("DELETE FROM devices WHERE id = ?1", [device])?;
                 }
-                Ok::<_, AuthError>(())
+                let known =
+                    transaction.execute("DELETE FROM tunnel_passkeys WHERE id = ?1", [passkey])?;
+                transaction.commit()?;
+                Ok::<_, AuthError>((known > 0, ended))
             })
             .await?;
-        tracing::info!(on, "TOTP over the tunnel changed");
+        for (device, session) in ended {
+            let _ = self.revoked.send(device);
+            self.db.passgate().delete_session(&session).await?;
+        }
+        Ok(known)
+    }
+
+    /// Whether a request that came `via` needs a signed-in device: always on
+    /// the LAN; over the tunnel unless the user left that to the tunnel
+    /// server (invariant 1). When the database fails, it does.
+    pub async fn device_required(&self, via: Via) -> bool {
+        via == Via::Lan
+            || !matches!(
+                self.db.setting(TUNNEL_ACCESS).await,
+                Ok(Some(value)) if value == "off"
+            )
+    }
+
+    /// Who gets in through the tunnel at `origin`, its address. Read from the
+    /// database each time, so `lan-c0d3r totp reset` in another process counts
+    /// at once. Passkeys work at one address only: anywhere else than where it
+    /// was turned on, `Passkey` counts as `Totp`.
+    pub async fn tunnel_access(&self, origin: &str) -> Result<TunnelAccess, AuthError> {
+        let stored = self.db.setting(TUNNEL_ACCESS).await?;
+        Ok(match stored.as_deref() {
+            Some("off") => TunnelAccess::Off,
+            Some(value) if value.strip_prefix(PASSKEY_AT) == Some(origin) => TunnelAccess::Passkey,
+            _ => TunnelAccess::Totp,
+        })
+    }
+
+    /// Whether `Passkey` was turned on at another address than `origin`, so
+    /// that it no longer applies.
+    pub async fn passkey_access_lapsed(&self, origin: &str) -> Result<bool, AuthError> {
+        let stored = self.db.setting(TUNNEL_ACCESS).await?;
+        Ok(stored
+            .as_deref()
+            .and_then(|value| value.strip_prefix(PASSKEY_AT))
+            .is_some_and(|at| at != origin))
+    }
+
+    /// Changes who gets in through the tunnel at `origin`. Callers ask for a
+    /// fresh code first (invariant 4), and for `Passkey`, that one works.
+    /// With `Passkey`, devices that signed in there with a code are gone.
+    pub async fn set_tunnel_access(
+        &self,
+        access: TunnelAccess,
+        origin: &str,
+    ) -> Result<(), AuthError> {
+        let passkey = format!("{PASSKEY_AT}{origin}");
+        let ended = self
+            .db
+            .call(move |connection| {
+                let transaction = connection.transaction().map_err(DbError::from)?;
+                let mut ended = Vec::new();
+                match access {
+                    TunnelAccess::Totp => {
+                        transaction
+                            .execute("DELETE FROM settings WHERE name = ?1", [TUNNEL_ACCESS])?;
+                    }
+                    TunnelAccess::Off => set_setting(&transaction, TUNNEL_ACCESS, "off")?,
+                    TunnelAccess::Passkey => {
+                        set_setting(&transaction, TUNNEL_ACCESS, &passkey)?;
+                        ended = transaction
+                            .prepare(
+                                "DELETE FROM devices WHERE via = 'tunnel' AND id NOT IN \
+                                 (SELECT device_id FROM passkey_sessions) RETURNING id",
+                            )?
+                            .query_map([], |row| row.get::<_, i64>(0))?
+                            .collect::<Result<Vec<_>, _>>()?;
+                    }
+                }
+                transaction.commit()?;
+                Ok::<_, AuthError>(ended)
+            })
+            .await?;
+        for device in ended.into_iter().chain([ACCESS_CHANGED]) {
+            let _ = self.revoked.send(device);
+        }
+        tracing::info!(?access, "access over the tunnel changed");
         Ok(())
     }
 
     pub async fn devices(&self) -> Result<Vec<Device>, AuthError> {
-        let oldest = self.now() - DEVICE_IDLE_LIMIT;
-        self.db
+        let now = self.now();
+        let found = self
+            .db
             .call(move |connection| {
-                connection.execute("DELETE FROM devices WHERE last_seen_at < ?1", [oldest])?;
-                let mut statement = connection.prepare(
-                    "SELECT id, name, via, created_at, last_seen_at FROM devices ORDER BY last_seen_at DESC, id",
+                connection.execute(
+                    "DELETE FROM devices WHERE last_seen_at < ?1",
+                    [now - DEVICE_IDLE_LIMIT],
                 )?;
-                let devices = statement
-                    .query_map([], |row| {
-                        Ok(Device {
-                            id: row.get(0)?,
-                            name: row.get(1)?,
-                            via: Via::parse(&row.get::<_, String>(2)?),
-                            created_at: row.get(3)?,
-                            last_seen_at: row.get(4)?,
-                        })
-                    })?
-                    .collect::<Result<_, _>>()?;
-                Ok(devices)
+                let devices = connection
+                    .prepare(&format!(
+                        "{DEVICE_COLUMNS} ORDER BY d.last_seen_at DESC, d.id"
+                    ))?
+                    .query_map([], device_row)?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok::<_, AuthError>(devices)
             })
-            .await
+            .await?;
+        let mut devices = Vec::with_capacity(found.len());
+        for (mut device, session) in found {
+            if let Some(session) = session {
+                let Some(session) = self.keep_live(device.id, &session).await? else {
+                    continue;
+                };
+                device.bound = session.is_device_bound();
+            }
+            devices.push(device);
+        }
+        self.db.passgate().delete_expired_sessions(now).await?;
+        Ok(devices)
+    }
+
+    /// Signs out everyone who signed in through the tunnel: its address is
+    /// no longer the gateway's. Browsers would keep sending their cookies to
+    /// whoever has that address next.
+    pub async fn leave_tunnel(&self) -> Result<(), AuthError> {
+        let ids = self
+            .db
+            .call(|connection| {
+                let ids = connection
+                    .prepare("SELECT id FROM devices WHERE via = 'tunnel'")?
+                    .query_map([], |row| row.get(0))?
+                    .collect::<Result<Vec<i64>, _>>()?;
+                Ok::<_, AuthError>(ids)
+            })
+            .await?;
+        for id in ids {
+            self.revoke(id).await?;
+        }
+        Ok(())
     }
 
     /// Removes a device; its next request, and its open terminals, fail.
     /// `false` if there was none.
     pub async fn revoke(&self, id: i64) -> Result<bool, AuthError> {
-        let removed = self
+        let (removed, session) = self
             .db
             .call(move |connection| {
-                Ok::<_, AuthError>(
-                    connection.execute("DELETE FROM devices WHERE id = ?1", [id])? > 0,
-                )
+                let session: Option<String> = connection
+                    .query_row(
+                        "SELECT session_id FROM passkey_sessions WHERE device_id = ?1",
+                        [id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let removed = connection.execute("DELETE FROM devices WHERE id = ?1", [id])?;
+                Ok::<_, AuthError>((removed > 0, session))
             })
             .await?;
+        if let Some(session) = session {
+            self.db.passgate().delete_session(&session).await?;
+        }
         if removed {
             let _ = self.revoked.send(id);
             tracing::info!(device = id, "device revoked");
@@ -604,10 +824,13 @@ impl Auth {
         Ok(())
     }
 
-    /// `lan-c0d3r totp reset`: removes the secret and every device, turns
-    /// TOTP over the tunnel back on, and goes back to first-run setup.
-    /// Returns how many devices it removed.
+    /// `lan-c0d3r totp reset`: removes the secret, every device and the
+    /// tunnel's passkeys, turns TOTP over the tunnel back on, and goes back to
+    /// first-run setup. Returns how many devices it removed.
     pub async fn reset(&self) -> Result<usize, AuthError> {
+        let passgate = self.db.passgate();
+        passgate.delete_user_sessions(passkeys::OWNER).await?;
+        passgate.delete_user_credentials(passkeys::OWNER).await?;
         self.db
             .call(|connection| {
                 let transaction = connection.transaction().map_err(DbError::from)?;
@@ -620,6 +843,7 @@ impl Auth {
                 )?;
                 transaction.execute("DELETE FROM totp_pending", [])?;
                 let devices = transaction.execute("DELETE FROM devices", [])?;
+                transaction.execute("DELETE FROM tunnel_passkeys", [])?;
                 transaction.commit()?;
                 Ok::<_, AuthError>(devices)
             })
@@ -630,6 +854,18 @@ impl Auth {
     pub fn otpauth_uri(&self, secret: &[u8]) -> String {
         totp::otpauth_uri(secret, &self.label)
     }
+}
+
+/// Notes that `device` was used, once a while.
+fn seen(connection: &Connection, device: &mut Device, now: i64) -> Result<(), AuthError> {
+    if now - device.last_seen_at >= LAST_SEEN_EVERY {
+        connection.execute(
+            "UPDATE devices SET last_seen_at = ?2 WHERE id = ?1",
+            params![device.id, now],
+        )?;
+        device.last_seen_at = now;
+    }
+    Ok(())
 }
 
 /// A device name: trimmed, 1 to 60 characters, on one line.
@@ -668,6 +904,8 @@ fn create_device(
             via,
             created_at: now,
             last_seen_at: now,
+            passkey: false,
+            bound: false,
         },
         cookie,
     })

@@ -6,6 +6,7 @@
   const { isConnectionMessage } = await import("./api")
   const Updates = await import("./Updates.html")
   const Passkeys = await import("./Passkeys.html")
+  const TunnelPasskeys = await import("./TunnelPasskeys.html")
   const TunnelPage = await import("./TunnelPage.html")
   const { showToast } = await import("./toast")
   const { isExposed } = await import("./tunnel")
@@ -21,7 +22,7 @@
   const requestStep = options => {
     if (step || stepBusy) return
     returnFocus = document.activeElement
-    stepProvider = ""
+    stepProvider = options.field?.value ?? ""
     step = options
     stepSequence++
   }
@@ -291,6 +292,7 @@
     <Updates :api :requestStep @changed="$emit('updates-changed', $event.detail)" />
   </div>
   <div :elseif="tab === 'security'" class="panel">
+    <TunnelPasskeys :api :requestStep />
     <Passkeys :api :requestStep />
   </div>
   <div :else class="panel">
@@ -299,10 +301,10 @@
     </div>
     <SubModal :if="step" :title="step.title" titleId="settings-step-title" :dismissible="!stepBusy" @close="closeStep">
       <p :if="step.message" class="step-message">{{step.message}}</p>
-      <label :if="step.providerLabel" class="step-provider">
-        <span>Passkey provider (optional)</span>
-        <input class="field-input" maxlength="60" placeholder="Apple Passwords, 1Password, Google…" autocomplete="off" :value="stepProvider" @input="stepProvider=$event.target.value" :disabled="stepBusy" />
-        <small>The browser does not reliably disclose which password manager saved a passkey.</small>
+      <label :if="step.field" class="step-provider">
+        <span>{{ step.field.label }}</span>
+        <input class="field-input" maxlength="60" :placeholder="step.field.placeholder || ''" autocomplete="off" :value="stepProvider" @input="stepProvider=$event.target.value" :disabled="stepBusy" />
+        <small>{{ step.field.hint }}</small>
       </label>
       <CodeForm :key="stepSequence" :skew :submit="submitStep" :cancel="closeStep" :button="step.button" :label="step.label || 'Code from your authenticator app'" />
     </SubModal>

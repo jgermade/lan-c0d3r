@@ -129,7 +129,7 @@ fn ticks(stat: &str) -> Option<(u64, u64)> {
 fn utilization((start, idle): (u64, u64), (end, now): (u64, u64)) -> Option<f64> {
     let elapsed = end.checked_sub(start)?;
     let busy = elapsed.checked_sub(now.checked_sub(idle)?)?;
-    (elapsed > 0).then(|| 100.0 * busy as f64 / elapsed as f64)
+    (elapsed > 0).then_some(100.0 * busy as f64 / elapsed as f64)
 }
 
 fn directories(root: &str) -> impl Iterator<Item = std::path::PathBuf> {

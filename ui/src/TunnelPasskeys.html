@@ -1,0 +1,119 @@
+<script :setup="{ api, requestStep }">
+  // The passkeys that sign in through the tunnel: listed anywhere, registered
+  // and tried only from the tunnel's own address.
+  const { isConnectionMessage } = await import("./api")
+  const { deviceName, when } = await import("./auth")
+  const { browserProblem, passkeySignIn, promptError, registerPasskey } = await import("./passkeys")
+  const { TUNNEL_HREF } = await import("./routes")
+  const { showToast } = await import("./toast")
+
+  const problem = browserProblem()
+  let view = null
+  let error = ""
+  let trying = false
+
+  const load = async () => {
+    try {
+      view = await api.tunnelPasskeys()
+      error = ""
+    } catch (failure) {
+      error = failure.message
+    }
+  }
+  load()
+  $destroyed(api.onConnectionChange(connected => {
+    if (connected && isConnectionMessage(error)) load()
+  }))
+
+  const register = async (code, name) => {
+    const options = await api.beginTunnelPasskey(code)
+    let credential
+    try {
+      credential = await registerPasskey(options.publicKey)
+    } catch (failure) {
+      throw new Error(promptError(failure))
+    }
+    const made = await api.finishTunnelPasskey(name || deviceName(navigator.userAgent), credential)
+    showToast(`${made.name} is registered. Sign in with it once, to check that it works.`)
+    await load()
+  }
+  const askToRegister = () => requestStep({
+    title: "Add a tunnel passkey",
+    message: "It signs in at this address only. Your browser then asks where to keep it.",
+    field: { label: "Name", hint: "To tell it apart in this list.", value: deviceName(navigator.userAgent) },
+    button: "Create passkey",
+    submit: register,
+  })
+
+  const askToRemove = (passkey) => requestStep({
+    title: `Remove ${passkey.name}`,
+    message: "It no longer signs in, and every browser that did with it is signed out. Your password manager keeps its copy until you delete it there.",
+    button: "Remove passkey",
+    label: "A code, to confirm",
+    submit: async (code) => {
+      await api.removeTunnelPasskey(passkey.id, code)
+      showToast(`${passkey.name} is removed.`)
+      await load()
+    },
+  })
+
+  const tryIt = async () => {
+    trying = true
+    try {
+      await passkeySignIn(api)
+      // This browser is a new device now: open everything again as that one.
+      window.location.reload()
+    } catch (failure) {
+      showToast(promptError(failure), { tone: "error" })
+      trying = false
+    }
+  }
+</script>
+
+<section class="passkeys">
+  <header class="heading">
+    <div>
+      <h2 class="settings-heading">Tunnel passkeys</h2>
+      <p>Sign in through the tunnel with your fingerprint, face or device PIN. On the LAN, a code signs in.</p>
+    </div>
+    <button :if="view && view.can_register && !problem" type="button" class="btn btn-primary" @click="askToRegister">Add passkey</button>
+  </header>
+  <p :if="error && !isConnectionMessage(error)" class="notice error" role="alert">{{ error }}</p>
+  <div :if="view">
+    <ul :if="view.passkeys.length" class="list" aria-label="Tunnel passkeys">
+      <li :each="passkey in view.passkeys" :key="passkey.id" class="item">
+        <div class="name">
+          <strong>{{ passkey.name }}</strong>
+          <span>Registered {{ when(passkey.created_at) }} · {{ passkey.last_used_at === null ? "never used" : `last used ${when(passkey.last_used_at)}` }}</span>
+        </div>
+        <button type="button" class="btn btn-ghost btn-danger btn-sm" @click="askToRemove(passkey)">Remove…</button>
+      </li>
+    </ul>
+    <p :elseif="view.origin" class="empty">No tunnel passkeys yet.</p>
+    <p :if="!view.origin">They need a tunnel: <a :href="TUNNEL_HREF">set one up</a> first.</p>
+    <p :elseif="!view.can_register">To register one, open <a :href="view.origin + '/#/security'">{{ view.origin }}</a> on the device that will use it.</p>
+    <p :elseif="problem">{{ problem }}</p>
+    <div :elseif="view.passkeys.length" class="try">
+      <p>Sign in with one now to check that it works. This page then opens again.</p>
+      <button type="button" class="btn" :disabled="trying" @click="tryIt">{{ trying ? "Waiting for the passkey…" : "Sign in with a passkey" }}</button>
+    </div>
+  </div>
+</section>
+
+<style scoped>
+  .passkeys {max-width:48rem;overflow-wrap:anywhere;margin-bottom:2.5rem;}
+  .heading {display:flex;justify-content:space-between;align-items:flex-start;gap:1rem;margin-bottom:1rem;}
+  .heading button {flex:none;}
+  h2 {font-size:1.1rem;margin:0;}
+  p {color:var(--ink-2);line-height:1.5;font-size:.875rem;margin:.5rem 0;}
+  .list {list-style:none;padding:0;margin:0 0 .75rem;border:1px solid var(--border);border-radius:var(--radius-lg);}
+  .item {display:flex;align-items:center;justify-content:space-between;gap:.75rem;padding:.75rem 1rem;}
+  .item + .item {border-top:1px solid var(--border);}
+  .item button {flex:none;}
+  .name {display:grid;gap:.2rem;min-width:0;font-size:.875rem;}
+  .name span {font-size:.75rem;color:var(--ink-2);}
+  .empty {padding:1rem;border:1px dashed var(--border);border-radius:var(--radius-lg);}
+  .try {display:flex;align-items:center;justify-content:space-between;gap:.75rem;}
+  .try button {flex:none;}
+  @media(max-width:35rem) { .heading,.try {flex-wrap:wrap;} }
+</style>

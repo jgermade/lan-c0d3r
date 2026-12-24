@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest"
-import { passkeyProblem, registerPasskey } from "./passkeys"
+import { passkeyProblem, passkeySignIn, promptError, registerPasskey } from "./passkeys"
 
 afterEach(() => { vi.unstubAllGlobals() })
 
@@ -30,4 +30,26 @@ it("registers with the gateway's unmodified hostname label and user handle", asy
   expect(await registerPasskey(options)).toEqual(response)
   expect(parse).toHaveBeenCalledWith(options)
   expect(create).toHaveBeenCalledWith({ publicKey: options })
+})
+
+it("signs in with the passkey the browser picks", async () => {
+  const options = { challenge: "Y2hhbGxlbmdl", rpId: "gw.example" }
+  const response = { id: "credential" }
+  class Credential {
+    static parseRequestOptionsFromJSON = (value: unknown) => value
+    toJSON() { return response }
+  }
+  const get = vi.fn(async () => new Credential())
+  vi.stubGlobal("PublicKeyCredential", Credential)
+  vi.stubGlobal("navigator", { credentials: { get }, userAgent: "iPhone Safari/605" })
+  const signIn = vi.fn()
+
+  await passkeySignIn({ beginPasskeySignIn: async () => ({ publicKey: options }), passkeySignIn: signIn })
+  expect(get).toHaveBeenCalledWith({ publicKey: options, signal: undefined })
+  expect(signIn).toHaveBeenCalledWith("Safari on iPhone", response)
+})
+
+it("says what a refused prompt means", () => {
+  expect(promptError(new DOMException("x", "NotAllowedError"))).toContain("cancelled")
+  expect(promptError(new Error("no such passkey"))).toBe("no such passkey")
 })

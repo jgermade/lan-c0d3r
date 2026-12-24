@@ -42,7 +42,7 @@ use super::api::{ApiError, ApiResult, AppState};
 use super::auth::Caller;
 use super::sessions;
 use crate::access::{Access, AccessError};
-use crate::auth::Auth;
+use crate::auth::{ACCESS_CHANGED, Auth, AuthError};
 use crate::machines::Machine;
 use crate::ssh::{Session, Terminal};
 use crate::tmux::{self, TmuxError};
@@ -146,9 +146,7 @@ pub async fn local_host_shell(
             code: "too_many_terminals",
             message: format!("{MAX_TERMINALS} terminals are open already: close one first"),
         })?;
-    let watch = caller
-        .device
-        .map(|device| DeviceWatch::new(state.auth.clone(), device.id));
+    let watch = DeviceWatch::new(state.auth.clone(), &caller);
     Ok(upgrade
         .max_message_size(MAX_MESSAGE)
         .max_frame_size(MAX_MESSAGE)
@@ -159,9 +157,7 @@ pub async fn local_host_shell(
                 finish(&mut socket, with_type(body, "error"), close_code::POLICY).await;
                 return;
             }
-            if let Some(watch) = &watch
-                && !matches!(watch.auth.is_device(watch.device).await, Ok(true))
-            {
+            if !matches!(watch.still_in().await, Ok(true)) {
                 return;
             }
             run_local(socket, watch, size, state.host_terminal_socket).await;
@@ -189,7 +185,7 @@ async fn connect_local(size: Size, path: &std::path::Path) -> std::io::Result<Un
 
 async fn run_local(
     mut socket: WebSocket,
-    watch: Option<DeviceWatch>,
+    watch: DeviceWatch,
     size: Size,
     path: std::path::PathBuf,
 ) {
@@ -287,9 +283,7 @@ async fn start(
         })?;
     let access = state.access.clone();
     // Subscribed before the upgrade, so no revocation falls in between.
-    let watch = caller
-        .device
-        .map(|device| DeviceWatch::new(state.auth.clone(), device.id));
+    let watch = DeviceWatch::new(state.auth.clone(), &caller);
     Ok(upgrade
         .max_message_size(MAX_MESSAGE)
         .max_frame_size(MAX_MESSAGE)
@@ -302,9 +296,7 @@ async fn start(
                     finish(&mut socket, with_type(body, "error"), close_code::POLICY).await;
                     return;
                 }
-                if let Some(watch) = &watch
-                    && !matches!(watch.auth.is_device(watch.device).await, Ok(true))
-                {
+                if !matches!(watch.still_in().await, Ok(true)) {
                     return;
                 }
             }
@@ -312,31 +304,37 @@ async fn start(
         }))
 }
 
-/// Watches for the end of the device that opened a terminal or screen.
+/// Watches for the end of whoever opened a terminal or screen: its device,
+/// or, without one, being let in through the tunnel without signing in.
 pub(super) struct DeviceWatch {
     auth: Auth,
-    device: i64,
+    caller: Caller,
     revocations: broadcast::Receiver<i64>,
 }
 
 impl DeviceWatch {
-    pub(super) fn new(auth: Auth, device: i64) -> Self {
+    pub(super) fn new(auth: Auth, caller: &Caller) -> Self {
         DeviceWatch {
             revocations: auth.revocations(),
             auth,
-            device,
+            caller: caller.clone(),
         }
     }
 
-    /// Completes when the device is gone.
+    async fn still_in(&self) -> Result<bool, AuthError> {
+        self.caller.still_in(&self.auth).await
+    }
+
+    /// Completes when it is over.
     async fn gone(mut self) {
+        let device = self.caller.device.as_ref().map(|device| device.id);
         let mut check = tokio::time::interval(DEVICE_CHECK_EVERY);
         check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             let recheck = tokio::select! {
                 revoked = self.revocations.recv() => match revoked {
-                    Ok(id) if id == self.device => return,
-                    Ok(_) => false,
+                    Ok(id) if Some(id) == device => return,
+                    Ok(id) => id == ACCESS_CHANGED,
                     Err(broadcast::error::RecvError::Lagged(_)) => true,
                     Err(broadcast::error::RecvError::Closed) => {
                         // Only at shutdown: keep checking now and then.
@@ -347,19 +345,16 @@ impl DeviceWatch {
                 _ = check.tick() => true,
             };
             // A failed check keeps the terminal: the next one decides.
-            if recheck && matches!(self.auth.is_device(self.device).await, Ok(false)) {
+            if recheck && matches!(self.still_in().await, Ok(false)) {
                 return;
             }
         }
     }
 }
 
-/// A future that completes when the device is gone, or never.
-pub(super) async fn signed_out(watch: Option<DeviceWatch>) {
-    match watch {
-        Some(watch) => watch.gone().await,
-        None => std::future::pending().await,
-    }
+/// Completes when whoever `watch` watches is out.
+pub(super) async fn signed_out(watch: DeviceWatch) {
+    watch.gone().await;
 }
 
 /// Connects, checks that the session is there, and attaches to it.
@@ -435,7 +430,7 @@ impl End {
 async fn run(
     mut socket: WebSocket,
     access: Access,
-    watch: Option<DeviceWatch>,
+    watch: DeviceWatch,
     machine: Machine,
     backend: Backend,
     name: String,
