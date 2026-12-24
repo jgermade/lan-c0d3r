@@ -4,6 +4,10 @@
 //! - `POST /api/auth/passkey/options`, `POST /api/auth/passkey/sign-in
 //!   {device, credential}`: open to everyone, through the tunnel only. The
 //!   first gives the challenge and ties it to this browser with a cookie.
+//! - `POST /api/auth/dbsc/register`, `POST /api/auth/dbsc/refresh`: the
+//!   browser's own requests, where it has device-bound sessions (DBSC). The
+//!   first binds the session to a key the device cannot give away; the second
+//!   renews its cookie for a proof signed with that key.
 //! - `GET /api/tunnel/passkeys`: the ones of the tunnel's address.
 //! - `POST /api/tunnel/passkeys/register {code}`, `.../register/finish {name,
 //!   credential}`: from a signed-in device, through the tunnel.
@@ -19,7 +23,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{AppendHeaders, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use passgate::{CredentialStore, SessionStore};
+use passgate::{CredentialStore, DbscInstructions, DbscRefreshOutcome, SessionStore};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
@@ -35,6 +39,10 @@ use crate::tunnel::passkeys::{self, MAX_PASSKEYS, OWNER};
 const CEREMONY_COOKIE: &str = "__Host-lan-c0d3r-passkey";
 /// As long as passgate keeps a ceremony.
 const CEREMONY_LIFETIME: i64 = 5 * 60;
+/// DBSC's headers.
+const REGISTRATION: &str = "secure-session-registration";
+const CHALLENGE: &str = "secure-session-challenge";
+const PROOF: &str = "secure-session-response";
 /// A credential is a few kilobytes; strangers can send these.
 const MAX_BODY: usize = 64 * 1024;
 
@@ -53,6 +61,8 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/auth/passkey/options", post(options))
         .route("/auth/passkey/sign-in", post(sign_in))
+        .route("/auth/dbsc/register", post(bind))
+        .route("/auth/dbsc/refresh", post(renew))
         .route("/tunnel/passkeys", get(list))
         .route("/tunnel/passkeys/register", post(register))
         .route("/tunnel/passkeys/register/finish", post(finish_register))
@@ -159,6 +169,10 @@ async fn sign_in(
         state.auth.revoke(old.id).await?;
     }
     let lifetime = session.expires_at - state.auth.now();
+    // Browsers without device-bound sessions ignore it.
+    let bind = started
+        .dbsc_registration_header
+        .map(|value| [(REGISTRATION, value)]);
     Ok((
         AppendHeaders([
             (
@@ -168,9 +182,108 @@ async fn sign_in(
             (header::SET_COOKIE, clear_cookie(CEREMONY_COOKIE)),
             (header::SET_COOKIE, clear_cookie(COOKIE)),
         ]),
+        bind,
         Json(json!({ "device": device })),
     )
         .into_response())
+}
+
+/// The session's cookie, and what the browser must know to renew it.
+fn bound(state: &AppState, token: &str, expires_at: i64, mut told: DbscInstructions) -> Response {
+    // passgate 0.3 always says `Lax`; browsers want the cookie's own.
+    for cookie in told.credentials.iter_mut().flatten() {
+        cookie.attributes = "HttpOnly; Secure; SameSite=Strict; Path=/".into();
+    }
+    let lifetime = expires_at - state.auth.now();
+    (
+        [(
+            header::SET_COOKIE,
+            set_cookie(passkeys::COOKIE, token, lifetime),
+        )],
+        Json(told),
+    )
+        .into_response()
+}
+
+/// Tells the browser that the session is over.
+fn unbound() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        [(header::SET_COOKIE, clear_cookie(passkeys::COOKIE))],
+        Json(DbscInstructions::terminate()),
+    )
+        .into_response()
+}
+
+fn text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name)?.to_str().ok()
+}
+
+async fn bind(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    let origin = through_tunnel(&caller)?;
+    let (Some(_), Some(token)) = (&caller.device, cookie(&headers, passkeys::COOKIE)) else {
+        return Ok(unbound());
+    };
+    let proof = text(&headers, PROOF).unwrap_or_default();
+    let passkeys = state.tunnel_passkeys.at(&origin).await.map_err(failed)?;
+    match passkeys.dbsc_register(token, proof).await {
+        Ok((token, session, told)) => {
+            tracing::info!("tunnel session bound to its device");
+            Ok(bound(&state, &token, session.expires_at, told))
+        }
+        Err(error @ passgate::AuthError::Store(_)) => Err(failed(error)),
+        Err(error) => {
+            // passgate has ended the session.
+            tracing::warn!(%error, "tunnel session not bound to its device: ended");
+            Ok(unbound())
+        }
+    }
+}
+
+async fn renew(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    let origin = through_tunnel(&caller)?;
+    let id = text(&headers, "sec-secure-session-id").unwrap_or_default();
+    let passkeys = state.tunnel_passkeys.at(&origin).await.map_err(failed)?;
+    let outcome = passkeys
+        .dbsc_refresh(id, text(&headers, PROOF))
+        .await
+        .map_err(failed)?;
+    match outcome {
+        DbscRefreshOutcome::Challenge { header_value } => {
+            Ok((StatusCode::FORBIDDEN, [(CHALLENGE, header_value)]).into_response())
+        }
+        DbscRefreshOutcome::Refreshed {
+            cookie_token,
+            session,
+            instructions,
+        } => {
+            // Only the pair signs in: without its device, it is over.
+            if state.auth.passkey_device(&session.id).await?.is_none() {
+                state
+                    .db
+                    .passgate()
+                    .delete_session(&session.id)
+                    .await
+                    .map_err(failed)?;
+                return Ok(unbound());
+            }
+            Ok(bound(
+                &state,
+                &cookie_token,
+                session.expires_at,
+                instructions,
+            ))
+        }
+        DbscRefreshOutcome::Terminated { .. } => Ok(unbound()),
+    }
 }
 
 fn view(passkey: &passgate::PasskeyRecord) -> Value {

@@ -15,7 +15,7 @@ import {
   span,
 } from "./auth"
 
-const device = { id: 2, name: "Safari on iPhone", via: "lan", created_at: 10, last_seen_at: 20, passkey: false }
+const device = { id: 2, name: "Safari on iPhone", via: "lan", created_at: 10, last_seen_at: 20, passkey: false, bound: false }
 const state = {
   state: "signed_in",
   server_time: 1000,

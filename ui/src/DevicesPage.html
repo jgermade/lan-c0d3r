@@ -95,7 +95,7 @@
   <div class="page-head">
     <div>
       <h1 class="page-title">Devices</h1>
-      <p class="page-sub">Signed-in browsers. Inactive devices expire after 30 days; with a passkey, sooner.</p>
+      <p class="page-sub">Signed-in browsers. Inactive devices expire after 30 days. With a passkey, after 24 hours if the session is bound to the device, or 10 minutes if the browser cannot do that.</p>
     </div>
   </div>
 
@@ -109,7 +109,7 @@
           <span :if="device.id === current" class="pill busy">this device</span>
         </div>
         <div class="meta">
-          Signed in {{ viaLabel(device.via) }}{{ device.passkey ? " with a passkey" : "" }} on {{ when(device.created_at) }} · last used {{ when(device.last_seen_at) }}
+          Signed in {{ viaLabel(device.via) }}{{ device.passkey ? (device.bound ? " with a passkey, bound to the device," : " with a passkey") : "" }} on {{ when(device.created_at) }} · last used {{ when(device.last_seen_at) }}
         </div>
       </div>
       <div :if="revoking && revoking.id === device.id" class="ask">

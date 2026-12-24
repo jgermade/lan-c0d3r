@@ -108,6 +108,9 @@ pub struct Device {
     pub last_seen_at: i64,
     /// Signed in over the tunnel with a passkey: it ends with its session.
     pub passkey: bool,
+    /// That session is bound to a key the device cannot give away (DBSC).
+    /// Only `devices` looks it up.
+    pub bound: bool,
 }
 
 /// A row of `DEVICE_COLUMNS`: the device and, for a passkey's, its session.
@@ -121,6 +124,7 @@ fn device_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(Device, Option<Strin
             created_at: row.get(3)?,
             last_seen_at: row.get(4)?,
             passkey: session.is_some(),
+            bound: false,
         },
         session,
     ))
@@ -505,19 +509,23 @@ impl Auth {
             })
             .await?;
         match found {
-            Some((_, Some(session))) => self.keep_live(id, &session).await,
+            Some((_, Some(session))) => Ok(self.keep_live(id, &session).await?.is_some()),
             other => Ok(other.is_some()),
         }
     }
 
-    /// Whether passgate's session `session` is live; if it ended, device `id`
+    /// passgate's session `session`, if it is live; if it ended, device `id`
     /// goes with it.
-    async fn keep_live(&self, id: i64, session: &str) -> Result<bool, AuthError> {
+    async fn keep_live(
+        &self,
+        id: i64,
+        session: &str,
+    ) -> Result<Option<passgate::Session>, AuthError> {
         match self.db.passgate().session_by_id(session, self.now()).await {
-            Ok(_) => Ok(true),
+            Ok(session) => Ok(Some(session)),
             Err(passgate::AuthError::NotFound) => {
                 self.revoke(id).await?;
-                Ok(false)
+                Ok(None)
             }
             Err(error) => Err(error.into()),
         }
@@ -703,14 +711,14 @@ impl Auth {
             })
             .await?;
         let mut devices = Vec::with_capacity(found.len());
-        for (device, session) in found {
-            let live = match session {
-                Some(session) => self.keep_live(device.id, &session).await?,
-                None => true,
-            };
-            if live {
-                devices.push(device);
+        for (mut device, session) in found {
+            if let Some(session) = session {
+                let Some(session) = self.keep_live(device.id, &session).await? else {
+                    continue;
+                };
+                device.bound = session.is_device_bound();
             }
+            devices.push(device);
         }
         self.db.passgate().delete_expired_sessions(now).await?;
         Ok(devices)
@@ -877,6 +885,7 @@ fn create_device(
             created_at: now,
             last_seen_at: now,
             passkey: false,
+            bound: false,
         },
         cookie,
     })

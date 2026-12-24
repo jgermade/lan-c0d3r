@@ -36,6 +36,9 @@ const SECRET: &str = "passgate_secret";
 const COOKIE_BASE: &str = "lan-c0d3r-tunnel";
 /// The session cookie of a browser that signed in with a passkey.
 pub const COOKIE: &str = "__Host-lan-c0d3r-tunnel";
+/// Where browsers with device-bound sessions (DBSC) bind one, and renew it.
+pub const BIND_PATH: &str = "/api/auth/dbsc/register";
+pub const RENEW_PATH: &str = "/api/auth/dbsc/refresh";
 /// The one user's id in passgate's tables.
 pub const OWNER: i64 = 1;
 /// The most passkeys the gateway keeps.
@@ -115,6 +118,8 @@ fn store_error(error: DbError) -> AuthError {
 fn config(origin: &str, secret: Vec<u8>) -> Result<AuthConfig, AuthError> {
     let mut config = AuthConfig::new(origin, "lan-c0d3r", secret)?;
     config.cookie_base_name = COOKIE_BASE.into();
+    config.dbsc_register_path = BIND_PATH.into();
+    config.dbsc_refresh_path = RENEW_PATH.into();
     config.primary_factors = vec![Factor::Passkey];
     config.second_factors = Vec::new();
     config.step_up_factors = vec![Factor::Passkey];

@@ -8,11 +8,12 @@ mod common;
 
 use std::time::Duration;
 
-use authenticator::{Authenticator, VERIFIED};
+use authenticator::{Authenticator, VERIFIED, b64};
 use common::gate::{self, FakeGate, PUBLIC_HOST, PUBLIC_URL, SUBDOMAIN, eventually};
 use common::{TestApp, read_json};
 use lan_c0d3r::auth::{Auth, Clock};
 use lan_c0d3r::tunnel::passkeys::COOKIE;
+use rcgen::{KeyPair, PKCS_ECDSA_P256_SHA256, PublicKeyData, SigningKey};
 use reqwest::{Client, Method, StatusCode, header};
 use serde_json::{Value, json};
 use tokio::task::block_in_place;
@@ -568,4 +569,195 @@ async fn at_another_address_codes_sign_in_again() {
     assert_eq!(set_access(&app, "passkey").await.0, StatusCode::CONFLICT);
     // Choosing codes settles it.
     assert_eq!(set_access(&app, "totp").await.1["passkey_lapsed"], false);
+}
+
+/// The key a browser with device-bound sessions keeps in its hardware.
+struct Bound(KeyPair);
+
+impl Bound {
+    fn new() -> Self {
+        Bound(KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap())
+    }
+
+    /// The signed answer to `challenge`, with the public key to bind it.
+    fn proof(&self, challenge: &str, binding: bool) -> String {
+        let mut head = json!({ "typ": "dbsc+jwt", "alg": "ES256" });
+        if binding {
+            let point = self.0.der_bytes();
+            head["jwk"] = json!({ "kty": "EC", "crv": "P-256",
+                                  "x": b64(&point[1..33]), "y": b64(&point[33..]) });
+        }
+        let signed = format!(
+            "{}.{}",
+            b64(head.to_string().as_bytes()),
+            b64(json!({ "jti": challenge }).to_string().as_bytes())
+        );
+        // DER's two integers, as JOSE has them: 32 bytes each.
+        let der = self.0.sign(signed.as_bytes()).unwrap();
+        let (mut raw, mut rest) = (Vec::new(), &der[2..]);
+        for _ in 0..2 {
+            let (integer, after) = rest[2..].split_at(rest[1].into());
+            let digits = &integer[integer.len().saturating_sub(32)..];
+            raw.resize(raw.len() + 32 - digits.len(), 0);
+            raw.extend(digits);
+            rest = after;
+        }
+        format!("{signed}.{}", b64(&raw))
+    }
+}
+
+/// One of the browser's own requests: the status, the headers and the body.
+async fn dbsc(
+    browser: &mut Browser,
+    path: &str,
+    origin: Option<&str>,
+    headers: &[(&str, &str)],
+) -> (StatusCode, header::HeaderMap, Value) {
+    let mut request = browser
+        .client
+        .post(format!("{PUBLIC_URL}/api/auth/dbsc/{path}"))
+        .header(header::COOKIE, browser.header());
+    if let Some(origin) = origin {
+        request = request.header(header::ORIGIN, origin);
+    }
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let response = request.send().await.unwrap();
+    let (status, headers) = (response.status(), response.headers().clone());
+    if let Some(set) = headers.get(header::SET_COOKIE) {
+        let value = set.to_str().unwrap().split([';', '=']).nth(1).unwrap();
+        browser.cookies.retain(|(name, _)| name != COOKIE);
+        browser.cookies.push((COOKIE.into(), value.into()));
+    }
+    let body = serde_json::from_str(&response.text().await.unwrap()).unwrap_or(Value::Null);
+    (status, headers, body)
+}
+
+/// What `name="..."` says in a header, or its first quoted value.
+fn quoted(header: &header::HeaderValue, name: &str) -> String {
+    let text = header.to_str().unwrap();
+    let from = text.find(name).unwrap() + name.len();
+    text[from..].split('"').nth(1).unwrap().to_string()
+}
+
+/// Signs in with `key` and binds the session: the browser, its key and the
+/// session's name for the browser.
+async fn bound(gate: &FakeGate, key: &mut Authenticator) -> (Browser, Bound, String) {
+    let mut phone = Browser::new(gate);
+    let (_, options) = phone.post("/api/auth/passkey/options", json!({})).await;
+    let credential = key.get(&options, PUBLIC_URL, VERIFIED);
+    let response = phone
+        .client
+        .post(format!("{PUBLIC_URL}/api/auth/passkey/sign-in"))
+        .header(header::ORIGIN, PUBLIC_URL)
+        .header(header::COOKIE, phone.header())
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(json!({ "device": "phone", "credential": credential }).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let offer = &response.headers()["secure-session-registration"];
+    assert!(offer.to_str().unwrap().contains("/api/auth/dbsc/register"));
+    let challenge = quoted(offer, "challenge");
+    let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
+    let token = cookie.split([';', '=']).nth(1).unwrap().to_string();
+    phone.cookies = vec![(COOKIE.into(), token)];
+
+    let device = Bound::new();
+    let proof = device.proof(&challenge, true);
+    let (status, headers, told) = dbsc(
+        &mut phone,
+        "register",
+        Some(PUBLIC_URL),
+        &[("secure-session-response", &proof)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{told}");
+    assert_eq!(told["refresh_url"], "/api/auth/dbsc/refresh");
+    // The browser compares it with the cookie it was given.
+    let credential = &told["credentials"][0];
+    assert_eq!(credential["name"], COOKIE);
+    let cookie = headers[header::SET_COOKIE].to_str().unwrap();
+    for attribute in credential["attributes"].as_str().unwrap().split("; ") {
+        assert!(cookie.contains(attribute), "{attribute} in {cookie}");
+    }
+    let id = told["session_identifier"].as_str().unwrap().to_string();
+    (phone, device, id)
+}
+
+#[tokio::test]
+async fn a_bound_session_lasts_a_day_unused() {
+    let (gate, app, mut owner) = ready().await;
+    let (mut key, _) = register(&app, &mut owner, "phone").await;
+    let (mut phone, device, id) = bound(&gate, &mut key).await;
+    assert_eq!(phone.get("/api/machines").await.0, StatusCode::OK);
+    let (_, devices) = phone.get("/api/devices").await;
+    let list = devices["devices"].as_array().unwrap();
+    assert!(
+        list.iter().any(|device| device["bound"] == true),
+        "{list:?}"
+    );
+
+    // The cookie is over in ten minutes, and stolen it is worth no more.
+    app.auth.clock().advance(23 * 3600);
+    assert_eq!(phone.get("/api/machines").await.0, StatusCode::UNAUTHORIZED);
+    // The browser renews it: a challenge first, then its proof.
+    let named = ("sec-secure-session-id", id.as_str());
+    let (status, headers, _) = dbsc(&mut phone, "refresh", Some(PUBLIC_URL), &[named]).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let proof = device.proof(&quoted(&headers["secure-session-challenge"], ""), false);
+    // The origin check stays: neither another page nor none at all.
+    let answer = [named, ("secure-session-response", proof.as_str())];
+    for origin in [None, Some("https://evil.gate.test")] {
+        let (status, headers, _) = dbsc(&mut phone, "refresh", origin, &answer).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(!headers.contains_key("secure-session-challenge"));
+    }
+    let (status, _, told) = dbsc(&mut phone, "refresh", Some(PUBLIC_URL), &answer).await;
+    assert_eq!(status, StatusCode::OK, "{told}");
+    assert_eq!(phone.get("/api/machines").await.0, StatusCode::OK);
+
+    // A day without use ends it.
+    app.auth.clock().advance(25 * 3600);
+    let (status, _, told) = dbsc(&mut phone, "refresh", Some(PUBLIC_URL), &[named]).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(told["continue"], false);
+}
+
+#[tokio::test]
+async fn a_bound_session_ends_with_its_device_or_a_false_proof() {
+    let (gate, app, mut owner) = ready().await;
+    let (mut key, _) = register(&app, &mut owner, "phone").await;
+
+    // Another device's key.
+    let (mut phone, _, id) = bound(&gate, &mut key).await;
+    let named = ("sec-secure-session-id", id.as_str());
+    let (_, headers, _) = dbsc(&mut phone, "refresh", Some(PUBLIC_URL), &[named]).await;
+    let challenge = quoted(&headers["secure-session-challenge"], "");
+    let proof = Bound::new().proof(&challenge, false);
+    let answer = [named, ("secure-session-response", proof.as_str())];
+    let (status, _, _) = dbsc(&mut phone, "refresh", Some(PUBLIC_URL), &answer).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(phone.get("/api/machines").await.0, StatusCode::UNAUTHORIZED);
+
+    // A device revoked from the LAN cannot renew.
+    let (mut phone, _, id) = bound(&gate, &mut key).await;
+    let devices = app.auth.devices().await.unwrap();
+    let revoked = devices.iter().find(|device| device.bound).unwrap();
+    app.auth.revoke(revoked.id).await.unwrap();
+    let named = ("sec-secure-session-id", id.as_str());
+    let (status, _, _) = dbsc(&mut phone, "refresh", Some(PUBLIC_URL), &[named]).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Strangers, and the LAN, have nothing to bind or renew.
+    let mut stranger = Browser::new(&gate);
+    for path in ["register", "refresh"] {
+        let (status, _, _) = dbsc(&mut stranger, path, Some(PUBLIC_URL), &[]).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let url = format!("/api/auth/dbsc/{path}");
+        let (status, _) = app.json(Method::POST, &url, None).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
 }
