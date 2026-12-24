@@ -31,8 +31,9 @@ describe("parseHealth", () => {
   })
 
   it("rejects missing or mistyped fields", () => {
-    expect(() => parseHealth({ status: "ok" })).toThrow(/no status or version/)
-    expect(() => parseHealth({ status: 1, version: "0.1.0" })).toThrow(/no status or version/)
+    expect(parseHealth({ status: "ok" }).version).toBe("")
+    expect(() => parseHealth({ status: "ok", version: 1 })).toThrow(/bad version/)
+    expect(() => parseHealth({ status: 1, version: "0.1.0" })).toThrow(/no status/)
   })
 })
 

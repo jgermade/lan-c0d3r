@@ -96,8 +96,8 @@ const MIGRATIONS: &[&str] = &[
         created_at   INTEGER NOT NULL
     ) STRICT;",
     // 5: the tunnel (M5): its server and subdomain (one tunnel at most), and
-    // its key pairs, the one in use and, during a rotation, the next. Whether
-    // TOTP applies over it is the `tunnel_totp` setting.
+    // its key pairs, the one in use and, during a rotation, the next. Who
+    // gets in through it is the `tunnel_totp` setting.
     "CREATE TABLE tunnel (
         id          INTEGER PRIMARY KEY CHECK (id = 1),
         kind        TEXT    NOT NULL CHECK (kind IN ('intergate', 'sish')),

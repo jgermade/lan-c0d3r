@@ -22,7 +22,9 @@ use passgate::{
     User, UserStore,
 };
 use rusqlite::params;
-use webauthn_rs::prelude::{PublicKeyCredential, RegisterPublicKeyCredential};
+use webauthn_rs::prelude::{
+    CreationChallengeResponse, PublicKeyCredential, RegisterPublicKeyCredential,
+};
 
 use crate::auth::Clock;
 use crate::db::{Db, DbError, set_setting, setting};
@@ -126,6 +128,16 @@ fn config(origin: &str, secret: Vec<u8>) -> Result<AuthConfig, AuthError> {
     Ok(config)
 }
 
+/// Asks for a passkey the browser finds by itself: signing in names none.
+/// passgate 0.3 leaves webauthn-rs asking for the opposite, and a security
+/// key then registers one that never signs in.
+pub fn discoverable(options: &mut CreationChallengeResponse) {
+    if let Some(selection) = &mut options.public_key.authenticator_selection {
+        selection.require_resident_key = true;
+        selection.resident_key = serde_json::from_value("required".into()).unwrap_or_default();
+    }
+}
+
 /// The only user. Password managers show `label`.
 pub fn owner(label: &str) -> User {
     User {
@@ -153,6 +165,16 @@ pub async fn list(db: &Db, origin: &str) -> Result<Vec<PasskeyRecord>, AuthError
     let mut passkeys = db.passgate().passkeys_by_user(OWNER).await?;
     passkeys.retain(|passkey| ids.contains(&passkey.id));
     Ok(passkeys)
+}
+
+/// Whether a passkey has signed in at `origin`.
+pub async fn proven(db: &Db, origin: &str) -> Result<bool, crate::auth::AuthError> {
+    Ok(list(db, origin).await?.iter().any(signed_in))
+}
+
+/// Whether `passkey` was ever used to sign in.
+pub fn signed_in(passkey: &PasskeyRecord) -> bool {
+    passkey.last_used_at > 0
 }
 
 /// Stores the passkey a registration ceremony made at `origin`.
@@ -448,10 +470,11 @@ mod tests {
     async fn registered(db: &Db, clock: &Clock) -> (Passkeys, Authenticator) {
         let passkeys = open(db, clock.clone(), ORIGIN).await.unwrap();
         let session = passkeys.start_session(&owner("test"), None).await.unwrap();
-        let (options, ceremony) = passkeys
+        let (mut options, ceremony) = passkeys
             .begin_passkey_register(&owner("test"))
             .await
             .unwrap();
+        discoverable(&mut options);
         let mut authenticator = Authenticator::new();
         let credential = serde_json::from_value(authenticator.create(&options, ORIGIN)).unwrap();
         passkeys

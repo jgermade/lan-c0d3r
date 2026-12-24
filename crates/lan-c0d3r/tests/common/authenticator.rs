@@ -44,6 +44,8 @@ pub struct Authenticator {
     user: Vec<u8>,
     rp: String,
     uses: u32,
+    /// Found without its id, as signing in needs.
+    discoverable: bool,
 }
 
 impl Authenticator {
@@ -56,6 +58,7 @@ impl Authenticator {
             user: Vec::new(),
             rp: String::new(),
             uses: 0,
+            discoverable: false,
         }
     }
 
@@ -77,6 +80,7 @@ impl Authenticator {
         let options = &serde_json::to_value(options).unwrap()["publicKey"];
         self.rp = options["rp"]["id"].as_str().unwrap().into();
         self.user = unb64(&options["user"]["id"]);
+        self.discoverable = options["authenticatorSelection"]["residentKey"] == "required";
 
         // AAGUID, the id's length, the id and the COSE key.
         let mut credential = vec![0; 16];
@@ -104,6 +108,10 @@ impl Authenticator {
 
     pub fn get(&mut self, options: &impl serde::Serialize, origin: &str, flags: u8) -> Value {
         let options = &serde_json::to_value(options).unwrap()["publicKey"];
+        let named = options["allowCredentials"]
+            .as_array()
+            .is_some_and(|named| !named.is_empty());
+        assert!(named || self.discoverable, "no passkey is found here");
         self.uses += 1;
         let client = json!({ "type": "webauthn.get", "challenge": options["challenge"],
                              "origin": origin, "crossOrigin": false })
@@ -127,5 +135,6 @@ impl Authenticator {
         self.id = other.id;
         self.user.clone_from(&other.user);
         self.rp.clone_from(&other.rp);
+        self.discoverable = other.discoverable;
     }
 }

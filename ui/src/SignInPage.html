@@ -1,6 +1,22 @@
 <script :setup="{ api, auth, skew = 0 }">
   const CodeForm = await import("./CodeForm.html")
   const { clockWarning } = await import("./auth")
+  const { browserProblem, passkeySignIn, promptError } = await import("./passkeys")
+  const problem = browserProblem()
+  let waiting = false
+  let passkeyError = ""
+  const usePasskey = async () => {
+    waiting = true
+    passkeyError = ""
+    try {
+      await passkeySignIn(api)
+      $emit("done")
+    } catch (error) {
+      passkeyError = promptError(error)
+    } finally {
+      waiting = false
+    }
+  }
 
   const gatewayTime = () =>
     new Date(Date.now() + skew * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" })
@@ -27,14 +43,28 @@
       <span>lan-c0d3r</span>
     </div>
     <h1>Sign in</h1>
-    <p class="lead">Enter the 6-digit code from your authenticator app.</p>
-    <CodeForm :submit="signIn" button="Sign in" :askName="true" :lockedUntil="auth.locked_until" :skew />
-    <p class="clock">
+    <div :if="auth.passkey" class="with-passkey">
+      <button type="button" class="btn btn-primary" :disabled="waiting || !!problem" @click="usePasskey">
+        {{ waiting ? "Waiting for the passkey…" : "Sign in with a passkey" }}
+      </button>
+      <p :if="passkeyError" class="problem" role="alert">{{ passkeyError }}</p>
+      <p :elseif="problem" class="problem">{{ problem }}</p>
+    </div>
+    <p :if="auth.code" class="lead">{{ auth.passkey ? "Or enter" : "Enter" }} the 6-digit code from your authenticator app.</p>
+    <CodeForm :if="auth.code" :submit="signIn" button="Sign in" :askName="true" :lockedUntil="auth.locked_until" :skew />
+    <p :if="auth.code" class="clock">
       Gateway clock: <strong class="mono">{{ clock }}</strong>
       <span :if="!warning" class="ok">(in sync)</span>
     </p>
-    <p :if="warning" class="notice warn" role="alert">{{ warning }}</p>
-    <details class="lc-details help">
+    <p :if="auth.code && warning" class="notice warn" role="alert">{{ warning }}</p>
+    <details :if="!auth.code" class="lc-details help">
+      <summary>No passkey on this device?</summary>
+      <p class="small">
+        Pick “another device” when the browser asks, and scan the QR code with a phone that has it. If you lost
+        them all, open lan-c0d3r on the gateway's own network: there, a code from your authenticator app signs in.
+      </p>
+    </details>
+    <details :else class="lc-details help">
       <summary>Lost the authenticator?</summary>
       <p class="small">
         On the gateway, run <code class="inline-code">lan-c0d3r totp reset</code>. It removes the secret,
@@ -68,6 +98,20 @@
     color: var(--ink-2);
     font-size: 0.875rem;
     margin: 0 0 1.25rem;
+  }
+  .with-passkey {
+    margin: 1rem 0 1.25rem;
+  }
+  .with-passkey button {
+    width: 100%;
+  }
+  .problem {
+    color: var(--ink-2);
+    font-size: 0.8125rem;
+    margin: 0.5rem 0 0;
+  }
+  .problem[role="alert"] {
+    color: var(--bad);
   }
   .clock {
     margin: 1.25rem 0 0.5rem;

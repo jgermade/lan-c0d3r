@@ -1,24 +1,26 @@
 //! `/api/tunnel`: setting the tunnel up from the web UI, and its live state.
 //!
 //! - `GET /api/tunnel`: the settings, the key pair to add to the subdomain,
-//!   the connection's state, the self-check's result and whether TOTP
-//!   applies over the tunnel.
+//!   the connection's state, the self-check's result and who gets in
+//!   through the tunnel.
 //! - `POST /api/tunnel/discover {dashboard}`: what an intergate dashboard's
 //!   `/client.json` says (its SSH endpoint, host key and domain).
 //! - `POST /api/tunnel/scan {server}`: another sish server's host key, for
 //!   the user to compare.
 //! - `PUT /api/tunnel {…, code}`, `DELETE /api/tunnel {code}`: set up or
 //!   change the tunnel, or remove it.
-//! - `POST /api/tunnel/totp {on, code}`: TOTP over the tunnel; turning it off
-//!   takes a code.
+//! - `POST /api/tunnel/access {mode, code}`: who gets in through the tunnel:
+//!   `totp`, `passkey` or `off`.
 //! - `POST /api/tunnel/retry`, `POST /api/tunnel/check`.
 //! - `POST /api/tunnel/key/next`, `POST /api/tunnel/key/next/try`,
 //!   `DELETE /api/tunnel/key/next`: key rotation.
 //! - `GET /api/tunnel/probe/{nonce}`: what the self-check requests; it
 //!   counts only when it comes through the tunnel.
+//! - `GET /api/tunnel/guarded-probe/{nonce}`: the same behind the sign-in,
+//!   where only passkeys sign in: it must not be reached.
 //!
-//! Changing the settings, removing the tunnel and turning TOTP off for it
-//! take a code entered at that moment (invariant 4). For intergate, the
+//! Changing the settings, removing the tunnel and changing who gets in take a
+//! code entered at that moment (invariant 4). For intergate, the
 //! host key is always taken from `/client.json`, fetched again here, never
 //! from the browser (invariant 10).
 
@@ -32,13 +34,13 @@ use serde_json::{Value, json};
 
 use super::api::{ApiError, ApiResult, AppState};
 use super::auth::Caller;
-use crate::auth::Via;
+use crate::auth::{TunnelAccess, Via};
 use crate::db::unix_now;
 use crate::keys::fingerprint;
 use crate::machines::FieldError;
 use crate::ssh;
 use crate::tunnel::{
-    self, DiscoverError, Invalid, KeyRole, Kind, RotateError, Settings, TunnelKey,
+    self, DiscoverError, Invalid, KeyRole, Kind, RotateError, Settings, TunnelKey, passkeys,
 };
 
 impl From<Invalid> for ApiError {
@@ -98,13 +100,28 @@ async fn view(state: &AppState, caller: &Caller) -> ApiResult<Json<Value>> {
     let key = state.db.ensure_tunnel_key().await?;
     let next = state.db.tunnel_key(KeyRole::Next).await?;
     let settings = state.db.tunnel_settings().await?;
+    let (access, lapsed, ready) = match &settings {
+        Some(settings) => {
+            let origin = settings.url();
+            (
+                state.auth.tunnel_access(&origin).await?,
+                state.auth.passkey_access_lapsed(&origin).await?,
+                passkeys::proven(&state.db, &origin).await?,
+            )
+        }
+        None => (TunnelAccess::Totp, false, false),
+    };
     Ok(Json(json!({
         "settings": settings.as_ref().map(settings_view),
         "key": key_view(&key),
         "next_key": next.as_ref().map(key_view),
         "status": status,
         "check": check,
-        "totp": state.auth.tunnel_totp().await,
+        "access": access,
+        // `passkey` was on at another address, so it no longer applies.
+        "passkey_lapsed": lapsed,
+        // A passkey has signed in at this address: `passkey` can be turned on.
+        "passkey_ready": ready,
         "via": caller.via,
     })))
 }
@@ -271,24 +288,33 @@ pub async fn remove(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct TotpInput {
-    on: bool,
-    #[serde(default)]
-    code: Option<String>,
+pub struct AccessInput {
+    mode: TunnelAccess,
+    code: String,
 }
 
-/// `POST /api/tunnel/totp`.
-pub async fn set_totp(
+/// `POST /api/tunnel/access`.
+pub async fn set_access(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
-    input: Result<Json<TotpInput>, JsonRejection>,
+    input: Result<Json<AccessInput>, JsonRejection>,
 ) -> ApiResult<Json<Value>> {
     let Json(input) = input?;
-    if !input.on {
-        let code = required(&input.code, "code")?;
-        state.auth.verify_code(code).await?;
+    let conflict = |message: &str| ApiError::Conflict {
+        message: message.into(),
+        field: None,
+    };
+    let Some(settings) = state.db.tunnel_settings().await? else {
+        return Err(conflict("no tunnel is set up"));
+    };
+    let origin = settings.url();
+    if input.mode == TunnelAccess::Passkey && !passkeys::proven(&state.db, &origin).await? {
+        return Err(conflict(
+            "sign in with a passkey at the tunnel's address first, to know that it works",
+        ));
     }
-    state.auth.set_tunnel_totp(input.on).await?;
+    state.auth.verify_code(&input.code).await?;
+    state.auth.set_tunnel_access(input.mode, &origin).await?;
     state.tunnel.check_soon();
     view(&state, &caller).await
 }

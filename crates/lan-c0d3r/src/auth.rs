@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use hmac::{Hmac, KeyInit, Mac};
 use passgate::{CredentialStore, SessionStore};
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, broadcast};
 
@@ -35,7 +35,12 @@ pub const LAST_SEEN_EVERY: i64 = 600;
 pub const PENDING_LIFETIME: i64 = 3600;
 pub const MAX_DEVICE_NAME: usize = 60;
 /// The setting that, set to `off`, lets the tunnel through without TOTP.
-const TUNNEL_TOTP: &str = "tunnel_totp";
+/// Who gets in through the tunnel: absent for `Totp`, "off", or `PASSKEY_AT`
+/// and the address. Older versions read anything but "off" as `Totp`.
+const TUNNEL_ACCESS: &str = "tunnel_totp";
+const PASSKEY_AT: &str = "passkey ";
+/// Sent to `revocations` instead of a device: who needs one may have changed.
+pub const ACCESS_CHANGED: i64 = 0;
 
 /// Wall-clock time in Unix seconds. Tests move it forward to reach the next
 /// TOTP step.
@@ -61,6 +66,18 @@ impl Clock {
 pub enum Via {
     Lan,
     Tunnel,
+}
+
+/// Who gets in through the tunnel (invariant 1). The LAN always takes TOTP.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TunnelAccess {
+    /// Whoever signs in with a code, or with a passkey.
+    Totp,
+    /// Only whoever signs in with a passkey.
+    Passkey,
+    /// Whoever the tunnel server lets through.
+    Off,
 }
 
 impl Via {
@@ -591,40 +608,79 @@ impl Auth {
         Ok(known)
     }
 
-    /// Whether requests through `via` need a device. Always on the LAN.
     /// Whether a request that came `via` needs a signed-in device: always on
-    /// the LAN; over the tunnel unless the user turned that off (invariant 1).
-    pub async fn totp_required(&self, via: Via) -> bool {
-        match via {
-            Via::Lan => true,
-            Via::Tunnel => self.tunnel_totp().await,
-        }
+    /// the LAN; over the tunnel unless the user left that to the tunnel
+    /// server (invariant 1). When the database fails, it does.
+    pub async fn device_required(&self, via: Via) -> bool {
+        via == Via::Lan
+            || !matches!(
+                self.db.setting(TUNNEL_ACCESS).await,
+                Ok(Some(value)) if value == "off"
+            )
     }
 
-    /// Whether TOTP applies over the tunnel. Read from the database each
-    /// time, so `lan-c0d3r totp reset` in another process counts at once;
-    /// when the database fails, it applies.
-    pub async fn tunnel_totp(&self) -> bool {
-        !matches!(
-            self.db.setting(TUNNEL_TOTP).await,
-            Ok(Some(value)) if value == "off"
-        )
+    /// Who gets in through the tunnel at `origin`, its address. Read from the
+    /// database each time, so `lan-c0d3r totp reset` in another process counts
+    /// at once. Passkeys work at one address only: anywhere else than where it
+    /// was turned on, `Passkey` counts as `Totp`.
+    pub async fn tunnel_access(&self, origin: &str) -> Result<TunnelAccess, AuthError> {
+        let stored = self.db.setting(TUNNEL_ACCESS).await?;
+        Ok(match stored.as_deref() {
+            Some("off") => TunnelAccess::Off,
+            Some(value) if value.strip_prefix(PASSKEY_AT) == Some(origin) => TunnelAccess::Passkey,
+            _ => TunnelAccess::Totp,
+        })
     }
 
-    /// Turns TOTP over the tunnel on or off. Callers ask for a fresh code
-    /// first when turning it off (invariant 4).
-    pub async fn set_tunnel_totp(&self, on: bool) -> Result<(), AuthError> {
-        self.db
+    /// Whether `Passkey` was turned on at another address than `origin`, so
+    /// that it no longer applies.
+    pub async fn passkey_access_lapsed(&self, origin: &str) -> Result<bool, AuthError> {
+        let stored = self.db.setting(TUNNEL_ACCESS).await?;
+        Ok(stored
+            .as_deref()
+            .and_then(|value| value.strip_prefix(PASSKEY_AT))
+            .is_some_and(|at| at != origin))
+    }
+
+    /// Changes who gets in through the tunnel at `origin`. Callers ask for a
+    /// fresh code first (invariant 4), and for `Passkey`, that one works.
+    /// With `Passkey`, devices that signed in there with a code are gone.
+    pub async fn set_tunnel_access(
+        &self,
+        access: TunnelAccess,
+        origin: &str,
+    ) -> Result<(), AuthError> {
+        let passkey = format!("{PASSKEY_AT}{origin}");
+        let ended = self
+            .db
             .call(move |connection| {
-                if on {
-                    connection.execute("DELETE FROM settings WHERE name = ?1", [TUNNEL_TOTP])?;
-                } else {
-                    set_setting(connection, TUNNEL_TOTP, "off")?;
+                let transaction = connection.transaction().map_err(DbError::from)?;
+                let mut ended = Vec::new();
+                match access {
+                    TunnelAccess::Totp => {
+                        transaction
+                            .execute("DELETE FROM settings WHERE name = ?1", [TUNNEL_ACCESS])?;
+                    }
+                    TunnelAccess::Off => set_setting(&transaction, TUNNEL_ACCESS, "off")?,
+                    TunnelAccess::Passkey => {
+                        set_setting(&transaction, TUNNEL_ACCESS, &passkey)?;
+                        ended = transaction
+                            .prepare(
+                                "DELETE FROM devices WHERE via = 'tunnel' AND id NOT IN \
+                                 (SELECT device_id FROM passkey_sessions) RETURNING id",
+                            )?
+                            .query_map([], |row| row.get::<_, i64>(0))?
+                            .collect::<Result<Vec<_>, _>>()?;
+                    }
                 }
-                Ok::<_, AuthError>(())
+                transaction.commit()?;
+                Ok::<_, AuthError>(ended)
             })
             .await?;
-        tracing::info!(on, "TOTP over the tunnel changed");
+        for device in ended.into_iter().chain([ACCESS_CHANGED]) {
+            let _ = self.revoked.send(device);
+        }
+        tracing::info!(?access, "access over the tunnel changed");
         Ok(())
     }
 

@@ -59,7 +59,9 @@
   const signOut = async () => {
     const ok = await confirmDialog({
       title: "Sign this browser out?",
-      message: "Signing in again takes a code from your authenticator app.",
+      message: devices.find(device => device.id === current)?.passkey
+        ? "Signing in again takes your passkey."
+        : "Signing in again takes a code from your authenticator app.",
       confirmLabel: "Sign out",
       danger: true,
     })
@@ -93,7 +95,7 @@
   <div class="page-head">
     <div>
       <h1 class="page-title">Devices</h1>
-      <p class="page-sub">Signed-in browsers. Inactive devices expire after 30 days.</p>
+      <p class="page-sub">Signed-in browsers. Inactive devices expire after 30 days; with a passkey, sooner.</p>
     </div>
   </div>
 
@@ -107,7 +109,7 @@
           <span :if="device.id === current" class="pill busy">this device</span>
         </div>
         <div class="meta">
-          Signed in {{ viaLabel(device.via) }} on {{ when(device.created_at) }} · last used {{ when(device.last_seen_at) }}
+          Signed in {{ viaLabel(device.via) }}{{ device.passkey ? " with a passkey" : "" }} on {{ when(device.created_at) }} · last used {{ when(device.last_seen_at) }}
         </div>
       </div>
       <div :if="revoking && revoking.id === device.id" class="ask">

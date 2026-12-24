@@ -374,21 +374,7 @@ async fn what_ends_a_passkey_session() {
     assert_eq!(laptop.sign_in(&mut kept).await.0, StatusCode::OK);
 
     // An open WebSocket closes when its passkey is removed, from the LAN.
-    let front = gate.plain_front().await;
-    let cookie = phone.header();
-    let mut socket = block_in_place(|| {
-        let stream = std::net::TcpStream::connect(front).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
-        let mut request = format!("ws://{PUBLIC_HOST}/api/events")
-            .into_client_request()
-            .unwrap();
-        let headers = request.headers_mut();
-        headers.insert(header::ORIGIN, HeaderValue::from_static(PUBLIC_URL));
-        headers.insert(header::COOKIE, HeaderValue::from_str(&cookie).unwrap());
-        tungstenite::client(request, stream).expect("the upgrade").0
-    });
+    let socket = events(&gate, &phone).await;
     let remove = format!("/api/tunnel/passkeys/{lost_id}/remove");
     let (status, _) = app
         .json(Method::POST, &remove, Some(json!({ "code": "000000" })))
@@ -403,19 +389,7 @@ async fn what_ends_a_passkey_session() {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    block_in_place(|| {
-        loop {
-            match socket.read() {
-                Ok(message) if message.is_close() => break,
-                Ok(_) => {}
-                Err(tungstenite::Error::Io(error)) => {
-                    assert!(error.kind() != std::io::ErrorKind::WouldBlock, "still open");
-                    break;
-                }
-                Err(_) => break,
-            }
-        }
-    });
+    wait_closed(socket);
     assert_eq!(phone.get("/api/machines").await.0, StatusCode::UNAUTHORIZED);
     let (_, options) = phone.post("/api/auth/passkey/options", json!({})).await;
     let body = json!({ "device": "x", "credential": lost.get(&options, PUBLIC_URL, VERIFIED) });
@@ -445,4 +419,153 @@ async fn what_ends_a_passkey_session() {
     assert_eq!(body["code"], "setup_required");
     let (status, _) = laptop.post("/api/auth/passkey/options", json!({})).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+async fn set_access(app: &TestApp, mode: &str) -> (StatusCode, Value) {
+    let body = json!({ "mode": mode, "code": app.fresh_code() });
+    app.json(Method::POST, "/api/tunnel/access", Some(body))
+        .await
+}
+
+/// The event stream of a signed-in browser, open.
+async fn events(gate: &FakeGate, browser: &Browser) -> tungstenite::WebSocket<std::net::TcpStream> {
+    let front = gate.plain_front().await;
+    let cookie = browser.header();
+    block_in_place(|| {
+        let stream = std::net::TcpStream::connect(front).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut request = format!("ws://{PUBLIC_HOST}/api/events")
+            .into_client_request()
+            .unwrap();
+        let headers = request.headers_mut();
+        headers.insert(header::ORIGIN, HeaderValue::from_static(PUBLIC_URL));
+        headers.insert(header::COOKIE, HeaderValue::from_str(&cookie).unwrap());
+        tungstenite::client(request, stream).expect("the upgrade").0
+    })
+}
+
+fn wait_closed(mut socket: tungstenite::WebSocket<std::net::TcpStream>) {
+    block_in_place(|| {
+        loop {
+            match socket.read() {
+                Ok(message) if message.is_close() => break,
+                Ok(_) => {}
+                Err(tungstenite::Error::Io(error)) => {
+                    assert!(error.kind() != std::io::ErrorKind::WouldBlock, "still open");
+                    break;
+                }
+                Err(_) => break,
+            }
+        }
+    });
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_passkeys_sign_in_once_that_is_on() {
+    let (gate, app, mut owner) = ready().await;
+    let code = app.fresh_code();
+    let old = app
+        .auth
+        .sign_in(&code, "old", lan_c0d3r::auth::Via::Tunnel)
+        .await
+        .unwrap();
+    let mut old = Browser::with(&gate, lan_c0d3r::auth::COOKIE, &old.cookie);
+
+    // Not before a passkey has worked, or everyone could be left out.
+    assert_eq!(set_access(&app, "passkey").await.0, StatusCode::CONFLICT);
+    let (mut key, id) = register(&app, &mut owner, "phone").await;
+    assert_eq!(set_access(&app, "passkey").await.0, StatusCode::CONFLICT);
+    let mut phone = Browser::new(&gate);
+    assert_eq!(phone.sign_in(&mut key).await.0, StatusCode::OK);
+    let (status, _) = app
+        .json(
+            Method::POST,
+            "/api/tunnel/access",
+            Some(json!({ "mode": "passkey", "code": "000000" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let socket = events(&gate, &old).await;
+    let (status, view) = set_access(&app, "passkey").await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["access"], "passkey");
+
+    // Whoever signed in with a code through the tunnel is out, sockets
+    // included; the passkey and the LAN are not.
+    wait_closed(socket);
+    assert_eq!(old.get("/api/machines").await.0, StatusCode::UNAUTHORIZED);
+    // Even a cookie of the LAN's, which still names a device.
+    assert_eq!(owner.get("/api/machines").await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(phone.get("/api/machines").await.0, StatusCode::OK);
+    let (status, _) = app.json(Method::GET, "/api/machines", None).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Codes are not even looked at: strangers lock nobody out.
+    let mut stranger = Browser::new(&gate);
+    for code in ["000000", "111111", "222222", "333333", "444444", "555555"] {
+        let (status, refused) = stranger
+            .post("/api/auth/sign-in", json!({ "code": code, "device": "x" }))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(refused["code"], "passkey_only");
+    }
+    assert_eq!(app.auth.locked_until().await, None);
+    let (_, state) = stranger.get("/api/auth").await;
+    assert_eq!(state["state"], "sign_in");
+    assert_eq!(
+        (&state["code"], &state["passkey"]),
+        (&json!(false), &json!(true))
+    );
+    // Nor are they told the version.
+    assert_eq!(
+        stranger.get("/api/health").await.1,
+        json!({ "status": "ok" })
+    );
+    assert!(phone.get("/api/health").await.1["version"].is_string());
+
+    // The self-check asks for something behind the sign-in, and is refused.
+    let (status, check) = app.json(Method::POST, "/api/tunnel/check", None).await;
+    assert_eq!(status, StatusCode::OK, "{check}");
+    assert_eq!(
+        (&check["result"], &check["status"]),
+        (&json!("not_reached"), &json!(401))
+    );
+
+    // The only passkey that has worked stays, whatever others there are.
+    let (_, unused) = register(&app, &mut phone, "unused").await;
+    let remove = |id: i64| format!("/api/tunnel/passkeys/{id}/remove");
+    let body = |app: &TestApp| Some(json!({ "code": app.fresh_code() }));
+    let (status, _) = app.json(Method::POST, &remove(id), body(&app)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = app.json(Method::POST, &remove(unused), body(&app)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // Back to codes, from the LAN.
+    assert_eq!(set_access(&app, "totp").await.0, StatusCode::OK);
+    assert_eq!(stranger.get("/api/auth").await.1["code"], true);
+    let (status, _) = app.json(Method::POST, &remove(id), body(&app)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn at_another_address_codes_sign_in_again() {
+    let (gate, app, mut owner) = ready().await;
+    let (mut key, _) = register(&app, &mut owner, "phone").await;
+    let mut phone = Browser::new(&gate);
+    assert_eq!(phone.sign_in(&mut key).await.0, StatusCode::OK);
+    assert_eq!(set_access(&app, "passkey").await.0, StatusCode::OK);
+
+    let mut settings = app.db.tunnel_settings().await.unwrap().unwrap();
+    settings.subdomain = "elsewhere".into();
+    app.db.save_tunnel_settings(settings).await.unwrap();
+    let (_, view) = app.json(Method::GET, "/api/tunnel", None).await;
+    assert_eq!(view["access"], "totp");
+    assert_eq!(view["passkey_lapsed"], true);
+    assert_eq!(view["passkey_ready"], false);
+    assert_eq!(set_access(&app, "passkey").await.0, StatusCode::CONFLICT);
+    // Choosing codes settles it.
+    assert_eq!(set_access(&app, "totp").await.1["passkey_lapsed"], false);
 }

@@ -87,7 +87,7 @@ Each phase is its own pull request and leaves the gateway working and protected.
    revocation, limits on pending sign-ins.
    *Done when* tests cover replay, wrong origin, expiry, revocation with an open
    terminal, and a flood of sign-in attempts.
-3. **The mode, DBSC and the UI.** Settings → Tunnel gets the three modes, Settings → Security
+3. **The mode, DBSC and the UI** (done 2026-12-24, without DBSC). Settings → Tunnel gets the three modes, Settings → Security
    the tunnel's passkeys, and the sign-in page a passkey button.
    *Done when* the whole path works in a browser against a real intergate built from
    source, terminals and uploads included.
@@ -112,7 +112,7 @@ gantt
     section Build
     1 Try passgate, measure            :done, b1, after a1, 1d
     2 Passkeys and sessions, server    :done, b2, after b1, 1d
-    3 Mode, DBSC, UI                    :b3, after b2, 1d
+    3 Mode and UI                      :done, b3, after b2, 1d
     section Open up
     4 Release and checks on devices    :c1, after b3, 2d
     Subdomain made public              :milestone, c2, after c1, 0d
@@ -148,7 +148,7 @@ gantt
    without use.
 3. passgate gets an option for `SameSite=Strict` before phase 2, so invariant 5 keeps it.
 
-## To decide in phase 3
+## Still to decide
 
 - **DBSC and invariant 7.** Browsers may send DBSC's own requests without `Origin`, which
   that invariant refuses. Check with a real browser; if so, the two DBSC routes need an

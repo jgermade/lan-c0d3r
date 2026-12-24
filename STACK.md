@@ -334,10 +334,12 @@ each one needs tests.
      is printed with the setup link. It is also the way back in when the tunnel fails.
    - *Tunnel*: optional, set up from the web UI. The tunnel's SSH channels are served
      directly, without a local socket, so the server knows that a request came through
-     the tunnel without trusting any header. TOTP is required over the tunnel by
-     default; it can be turned off for the tunnel only, when the tunnel server protects
-     it (such as intergate with private access). A passkey registered on the tunnel's
-     own address also signs in there, instead of a code (approved 2026-12-24, M15).
+     the tunnel without trusting any header. Who gets in through it is one of three
+     modes (approved 2026-12-24, M15): `totp` (default), where a code signs in, or a
+     passkey registered on the tunnel's own address; `passkey`, where only such a
+     passkey does; and `off`, for a tunnel server that protects it (such as intergate
+     with private access). `passkey` can be turned on only once a passkey has signed in
+     at that address, and at another address it counts as `totp`, never as `off`.
 2. **First-run setup.** Until TOTP is enrolled, the server serves nothing but the setup
    page, and only to the browser that opens the single-use setup link printed by the
    installer. `lan-c0d3r setup-url` prints a new link and invalidates the previous
@@ -351,13 +353,15 @@ each one needs tests.
      request comes from `127.0.0.1`, and `X-Forwarded-For` can be forged. After 5
      failures, the lockout doubles with each further failure, up to 1 hour. Failures
      and lockouts are logged.
+   - In `passkey` mode the tunnel refuses codes to sign in before looking at them, so
+     strangers cannot cause a lockout, and it does not accept TOTP device cookies.
    - The secret is generated on the gateway and stored with mode `0600`.
    - Recovery: `lan-c0d3r totp reset` on the gateway removes the secret, every device
      and the tunnel's passkeys, and goes back to first-run setup.
    - The gateway has no real-time clock: the login page shows the server's time, so a
      clock that NTP has not set yet is easy to spot.
-4. **A fresh code for sensitive changes.** Tunnel settings, turning TOTP off for the
-   tunnel, resetting TOTP, revoking devices, and registering or removing a tunnel
+4. **A fresh code for sensitive changes.** Tunnel settings, changing who gets in
+   through the tunnel, resetting TOTP, revoking devices, and registering or removing a tunnel
    passkey need a code entered at that moment, not only a valid device cookie.
 5. **Device cookie.** A valid code sets a signed, `HttpOnly`, `Secure`,
    `SameSite=Strict` cookie that names a device record. Devices are listed in the UI and
@@ -370,11 +374,12 @@ each one needs tests.
      tunnel. It names a device record: neither is worth anything without the other.
      It ends after 10 minutes without a request (24 hours, once it is bound to the
      device with DBSC) and after 7 days in any case. Removing a passkey ends its
-     sessions. Failures do not count toward the TOTP lockout, and pending sign-ins are
+     sessions; in `passkey` mode the last one that has worked cannot be removed. Turning
+     that mode on ends the sessions made over the tunnel with a code. Failures do not count toward the TOTP lockout, and pending sign-ins are
      capped by dropping the oldest, so strangers can neither lock nor exhaust anything.
-6. **Tunnel self-check.** When TOTP is off for the tunnel, the gateway requests its own
-   public URL without cookies at startup and periodically. If the request reaches
-   lan-c0d3r, the tunnel is unprotected: the UI shows a persistent warning and the log
+6. **Tunnel self-check.** Unless the mode is `totp`, the gateway requests its own public
+   URL without cookies at startup and periodically. If the request reaches lan-c0d3r
+   (`off`), or gets past the sign-in (`passkey`), the tunnel is unprotected: the UI shows a persistent warning and the log
    records it. It warns; it does not block.
 7. **Origin check.** Every request other than `GET` or `HEAD`, and every WebSocket
    upgrade, is rejected unless `Origin` exactly matches a configured origin. Other

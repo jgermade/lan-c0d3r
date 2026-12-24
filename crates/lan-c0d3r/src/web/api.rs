@@ -143,7 +143,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/tunnel/discover", post(tunnel::discover))
         .route("/tunnel/scan", post(tunnel::scan))
-        .route("/tunnel/totp", post(tunnel::set_totp))
+        .route("/tunnel/access", post(tunnel::set_access))
         .route("/tunnel/retry", post(tunnel::retry))
         .route("/tunnel/check", post(tunnel::check))
         .route(
@@ -152,6 +152,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/tunnel/key/next/try", post(tunnel::try_next_key))
         .route("/tunnel/probe/{nonce}", get(tunnel::probe))
+        .route("/tunnel/guarded-probe/{nonce}", get(tunnel::probe))
         .route("/machines", get(list_machines).post(create_machine))
         .route(
             "/machines/{id}",
@@ -393,8 +394,18 @@ impl From<PathRejection> for ApiError {
 
 pub type ApiResult<T> = Result<T, ApiError>;
 
-async fn health() -> Json<Value> {
-    Json(json!({ "status": "ok", "version": env!("CARGO_PKG_VERSION") }))
+/// Strangers on the Internet are not told the version.
+async fn health(
+    State(state): State<AppState>,
+    Extension(caller): Extension<super::auth::Caller>,
+) -> Json<Value> {
+    let known = caller.via == crate::auth::Via::Lan
+        || caller.device.is_some()
+        || !state.auth.device_required(caller.via).await;
+    Json(match known {
+        true => json!({ "status": "ok", "version": env!("CARGO_PKG_VERSION") }),
+        false => json!({ "status": "ok" }),
+    })
 }
 
 async fn not_found() -> ApiError {

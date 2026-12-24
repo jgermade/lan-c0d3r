@@ -42,7 +42,10 @@
     title:origin ? "Remove passkey" : "Register passkey",
     message:origin ? "Removing the host terminal passkey requires your authenticator code and the registered passkey." : "Your passkey manager will use the gateway's hostname as the label. Keep a backup through your passkey provider.",
     button:origin ? "Verify and remove" : "Create passkey",
-    providerLabel:!origin,
+    field:origin ? null : {
+      label:"Passkey provider (optional)", placeholder:"Apple Passwords, 1Password, Google…",
+      hint:"The browser does not reliably disclose which password manager saved a passkey.",
+    },
     submit:(code,provider)=>submit(code,provider,removing)
     })
   }
@@ -52,7 +55,7 @@
 
 <section class="passkeys">
   <header class="passkey-heading">
-    <div><h2 class="settings-heading">Passkeys</h2><p>Require biometric verification, a PIN or a security key each time someone opens the host terminal.</p></div>
+    <div><h2 class="settings-heading">Host terminal passkey</h2><p>Require biometric verification, a PIN or a security key each time someone opens the host terminal.</p></div>
     <button :if="!loading && !error && !origin && !problem && signedIn" type="button" class="btn btn-primary" @click="ask">Register passkey</button>
   </header>
   <p :if="loading">Checking registration…</p>

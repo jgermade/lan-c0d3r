@@ -8,7 +8,8 @@
 //! - `POST /api/tunnel/passkeys/register {code}`, `.../register/finish {name,
 //!   credential}`: from a signed-in device, through the tunnel.
 //! - `POST /api/tunnel/passkeys/{id}/remove {code}`: from the LAN too, for a
-//!   phone that was lost. Whoever signed in with it is signed out.
+//!   phone that was lost. Whoever signed in with it is signed out. While only
+//!   passkeys sign in, not the last one that has worked.
 
 use std::sync::Arc;
 
@@ -27,7 +28,7 @@ use webauthn_rs::prelude::{PublicKeyCredential, RegisterPublicKeyCredential};
 use super::api::{ApiError, ApiResult, AppState};
 use super::auth::{Caller, CodeInput, clear_cookie, cookie, set_cookie};
 use super::passkeys::account_label;
-use crate::auth::{AuthError, COOKIE, device_name};
+use crate::auth::{AuthError, COOKIE, TunnelAccess, device_name};
 use crate::tunnel::passkeys::{self, MAX_PASSKEYS, OWNER};
 
 /// Ties a sign-in to the browser that asked for its challenge.
@@ -178,7 +179,7 @@ fn view(passkey: &passgate::PasskeyRecord) -> Value {
         "name": passkey.name,
         "created_at": passkey.created_at,
         // Null until it signs in for the first time.
-        "last_used_at": (passkey.last_used_at > 0).then_some(passkey.last_used_at),
+        "last_used_at": passkeys::signed_in(passkey).then_some(passkey.last_used_at),
     })
 }
 
@@ -221,11 +222,15 @@ async fn register(
         });
     }
     let passkeys = state.tunnel_passkeys.at(&origin).await.map_err(failed)?;
-    let owner = passkeys::owner(&account_label(&crate::net::hostname()));
-    let (options, ceremony) = passkeys
+    // The host terminal's passkey has the same address: the name tells them
+    // apart in the browser's list.
+    let label = format!("{} (tunnel)", account_label(&crate::net::hostname()));
+    let owner = passkeys::owner(&label);
+    let (mut options, ceremony) = passkeys
         .begin_passkey_register(&owner)
         .await
         .map_err(failed)?;
+    passkeys::discoverable(&mut options);
     *state.registration.0.lock().await = Some(Registering {
         device,
         origin,
@@ -282,6 +287,23 @@ async fn remove(
     let Path(id) = id?;
     let Json(input) = input?;
     let device = caller.device()?.id;
+    if let Some(settings) = state.db.tunnel_settings().await? {
+        let origin = settings.url();
+        let known = passkeys::list(&state.db, &origin).await.map_err(failed)?;
+        let others = || {
+            known
+                .iter()
+                .any(|passkey| passkey.id != id && passkeys::signed_in(passkey))
+        };
+        if state.auth.tunnel_access(&origin).await? == TunnelAccess::Passkey && !others() {
+            return Err(ApiError::Conflict {
+                message: "nothing else that has worked signs in through the tunnel: \
+                          let codes in again first, or use another passkey once"
+                    .into(),
+                field: None,
+            });
+        }
+    }
     state.auth.verify_code(&input.code).await?;
     // First what signs in with it, which is what makes it work.
     if !state.auth.forget_passkey(id).await? {

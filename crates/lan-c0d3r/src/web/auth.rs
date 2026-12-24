@@ -38,7 +38,7 @@ use super::api::{ApiError, ApiResult, AppState};
 use super::static_files::CACHE_NONE;
 use crate::auth::{
     Auth, AuthError, COOKIE, COOKIE_MAX_AGE, Device, Enrollment, PENDING_LIFETIME, SETUP_COOKIE,
-    Via,
+    TunnelAccess, Via,
 };
 use crate::machines::FieldError;
 use crate::totp;
@@ -52,6 +52,8 @@ pub struct Caller {
     pub device: Option<Device>,
     /// The tunnel's public origin, if it came through the tunnel.
     pub origin: Option<Arc<str>>,
+    /// Only a passkey signs in here, not a code.
+    pub passkey_only: bool,
 }
 
 impl Caller {
@@ -137,7 +139,16 @@ pub async fn middleware(State(gate): State<Gate>, mut request: Request, next: Ne
         Ok(found) => found.map_or((None, None), |(device, renewed)| (Some(device), renewed)),
         Err(error) => return refuse(error.into()),
     };
+    // Where only passkeys sign in, a device that did with a code is no one.
+    let passkey_only = match &gate.origin {
+        Some(origin) => match gate.auth.tunnel_access(origin).await {
+            Ok(access) => access == TunnelAccess::Passkey,
+            Err(error) => return refuse(error.into()),
+        },
+        None => false,
+    };
     if device.is_none()
+        && !passkey_only
         && let Some(value) = cookie(request.headers(), COOKIE)
     {
         device = match gate.auth.device(value).await {
@@ -148,7 +159,7 @@ pub async fn middleware(State(gate): State<Gate>, mut request: Request, next: Ne
     if device.is_none() && !public {
         // Before set-up, only the setup page, wherever TOTP applies or not
         // (invariant 2). After it, a device wherever TOTP applies.
-        let required = gate.auth.totp_required(gate.via).await;
+        let required = gate.auth.device_required(gate.via).await;
         match gate.auth.is_set_up().await {
             Ok(true) if !required => {}
             Ok(true) => return refuse(signed_out()),
@@ -160,6 +171,7 @@ pub async fn middleware(State(gate): State<Gate>, mut request: Request, next: Ne
         via: gate.via,
         device,
         origin: gate.origin,
+        passkey_only,
     });
     let mut response = next.run(request).await;
     // Unless the handler signed this browser in or out.
@@ -258,7 +270,7 @@ pub async fn state(
 ) -> ApiResult<Json<Value>> {
     let auth = &state.auth;
     let set_up = auth.is_set_up().await?;
-    let required = auth.totp_required(caller.via).await;
+    let required = auth.device_required(caller.via).await;
     let status = match (&caller.device, set_up) {
         (Some(_), _) => "signed_in",
         (None, false) => "setup",
@@ -281,12 +293,17 @@ pub async fn state(
     Ok(Json(json!({
         "state": status,
         "passkey": passkey,
+        // And a code, unless only passkeys do.
+        "code": !caller.passkey_only,
         "server_time": auth.now(),
         "via": caller.via,
         "totp_required": required,
         "device": caller.device,
         "enrolling": enrolling,
-        "locked_until": auth.locked_until().await,
+        "locked_until": match caller.passkey_only && caller.device.is_none() {
+            true => None,
+            false => auth.locked_until().await,
+        },
     })))
 }
 
@@ -405,6 +422,14 @@ pub async fn sign_in(
     input: Result<Json<SignInInput>, JsonRejection>,
 ) -> ApiResult<Response> {
     let input = body(input)?;
+    // Before the code is looked at: strangers cannot use up the attempts.
+    if caller.passkey_only {
+        return Err(ApiError::Coded {
+            status: StatusCode::FORBIDDEN,
+            code: "passkey_only",
+            message: "only a passkey signs in here; codes work on the LAN".into(),
+        });
+    }
     let signed_in = state
         .auth
         .sign_in(&input.code, &input.device, caller.via)

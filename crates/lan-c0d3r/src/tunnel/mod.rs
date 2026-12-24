@@ -10,7 +10,7 @@
 //! from the LAN, and the other way round.
 //!
 //! A supervisor task keeps the connection up, retrying with backoff, and
-//! publishes its state for the UI. While TOTP is off for the tunnel, a
+//! publishes its state for the UI. Unless codes sign in through the tunnel, a
 //! checker requests the tunnel's public address without cookies, at each
 //! connection and periodically, and warns when the request reaches
 //! lan-c0d3r (invariant 6).
@@ -32,7 +32,7 @@ use tokio::net::TcpStream;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
-use crate::auth::Auth;
+use crate::auth::{Auth, TunnelAccess};
 use crate::db::{Db, DbError, unix_now};
 use crate::keys::{fingerprint, random_hex};
 use crate::net;
@@ -46,7 +46,7 @@ const FIRST_RETRY: Duration = Duration::from_secs(1);
 const MAX_RETRY: Duration = Duration::from_secs(30);
 /// A connection that lasted this long starts the backoff over.
 const STABLE: Duration = Duration::from_secs(60);
-/// How often the self-check runs while TOTP is off for the tunnel.
+/// How often the self-check runs unless codes sign in through the tunnel.
 pub const CHECK_EVERY: Duration = Duration::from_secs(15 * 60);
 /// Visitor connections waiting to be served; more are refused.
 const MAX_WAITING: usize = 64;
@@ -400,18 +400,19 @@ impl Inner {
     }
 
     async fn run_check(&self) {
-        let Some(settings) = self
-            .running
-            .lock()
-            .await
-            .as_ref()
-            .map(|running| running.settings.clone())
-        else {
+        let Some(settings) = self.settings().await else {
             return;
+        };
+        // Strangers must not reach lan-c0d3r at all, or, where passkeys keep
+        // them out, nothing behind the sign-in.
+        let path = match self.auth.tunnel_access(&settings.url()).await {
+            Ok(TunnelAccess::Off) => "probe",
+            Ok(TunnelAccess::Passkey) => "guarded-probe",
+            Ok(TunnelAccess::Totp) | Err(_) => return self.clear_check(),
         };
         let nonce = random_hex(16);
         lock(&self.probes).insert(nonce.clone(), false);
-        let url = format!("{}/api/tunnel/probe/{nonce}", settings.url());
+        let url = format!("{}/api/tunnel/{path}/{nonce}", settings.url());
         let answer = self.https.probe(&url).await;
         let arrived = lock(&self.probes).remove(&nonce).unwrap_or(false);
         let result = match (arrived, answer) {
@@ -422,11 +423,14 @@ impl Inner {
         match &result {
             CheckResult::Exposed => tracing::warn!(
                 url = settings.url(),
-                "tunnel self-check: a request without a sign-in reached lan-c0d3r, and TOTP is \
-                 off for the tunnel: anyone with the address gets in"
+                "tunnel self-check: a request without a sign-in got in through the tunnel: \
+                 anyone with the address does"
             ),
             CheckResult::NotReached { status } => {
-                tracing::info!(status, "tunnel self-check: not reachable without a sign-in")
+                tracing::info!(
+                    status,
+                    "tunnel self-check: a request without a sign-in did not get in"
+                )
             }
             CheckResult::Failed { error } => tracing::warn!(%error, "tunnel self-check failed"),
             CheckResult::NotChecked => {}
@@ -435,6 +439,11 @@ impl Inner {
             result,
             at: Some(unix_now()),
         });
+    }
+
+    async fn settings(&self) -> Option<Settings> {
+        let running = self.running.lock().await;
+        running.as_ref().map(|running| running.settings.clone())
     }
 
     fn clear_check(&self) {
@@ -451,13 +460,12 @@ impl Inner {
     }
 }
 
-/// Runs the self-check while the tunnel is connected and TOTP is off for
-/// it: at each connection, every `CHECK_EVERY`, and when asked.
+/// Runs the self-check while the tunnel is connected, unless codes sign in: at each connection, every `CHECK_EVERY`, and when asked.
 async fn checker(inner: Arc<Inner>) {
     let mut status = inner.status.subscribe();
     loop {
         let connected = status.borrow_and_update().state == State::Connected;
-        if connected && !inner.auth.tunnel_totp().await {
+        if connected {
             inner.run_check().await;
         } else {
             inner.clear_check();
