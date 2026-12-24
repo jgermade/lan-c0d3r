@@ -71,8 +71,9 @@ export function follow(tabs: Tab[], route: Route): { tabs: Tab[]; active: Active
 }
 
 /**
- * Closes a tab. Prefer an already visible neighbor, then the tab to
- * its right, else the one to its left, or the machines page.
+ * Closes a tab. Prefer an already visible neighbor, then the same machine's
+ * next tab to the right, else its nearest to the left. After a machine's last
+ * tab, its details (the machines page), never another machine's session.
  */
 export function close(tabs: Tab[], key: string, active: Active, alongside: string[] = []): { tabs: Tab[]; active: Active } {
   const index = tabs.findIndex((tab) => tab.key === key)
@@ -81,7 +82,9 @@ export function close(tabs: Tab[], key: string, active: Active, alongside: strin
   if (active !== key) return { tabs: rest, active }
   const visible = alongside.find(other => other === HOST || other === MACHINES || rest.some(tab => tab.key === other))
   if (visible) return { tabs: rest, active: visible }
-  const next = rest[index] ?? rest[index - 1]
+  const { machine } = tabs[index]
+  const next = rest.slice(index).find(tab => tab.machine === machine)
+    ?? rest.slice(0, index).filter(tab => tab.machine === machine).at(-1)
   return { tabs: rest, active: next ? next.key : MACHINES }
 }
 
