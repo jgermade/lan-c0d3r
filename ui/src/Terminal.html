@@ -15,12 +15,17 @@
   const { MAX_PER_SESSION, clearDrops, dropStorage, loadDrops, recordDrop } = await import("./dropHistory")
   const { showToast } = await import("./toast")
   const { openScreen } = await import("./screen")
+  const KeyBar = await import("./KeyBar.html")
+  const { followKeyboard } = await import("./touchKeyboard")
 
   let state = { kind: "connecting", attempt: 1 }
   let loadError = ""
   let ready = false
   let screen = null
   let gone = false
+  // A phone's keyboard is open for this terminal, and its Ctrl is held.
+  let touchTyping = false
+  let ctrlHeld = false
 
   // The host shell is separately passkey-gated and sandboxed; this picker is
   // only for registered coding/PowerShell/tmux sessions.
@@ -166,15 +171,20 @@
 
   await $mounted()
 
+  const unfollow = followKeyboard($self(".screen"), (open) => {
+    touchTyping = open
+    if (!open) screen?.holdCtrl(false)
+  })
   $destroyed(() => {
     gone = true
+    unfollow()
     screen?.dispose()
   })
   const url = (cols, rows) => attachUrl(window.location, machine, direct ? null : session, cols, rows)
   openScreen($self(".screen"), url, (next) => {
     state = next
     $emit("state", next)
-  }, !ephemeral())
+  }, !ephemeral(), (held) => { ctrlHeld = held })
     .then((opened) => {
       screen = $raw(opened)
       if (gone) opened.dispose()
@@ -270,6 +280,7 @@
       <button :if="ready && canRetry(state)" type="button" @click="screen.retry()"> {{ ephemeral() ? "Open again" : "Attach again" }}</button>
     </div>
   </div>
+  <KeyBar :if="touchTyping && canPaste()" :held="ctrlHeld" @key="screen.press($event.detail)" @ctrl="screen.holdCtrl(!ctrlHeld)" />
 </div>
 
 <style scoped>

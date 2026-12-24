@@ -8,6 +8,7 @@ import { assertPasskey } from "./passkeys"
 import { copyText } from "./clipboard"
 import { binaryStringBytes, TerminalConnection, type TerminalState } from "./terminal"
 import { showToast } from "./toast"
+import { touchKeyBytes, withCtrl, type TouchKey } from "./touchKeys"
 
 export function terminalColumns(fitted: number, mobile: boolean): number {
   return mobile ? Math.max(80, fitted) : fitted
@@ -19,6 +20,10 @@ export interface Screen {
   focus(): void
   /** Paste literal text, without a newline or automatically submitting it. */
   paste(text: string): void
+  /** Sends a key of the bar above a phone's keyboard. */
+  press(key: TouchKey): void
+  /** Holds Ctrl for the next key; `onCtrl` says when it is let go. */
+  holdCtrl(on: boolean): void
   /** Closes the connection and removes the terminal. */
   dispose(): void
 }
@@ -28,6 +33,7 @@ export async function openScreen(
   url: (cols: number, rows: number) => string,
   onState: (state: TerminalState) => void,
   reconnect = true,
+  onCtrl: (held: boolean) => void = () => undefined,
 ): Promise<Screen> {
   const [{ Terminal }, { FitAddon }] = await Promise.all([
     import("@xterm/xterm"),
@@ -83,7 +89,19 @@ export async function openScreen(
       if (state.kind === "open") term.focus()
     },
   })
-  term.onData((data) => connection.send(data))
+  let ctrlHeld = false
+  const holdCtrl = (on: boolean) => {
+    if (on === ctrlHeld) return
+    ctrlHeld = on
+    onCtrl(on)
+  }
+  term.onData((data) => {
+    // xterm.js also answers the program's queries here, all starting with ESC:
+    // those are not the key Ctrl waits for.
+    if (!ctrlHeld || data.startsWith("\x1b")) return connection.send(data)
+    holdCtrl(false)
+    connection.send(withCtrl(data))
+  })
   term.onBinary((data) => connection.send(binaryStringBytes(data)))
   term.onResize(({ cols, rows }) => connection.resize(cols, rows))
 
@@ -102,6 +120,12 @@ export async function openScreen(
     machineStatus: (status) => connection.machineStatus(status),
     retry: () => connection.retry(),
     focus: () => term.focus(),
+    press: (key) => {
+      connection.send(touchKeyBytes(key, term.modes.applicationCursorKeysMode, ctrlHeld))
+      holdCtrl(false)
+      term.scrollToBottom()
+    },
+    holdCtrl,
     paste: (text) => { term.paste(text); term.focus() },
     dispose: () => {
       clearTimeout(settle)

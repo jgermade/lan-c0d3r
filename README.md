@@ -54,6 +54,13 @@ ordinary temp-directory cleanup policy; make a permanent copy yourself if
 needed. The separate passkey-gated local gateway shell does not support this
 feature yet.
 
+## Type from a phone
+
+While a phone's or tablet's on-screen keyboard is open for a terminal, a row
+above it offers Esc, Tab, arrows and common Ctrl combinations; swipe it for
+more. **Ctrl** holds for the next key, from the row or the keyboard. The page
+shrinks to the space left, so the prompt stays in sight.
+
 ## Local gateway terminal
 
 Select **Terminal** from **Host overview**. The Linux gateway needs no SSH
