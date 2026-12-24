@@ -6,6 +6,7 @@ import { parseCapabilities, parseProfile, type Machine, type TmuxSession } from 
 
 describe("routes", () => {
   it("opens the passkey settings directly", () => {
+    expect(parseRoute("#/appearance")).toEqual({ page: "appearance" })
     expect(parseRoute("#/security")).toEqual({ page: "security" })
   })
 

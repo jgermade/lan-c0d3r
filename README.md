@@ -38,8 +38,11 @@ optionally retrieve it over HTTPS.
 
 ## Share files with a session
 
-Drop files directly onto a connected tmux shell or agent terminal, or select
-files with the upload button in its header. Native Windows sessions can use
+Drop files anywhere on a connected tmux shell or agent session, or choose
+them with the button in the upload panel of its header. Text dropped on a
+session is pasted into the terminal without pressing Enter. The panel also
+lists the last files uploaded to that session from this browser (names, sizes
+and remote paths, kept in the browser's local storage until you clear them). Native Windows sessions can use
 the same control. lan-c0d3r uploads the bytes over the machine's verified SSH
 connection to a new private directory in that machine's OS temporary area;
 it never writes to the panel's current workspace or overwrites an existing

@@ -1368,3 +1368,12 @@ dialog.lc-modal[open]::backdrop {
   background-repeat: no-repeat;
 }
 
+/* ---------- Settings: the title of a group, over each section's own h2 ---------- */
+.settings-content h2.settings-heading {
+  margin: 0 0 0.375rem;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}

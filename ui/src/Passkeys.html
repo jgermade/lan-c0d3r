@@ -52,7 +52,7 @@
 
 <section class="passkeys">
   <header class="passkey-heading">
-    <div><h2>Passkeys</h2><p>Require biometric verification, a PIN or a security key each time someone opens the host terminal.</p></div>
+    <div><h2 class="settings-heading">Passkeys</h2><p>Require biometric verification, a PIN or a security key each time someone opens the host terminal.</p></div>
     <button :if="!loading && !error && !origin && !problem && signedIn" type="button" class="btn btn-primary" @click="ask">Register passkey</button>
   </header>
   <p :if="loading">Checking registration…</p>

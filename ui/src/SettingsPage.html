@@ -6,14 +6,13 @@
   const { isConnectionMessage } = await import("./api")
   const Updates = await import("./Updates.html")
   const Passkeys = await import("./Passkeys.html")
-  const ThemeIcon = await import("./ThemeIcon.html")
   const TunnelPage = await import("./TunnelPage.html")
-  const { SETTINGS_HREF, SECURITY_HREF, TUNNEL_HREF, UPDATES_HREF, INTEGRATIONS_HREF } = await import("./routes")
   const { showToast } = await import("./toast")
   const { isExposed } = await import("./tunnel")
 
   let tab = initialTab
   const sections = SETTINGS_SECTIONS
+  const THEMES = [{ id: "auto", label: "Auto" }, { id: "light", label: "Light" }, { id: "dark", label: "Dark" }]
   let step = null
   let stepBusy = false
   let stepProvider = ""
@@ -112,7 +111,7 @@
   const pickTab = async next => {
     if (stepBusy || next===tab) return
     if (step) await closeStep()
-    const href = next === "security" ? SECURITY_HREF : next === "integrations" ? INTEGRATIONS_HREF : next === "updates" ? UPDATES_HREF : next === "tunnel" ? TUNNEL_HREF : SETTINGS_HREF
+    const { href } = sections.find(section => section.id === next)
     if (window.location.hash !== href) window.location.hash = href
     tab=next
     await revealTab()
@@ -173,99 +172,113 @@
 <section class="settings-page">
   <header class="settings-head">
     <h1>Settings</h1>
-    <div class="tabs" role="tablist" aria-label="Settings sections" @keydown="tabKey">
+    <button type="button" class="close" aria-label="Close settings" title="Close settings" :disabled="stepBusy" @click="$emit('close')">
+      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" /></svg>
+    </button>
+  </header>
+  <div class="settings-body">
+    <div class="tabs" role="tablist" aria-label="Settings sections" aria-orientation="vertical" @keydown="tabKey">
       <button :each="section in sections" :key="section.id" type="button" role="tab" class="tab"
         :id="'settings-tab-'+section.id" :class.active="tab===section.id" :aria-selected="tab===section.id ? 'true' : 'false'"
         aria-controls="settings-panel" :tabindex="tab===section.id ? 0 : -1" :disabled="stepBusy"
         @click="pickTab(section.id)">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path :d="section.icon" /></svg>
         {{section.label}}
         <span :if="section.id==='tunnel' && isExposed(tunnel)" class="warn-dot" aria-label="(open to anyone)"></span>
       </button>
     </div>
-  </header>
   <div class="settings-room">
     <div class="settings-content" :inert="!!step" id="settings-panel" role="tabpanel" :aria-labelledby="'settings-tab-'+tab">
   <div :if="tab === 'general'" class="panel">
     <p :if="error && !isConnectionMessage(error)" class="notice error" role="alert">{{ error }}</p>
 
-    <div class="group mobile-theme">
-      <h2>Theme</h2>
-      <button type="button" class="btn" @click="$emit('cycle-theme')">
-        <ThemeIcon :theme />
-        {{ theme === "auto" ? "Auto" : theme === "light" ? "Light" : "Dark" }}
-      </button>
-    </div>
-
     <div class="group">
-      <h2>Terminal scroll</h2>
-      <p class="desc">
-        Choose how mouse wheel and trackpad scrolling work in new tmux sessions.
-      </p>
-
+      <h2 class="settings-heading">Terminal scroll</h2>
+      <p class="desc">How the mouse wheel and trackpad scroll in new tmux sessions. Existing sessions keep their current setting.</p>
       <div class="choices" role="radiogroup" aria-label="Terminal scroll mode">
-        <label class="choice" :class.selected="terminalScroll === 'tmux'">
-          <input
-            type="radio"
-            name="terminal_scroll"
-            value="tmux"
-            :checked="terminalScroll === 'tmux'"
-            :disabled="loading || saving || !loaded"
-            @change="setScroll('tmux')"
-          />
-          <div class="choice-body">
-            <strong>tmux (mouse) <span class="badge">Default</span></strong>
-            <span>
-              Scrolls tmux's real history (including output from before opening the tab) and copies selections to the
-              OS clipboard via OSC 52. Hold <kbd>Shift</kbd> (or <kbd>Option</kbd> on macOS) for native browser
-              selection.
-            </span>
-          </div>
+        <label class="choice" :class.selected="loaded && terminalScroll === 'tmux'">
+          <input type="radio" name="terminal_scroll" value="tmux" :checked="terminalScroll === 'tmux'"
+            :disabled="loading || saving || !loaded" @change="setScroll('tmux')" />
+          <span class="choice-title"><strong>tmux (mouse)</strong><span class="badge">{{ loaded && terminalScroll === "tmux" ? "In use" : "Default" }}</span></span>
+          <span class="choice-text">
+            Scrolls tmux's real history (including output from before opening the tab) and copies selections to the
+            OS clipboard via OSC 52. Hold <kbd>Shift</kbd> (or <kbd>Option</kbd> on macOS) for native browser
+            selection.
+          </span>
         </label>
-
-        <label class="choice" :class.selected="terminalScroll === 'xterm'">
-          <input
-            type="radio"
-            name="terminal_scroll"
-            value="xterm"
-            :checked="terminalScroll === 'xterm'"
-            :disabled="loading || saving || !loaded"
-            @change="setScroll('xterm')"
-          />
-          <div class="choice-body">
-            <strong>Browser (xterm.js)</strong>
-            <span>
-              Uses xterm.js's native scrollbar and regular text selection by setting <code>mouse off</code> and
-              disabling tmux's alternate screen (<code>smcup@:rmcup@</code>). Only keeps output seen while the tab is
-              open; full-screen TUIs may appear in the scrollback.
-            </span>
-          </div>
+        <label class="choice" :class.selected="loaded && terminalScroll === 'xterm'">
+          <input type="radio" name="terminal_scroll" value="xterm" :checked="terminalScroll === 'xterm'"
+            :disabled="loading || saving || !loaded" @change="setScroll('xterm')" />
+          <span class="choice-title"><strong>Browser (xterm.js)</strong><span :if="loaded && terminalScroll === 'xterm'" class="badge">In use</span></span>
+          <span class="choice-text">
+            Uses xterm.js's native scrollbar and regular text selection by setting <code>mouse off</code> and
+            disabling tmux's alternate screen (<code>smcup@:rmcup@</code>). Only keeps output seen while the tab is
+            open; full-screen TUIs may appear in the scrollback.
+          </span>
         </label>
       </div>
-      <p class="hint">Applies to newly created sessions. Existing sessions keep their current setting.</p>
     </div>
-    <div class="group spine-settings">
-      <h2>Session spines</h2>
+  </div>
+
+  <div :elseif="tab === 'appearance'" class="panel">
+    <div class="group">
+      <h2 class="settings-heading">Interface</h2>
+      <div class="setting-row">
+        <strong id="theme-label">Theme</strong>
+        <div class="segments" role="radiogroup" aria-labelledby="theme-label">
+          <label :each="option in THEMES" :key="option.id" class="segment" :class.selected="theme === option.id">
+            <input type="radio" name="theme" :value="option.id" :checked="theme === option.id" @change="$emit('theme', option.id)" />
+            {{ option.label }}
+          </label>
+        </div>
+      </div>
+      <p class="desc"><strong>Auto</strong> follows the system's light or dark, and changes with it. Terminals are always dark.</p>
+    </div>
+
+    <div class="group layout-settings">
+      <h2 class="settings-heading">Session spines</h2>
       <div class="choices" role="radiogroup" aria-label="Session spines">
         <label class="choice" :class.selected="!atEdges">
           <input type="radio" name="spines" value="adjacent" :checked="!atEdges" @change="setSpines(false)" />
-          <strong>Next to open sessions</strong>
+          <svg class="preview" viewBox="0 0 240 72" aria-hidden="true">
+            <rect class="spine" x="50" y="10" width="10" height="52" rx="2" /><rect class="spine" x="63" y="10" width="10" height="52" rx="2" />
+            <rect class="screen" x="76" y="10" width="88" height="52" rx="3" /><path class="lines" d="M84 22h42M84 31h28M84 40h52" />
+            <rect class="spine" x="167" y="10" width="10" height="52" rx="2" /><rect class="spine" x="180" y="10" width="10" height="52" rx="2" />
+          </svg>
+          <span class="choice-title"><strong>Next to open sessions</strong><span :if="!atEdges" class="badge">In use</span></span>
+          <span class="choice-text">The closed sessions stay beside the open ones, in the middle.</span>
         </label>
         <label class="choice" :class.selected="atEdges">
           <input type="radio" name="spines" value="edges" :checked="atEdges" @change="setSpines(true)" />
-          <strong>At the workspace edges</strong>
+          <svg class="preview" viewBox="0 0 240 72" aria-hidden="true">
+            <rect class="spine" x="10" y="10" width="10" height="52" rx="2" /><rect class="spine" x="23" y="10" width="10" height="52" rx="2" />
+            <rect class="screen" x="76" y="10" width="88" height="52" rx="3" /><path class="lines" d="M84 22h42M84 31h28M84 40h52" />
+            <rect class="spine" x="207" y="10" width="10" height="52" rx="2" /><rect class="spine" x="220" y="10" width="10" height="52" rx="2" />
+          </svg>
+          <span class="choice-title"><strong>At the workspace edges</strong><span :if="atEdges" class="badge">In use</span></span>
+          <span class="choice-text">The closed sessions go to the sides, away from the open ones.</span>
         </label>
       </div>
     </div>
-    <div class="group spine-settings">
-      <h2>Session animation</h2>
+
+    <div class="group layout-settings">
+      <h2 class="settings-heading">Session animation</h2>
       <div class="choices" role="radiogroup" aria-label="Session turn direction">
         <label class="choice" :class.selected="!alwaysRight">
           <input type="radio" name="turns" value="both" :checked="!alwaysRight" @change="setDirection(false)" />
-          <strong>Both directions</strong>
+          <svg class="preview" viewBox="0 0 240 72" aria-hidden="true">
+            <rect class="screen" x="76" y="10" width="88" height="52" rx="3" /><path class="arrow" d="M62 36H34m8-8-8 8 8 8M178 36h28m-8-8 8 8-8 8" />
+          </svg>
+          <span class="choice-title"><strong>Both directions</strong><span :if="!alwaysRight" class="badge">In use</span></span>
+          <span class="choice-text">Sessions turn left or right, depending on where they are.</span>
         </label>
         <label class="choice" :class.selected="alwaysRight">
           <input type="radio" name="turns" value="right" :checked="alwaysRight" @change="setDirection(true)" />
-          <strong>Always turn right</strong>
+          <svg class="preview" viewBox="0 0 240 72" aria-hidden="true">
+            <rect class="screen" x="76" y="10" width="88" height="52" rx="3" /><path class="arrow" d="M34 36h28m-8-8 8 8-8 8M178 36h28m-8-8 8 8-8 8" />
+          </svg>
+          <span class="choice-title"><strong>Always turn right</strong><span :if="alwaysRight" class="badge">In use</span></span>
+          <span class="choice-text">Every session turns the same way.</span>
         </label>
       </div>
     </div>
@@ -294,125 +307,71 @@
       <CodeForm :key="stepSequence" :skew :submit="submitStep" :cancel="closeStep" :button="step.button" :label="step.label || 'Code from your authenticator app'" />
     </SubModal>
   </div>
+  </div>
 </section>
 
 <style scoped>
-  .group.mobile-theme {
-    display: none;
-  }
-  @media (max-width: 52rem) {
-    .group.mobile-theme {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      margin-bottom: 1.25rem;
-    }
-  }
   .settings-page {display:flex;flex-direction:column;min-width:0;min-height:0;flex:1;overflow:hidden;}
-  /* Like Luu's TabModal: the title and tabs share the dark header;
-     the white body scrolls independently and remains the same size. */
-  .settings-head {position:relative;z-index:2;display:flex;align-items:center;gap:1rem;padding:0 1.25rem;background:var(--term-chrome);color:#fff;flex:none;min-width:0;}
-  .settings-head h1 {margin:0;font-size:1.0625rem;font-weight:650;letter-spacing:-.02em;flex:none;}
-  .tabs {display:flex;align-items:stretch;flex:1;min-width:0;gap:.25rem;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;}
-  .tabs::-webkit-scrollbar {display:none;}
-  .tab {flex:none;white-space:nowrap;display:inline-flex;align-items:center;gap:.375rem;height:3rem;padding:0 .875rem;border:0;border-bottom:2px solid transparent;background:transparent;color:#cbd5e1;font:inherit;font-size:.875rem;font-weight:500;cursor:pointer;transition:color .12s,border-color .12s;}
-  .tab:hover:not(:disabled),.tab.active {color:#fff;}
-  .tab.active {font-weight:600;border-bottom-color:#918bff;}
-  .tab:focus-visible {outline:2px solid #918bff;outline-offset:-3px;border-radius:var(--radius-sm);}
-  .settings-room {position:relative;flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column;}
-  .settings-content {padding:1.5rem;overflow:auto;min-height:0;flex:1;overscroll-behavior:contain;}
+  .settings-head {display:flex;align-items:center;justify-content:space-between;gap:1rem;height:3rem;padding:0 .75rem 0 1.25rem;background:var(--term-chrome);color:#fff;flex:none;}
+  .settings-head h1 {margin:0;font-size:1.0625rem;font-weight:650;letter-spacing:-.02em;}
+  .close {display:grid;place-items:center;width:2rem;height:2rem;padding:0;border:0;border-radius:var(--radius-sm);background:transparent;color:#cbd5e1;cursor:pointer;}
+  .close:hover:not(:disabled) {background:rgba(255,255,255,.12);color:#fff;}
+  .close:focus-visible {outline:2px solid #918bff;outline-offset:-2px;}
+  .close svg {width:1.125rem;height:1.125rem;}
+
+  /* The sections stay in place; only the content beside them scrolls. */
+  .settings-body {display:flex;flex:1;min-width:0;min-height:0;}
+  .tabs {display:flex;flex-direction:column;gap:.25rem;flex:none;width:13rem;padding:1rem .625rem;overflow-y:auto;background:var(--surface-subtle);border-right:1px solid var(--border);}
+  .tab {position:relative;display:flex;align-items:center;gap:.625rem;flex:none;padding:.5rem .75rem;border:1px solid transparent;border-radius:var(--radius-md);background:transparent;color:var(--ink-2);font:inherit;font-size:.9375rem;font-weight:500;text-align:left;white-space:nowrap;cursor:pointer;}
+  .tab svg {width:1.125rem;height:1.125rem;flex:none;}
+  .tab:hover:not(:disabled) {background:var(--surface-hover);}
+  .tab.active {border-color:var(--border-strong);color:var(--ink);font-weight:600;}
+  .tab.active::before {content:"";position:absolute;left:-.4375rem;top:.125rem;bottom:.125rem;width:2px;border-radius:1px;background:var(--accent);}
+  .tab:focus-visible {outline:2px solid var(--accent);outline-offset:1px;}
+  .warn-dot {width:.4375rem;height:.4375rem;border-radius:50%;background:#ef4444;}
+  .settings-room {position:relative;flex:1;min-width:0;min-height:0;overflow:hidden;display:flex;flex-direction:column;}
+  .settings-content {padding:1.5rem 1.75rem;overflow:auto;min-height:0;flex:1;overscroll-behavior:contain;}
+  @media (max-width:52rem) {
+    .settings-body {flex-direction:column;}
+    .tabs {flex-direction:row;width:auto;padding:.5rem .75rem;overflow:auto hidden;scrollbar-width:none;border-right:0;border-bottom:1px solid var(--border);}
+    .tabs::-webkit-scrollbar {display:none;}
+    .tab {padding:.375rem .625rem;font-size:.875rem;}
+    .tab.active::before {display:none;}
+    .settings-content {padding:1rem;}
+  }
+
   .step-message {margin:0 0 1rem;font-size:.875rem;line-height:1.5;color:var(--ink-2);overflow-wrap:anywhere;white-space:pre-line;}
   .step-provider {display:grid;gap:.25rem;font-size:.8125rem;margin-bottom:1rem;}
   .step-provider small {color:var(--ink-3);font-size:.75rem;}
-  @media(max-width:35rem) { .settings-head {flex-direction:column;align-items:stretch;gap:0;padding:0 .75rem;} .settings-head h1 {padding:.85rem .25rem .25rem;} .tabs {flex:none;width:100%;} .tab {padding:0 .65rem;height:2.6rem;} .settings-content {padding:1rem;} }
-  .warn-dot {
-    width: 0.4375rem;
-    height: 0.4375rem;
-    border-radius: 50%;
-    background: #ef4444;
-  }
-  .group {
-    display: grid;
-    gap: 0.75rem;
-    max-width: 40rem;
-  }
-  .group h2 {
-    margin: 0;
-    font-size: 1rem;
-    font-weight: 600;
-    color: var(--ink);
-  }
-  .spine-settings { margin-top: 1.5rem; font-size: .875rem; }
-  @media (max-width: 52rem) {
-    .group.spine-settings { display: none; }
-  }
-  .desc {
-    margin: 0;
-    font-size: 0.875rem;
-    color: var(--ink-2);
-  }
-  .choices {
-    display: grid;
-    gap: 0.625rem;
-  }
-  .choice {
-    display: flex;
-    align-items: flex-start;
-    gap: 0.75rem;
-    padding: 0.875rem 1rem;
-    border: 1px solid var(--border-strong);
-    border-radius: var(--radius-md);
-    background: var(--surface-subtle);
-    cursor: pointer;
-    transition: border-color 0.14s ease, background-color 0.14s ease;
-  }
-  .choice:hover {
-    border-color: var(--indigo);
-  }
-  .choice.selected {
-    border-color: var(--indigo);
-    background: color-mix(in srgb, var(--indigo) 10%, var(--surface-subtle));
-  }
-  .choice input {
-    margin-top: 0.2rem;
-    accent-color: var(--indigo);
-    cursor: pointer;
-    flex: none;
-  }
-  .choice-body {
-    display: grid;
-    gap: 0.25rem;
-    font-size: 0.8125rem;
-    line-height: 1.5;
-    color: var(--ink-2);
-  }
-  .choice-body strong {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.5rem;
-    font-size: 0.875rem;
-    color: var(--ink);
-  }
-  .badge {
-    font-size: 0.6875rem;
-    font-weight: 600;
-    padding: 0.0625rem 0.375rem;
-    border-radius: 999px;
-    background: color-mix(in srgb, var(--indigo) 16%, transparent);
-    color: var(--indigo);
-  }
-  .choice-body code,
-  .choice-body kbd {
-    font-family: var(--font-mono);
-    font-size: 0.75rem;
-    padding: 0.0625rem 0.25rem;
-    border-radius: 0.25rem;
-    background: var(--surface);
-    border: 1px solid var(--border);
-  }
-  .hint {
-    margin: 0;
-    font-size: 0.75rem;
-    color: var(--ink-3);
-  }
+
+  .group {display:grid;gap:.75rem;max-width:62rem;}
+  .group + .group {margin-top:2rem;}
+  /* On narrow screens there are no spines and nothing turns. */
+  @media (max-width:52rem) { .layout-settings {display:none;} }
+  .desc {margin:0;font-size:.875rem;line-height:1.5;color:var(--ink-3);}
+  .desc strong {color:var(--ink);}
+  .setting-row {display:flex;align-items:center;gap:1rem;}
+
+  /* The inputs are only hidden from sight: keyboard and screen readers use them. */
+  .segment input, .choice input {position:absolute;opacity:0;width:1px;height:1px;margin:0;pointer-events:none;}
+  .segments {display:inline-flex;padding:1px;border:1px solid var(--border);border-radius:var(--radius-md);background:var(--surface-subtle);}
+  .segment {position:relative;padding:.25rem .8125rem;border:1px solid transparent;border-radius:calc(var(--radius-md) - 2px);color:var(--ink-3);font-size:.875rem;font-weight:500;cursor:pointer;}
+  .segment:hover {color:var(--ink);}
+  .segment.selected {border-color:var(--border);background:var(--surface);color:var(--ink);font-weight:600;}
+  .segment:has(:focus-visible), .choice:has(:focus-visible) {outline:2px solid var(--accent);outline-offset:2px;}
+
+  .choices {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(18rem,100%),1fr));gap:1rem;}
+  .choice {position:relative;display:flex;flex-direction:column;gap:.5rem;padding:1rem;border:1px solid var(--border);border-radius:var(--radius-lg);background:var(--surface-subtle);box-shadow:0 0 0 1px transparent;cursor:pointer;transition:border-color .14s ease,background-color .14s ease;}
+  .choice:hover {border-color:var(--border-strong);}
+  .choice.selected {border-color:var(--accent);box-shadow:0 0 0 1px var(--accent);background:color-mix(in srgb,var(--accent) 10%,var(--surface));}
+  .choice-title {display:flex;align-items:center;justify-content:space-between;gap:.5rem;min-height:1.5rem;font-size:.9375rem;color:var(--ink);}
+  .choice-text {font-size:.8125rem;line-height:1.5;color:var(--ink-3);}
+  .badge {flex:none;font-size:.75rem;font-weight:600;padding:.0625rem .5rem;border:1px solid var(--border);border-radius:999px;color:var(--ink-3);}
+  .selected .badge {border-color:color-mix(in srgb,var(--accent) 45%,transparent);background:var(--accent-soft);color:var(--accent-ink);}
+  .choice-text code, .choice-text kbd {font-family:var(--font-mono);font-size:.75rem;padding:.0625rem .25rem;border-radius:.25rem;background:var(--surface);border:1px solid var(--border);}
+  .preview {display:block;width:100%;height:auto;border:1px solid var(--border);border-radius:var(--radius-md);background:var(--bg);}
+  .preview .spine {fill:var(--surface);stroke:var(--border-strong);}
+  .preview .screen {fill:var(--term-bg);stroke:var(--border);}
+  .preview .lines {stroke:#64748b;stroke-width:3;stroke-linecap:round;}
+  .preview .arrow {fill:none;stroke:var(--accent);stroke-width:3;stroke-linecap:round;stroke-linejoin:round;}
 </style>

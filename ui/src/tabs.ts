@@ -23,6 +23,7 @@ export const MACHINES: Active = "machines"
 export const PROFILES: Active = "profiles"
 export const DEVICES: Active = "devices"
 export const SETTINGS: Active = "settings"
+export const APPEARANCE: Active = "appearance"
 export const TUNNEL: Active = "tunnel"
 export const SECURITY: Active = "security"
 export const INTEGRATIONS: Active = "integrations"
@@ -30,7 +31,7 @@ export const UPDATES: Active = "updates"
 
 /** A page (machines, profiles, devices, settings or tunnel), not a terminal, is in front. */
 export function isPage(active: Active): boolean {
-  return active === HOST || active === MACHINES || active === PROFILES || active === DEVICES || active === SETTINGS || active === TUNNEL || active === SECURITY || active === UPDATES || active === INTEGRATIONS
+  return active === HOST || active === MACHINES || active === PROFILES || active === DEVICES || active === SETTINGS || active === APPEARANCE || active === TUNNEL || active === SECURITY || active === UPDATES || active === INTEGRATIONS
 }
 const STORAGE_KEY = "lan-c0d3r.tabs"
 
@@ -49,6 +50,7 @@ export function follow(tabs: Tab[], route: Route): { tabs: Tab[]; active: Active
   if (route.page === "profiles") return { tabs, active: PROFILES }
   if (route.page === "devices") return { tabs, active: DEVICES }
   if (route.page === "settings") return { tabs, active: SETTINGS }
+  if (route.page === "appearance") return { tabs, active: APPEARANCE }
   if (route.page === "tunnel") return { tabs, active: TUNNEL }
   if (route.page === "security") return { tabs, active: SECURITY }
   if (route.page === "integrations") return { tabs, active: INTEGRATIONS }

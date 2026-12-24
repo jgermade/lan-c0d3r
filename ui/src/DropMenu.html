@@ -1,0 +1,145 @@
+<script :setup="{ machine, session, machineName = '', records = [], canDrop = false, canInsert = false, uploading = false, done = 0, total = 0, error = '' }">
+  // The upload button in a terminal's header and its floating panel: a button
+  // to choose files, and the files already uploaded to this session. The
+  // terminal owns the uploads and takes the drops, over this panel as well;
+  // this only emits `files`, `insert` and `clear`.
+  const { ago } = await import("./machines")
+  const { copyText } = await import("./clipboard")
+  const { fileSize } = await import("./dropFiles")
+  const { showToast } = await import("./toast")
+
+  const popId = `drop-pop-${machine}-${session}`
+  const anchor = `--drop-trigger-${machine}-${session}`
+  let now = Date.now() / 1000
+
+  const onToggle = (event) => {
+    if (event.newState === "open") now = Date.now() / 1000
+  }
+  // $self only exists in this script: in a template expression it fails silently.
+  const pick = () => $self(".drop-picker").click()
+  const picked = (event) => {
+    const files = Array.from(event.target.files ?? [])
+    event.target.value = ""
+    if (files.length) $emit("files", files)
+  }
+
+  const copy = async (path) => {
+    if (await copyText(path)) showToast("Path copied.")
+    else showToast("Could not copy. Select the path and copy it manually.", { tone: "error" })
+  }
+  const insert = (path) => {
+    $self(".lc-popover").hidePopover()
+    $emit("insert", path)
+  }
+</script>
+
+<div class="drop-menu">
+  <button type="button" class="toggle" :style="`anchor-name: ${anchor}`" :popovertarget="popId"
+    aria-label="Upload files to session" title="Upload files to this session">
+    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M10 13V3m-4 4 4-4 4 4M3 11v5a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5" />
+    </svg>
+  </button>
+
+  <div :id="popId" class="lc-popover drop-pop" popover="auto" aria-label="Upload files" :style="`position-anchor: ${anchor}`" @toggle="onToggle">
+    <input class="drop-picker" type="file" multiple hidden @change="picked" />
+    <button type="button" class="upload" :disabled="!canDrop" @click="pick()">
+      <span role="status">{{ uploading ? `Uploading ${done + 1} of ${total}…` : "Upload files" }}</span>
+    </button>
+    <p class="muted">{{ canDrop || uploading ? "Or drop them anywhere on the session." : "Connect to the session to upload files." }}</p>
+    <p :if="error" class="bad" role="alert">{{ error }}</p>
+
+    <div class="top">
+      <span>Uploaded files</span>
+      <button :if="records.length" type="button" class="clear" title="Forget this list. The files stay on the machine." @click="$emit('clear')">Clear history</button>
+    </div>
+    <p :if="!records.length" class="muted">Nothing uploaded to this session from this browser yet.</p>
+    <ul :else>
+      <li :each="record in records" :key="record.path">
+        <div class="row">
+          <strong :title="record.name">{{ record.name }}</strong>
+          <span class="meta">{{ fileSize(record.size) }} · {{ ago(record.at, now) }}</span>
+        </div>
+        <div class="row">
+          <code :title="record.path">{{ record.path }}</code>
+          <button type="button" class="action" @click="copy(record.path)">Copy path</button>
+          <button type="button" class="action" :disabled="!canInsert" title="Insert the quoted path without pressing Enter" @click="insert(record.path)">Insert</button>
+        </div>
+      </li>
+    </ul>
+  </div>
+</div>
+
+<style scoped>
+  .drop-menu { flex: none; }
+  .toggle {
+    display: grid;
+    place-items: center;
+    width: 1.75rem;
+    height: 1.75rem;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: #94a3b8;
+    cursor: pointer;
+    transition: background-color 0.12s ease, color 0.12s ease;
+  }
+  .toggle:hover { background: rgba(255, 255, 255, 0.1); color: #f1f5f9; }
+  /* Open: the same look as the header's active width button. */
+  .drop-menu:has(.drop-pop:popover-open) .toggle {
+    background: rgba(99, 102, 241, 0.22);
+    border-color: rgba(129, 140, 248, 0.45);
+    color: #c7d2fe;
+  }
+  .toggle svg { width: 0.9375rem; height: 0.9375rem; }
+  .upload {
+    width: 100%;
+    padding: 0.5rem 0.75rem;
+    border: 1px solid #f1f5f9;
+    border-radius: var(--radius-sm);
+    background: #f1f5f9;
+    color: #0b0e14;
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .upload:hover:not(:disabled) { background: #fff; }
+  .upload:disabled { opacity: 0.55; cursor: not-allowed; }
+  .top { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; margin-top: 0.875rem; color: #94a3b8; }
+  .clear {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: #93c5fd;
+    font: inherit;
+    font-size: 0.75rem;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: pointer;
+  }
+  ul { list-style: none; margin: 0.5rem 0 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.5rem; }
+  li { padding: 0.5rem 0.625rem; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: var(--radius-md); background: #0b0e14; }
+  .row { display: flex; align-items: center; gap: 0.375rem; }
+  .row + .row { margin-top: 0.25rem; }
+  .row strong, code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row strong { font-weight: 600; }
+  .meta { flex: none; color: #94a3b8; font-size: 0.75rem; }
+  code { color: #94a3b8; font-size: 0.75rem; user-select: text; }
+  p { margin: 0.5rem 0 0; overflow-wrap: anywhere; }
+  .muted { color: #94a3b8; }
+  .bad { color: #fca5a5; }
+  .action {
+    flex: none;
+    padding: 0.1875rem 0.5rem;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: var(--radius-sm);
+    background: rgba(255, 255, 255, 0.06);
+    color: #f1f5f9;
+    font: inherit;
+    font-size: 0.75rem;
+    cursor: pointer;
+  }
+  .action:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); }
+  .action:disabled { opacity: 0.45; cursor: not-allowed; }
+</style>

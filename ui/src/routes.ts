@@ -10,6 +10,7 @@ export type Route =
   | { page: "profiles" }
   | { page: "devices" }
   | { page: "settings" }
+  | { page: "appearance" }
   | { page: "tunnel" }
   | { page: "security" }
   | { page: "updates" }
@@ -21,6 +22,7 @@ export type Route =
 export const PROFILES_HREF = "#/profiles"
 export const DEVICES_HREF = "#/devices"
 export const SETTINGS_HREF = "#/settings"
+export const APPEARANCE_HREF = "#/appearance"
 export const TUNNEL_HREF = "#/tunnel"
 export const SECURITY_HREF = "#/security"
 export const INTEGRATIONS_HREF = "#/integrations"
@@ -38,6 +40,7 @@ export function parseRoute(hash: string): Route {
   if (hash === PROFILES_HREF) return { page: "profiles" }
   if (hash === DEVICES_HREF) return { page: "devices" }
   if (hash === SETTINGS_HREF) return { page: "settings" }
+  if (hash === APPEARANCE_HREF) return { page: "appearance" }
   if (hash === TUNNEL_HREF) return { page: "tunnel" }
   if (hash === SECURITY_HREF) return { page: "security" }
   if (hash === INTEGRATIONS_HREF) return { page: "integrations" }
