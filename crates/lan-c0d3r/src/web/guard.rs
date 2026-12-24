@@ -88,6 +88,11 @@ impl AccessPolicy {
         self.via
     }
 
+    /// The tunnel's public origin: where its passkeys work.
+    pub fn tunnel_origin(&self) -> Option<Arc<str>> {
+        (self.via == Via::Tunnel).then(|| format!("{}://{}", self.scheme, self.names[0]).into())
+    }
+
     /// Whether `host` (a Host header value) names this server.
     fn allows_host(&self, host: &str) -> bool {
         let Some(name) = host_name(host) else {

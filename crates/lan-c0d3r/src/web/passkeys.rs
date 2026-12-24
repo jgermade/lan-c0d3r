@@ -198,18 +198,23 @@ struct RegistrationFinish {
     attachment: Option<String>,
 }
 
-fn start_registration(
-    rp: &Webauthn,
-    id: Uuid,
-    hostname: &str,
-) -> ApiResult<(CreationChallengeResponse, PasskeyRegistration)> {
-    // The label comes from the gateway, never the browser's LAN or tunnel origin.
+/// What password managers call the account. It comes from the gateway, never
+/// the browser's LAN or tunnel origin.
+pub(super) fn account_label(hostname: &str) -> String {
     let hostname = if crate::net::is_dns_name(hostname) {
         hostname
     } else {
         "lan-c0d3r"
     };
-    let label = format!("c0d3r:{hostname}");
+    format!("c0d3r:{hostname}")
+}
+
+fn start_registration(
+    rp: &Webauthn,
+    id: Uuid,
+    hostname: &str,
+) -> ApiResult<(CreationChallengeResponse, PasskeyRegistration)> {
+    let label = account_label(hostname);
     rp.start_passkey_registration(id, &label, &label, None)
         .map_err(|_| denied())
 }

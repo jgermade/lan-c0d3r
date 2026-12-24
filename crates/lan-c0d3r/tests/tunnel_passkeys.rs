@@ -1,0 +1,448 @@
+//! Passkey sign-in over the tunnel, through a fake intergate: registering,
+//! signing in, the session as a device, and what ends it (STACK.md, security
+//! invariants 3 to 5).
+
+#[path = "common/authenticator.rs"]
+mod authenticator;
+mod common;
+
+use std::time::Duration;
+
+use authenticator::{Authenticator, VERIFIED};
+use common::gate::{self, FakeGate, PUBLIC_HOST, PUBLIC_URL, SUBDOMAIN, eventually};
+use common::{TestApp, read_json};
+use lan_c0d3r::auth::{Auth, Clock};
+use lan_c0d3r::tunnel::passkeys::COOKIE;
+use reqwest::{Client, Method, StatusCode, header};
+use serde_json::{Value, json};
+use tokio::task::block_in_place;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::{self, http::HeaderValue};
+
+const CEREMONY: &str = "__Host-lan-c0d3r-passkey";
+
+/// A browser on the Internet, with the cookies it was given.
+struct Browser {
+    client: Client,
+    cookies: Vec<(String, String)>,
+}
+
+impl Browser {
+    fn new(gate: &FakeGate) -> Self {
+        Browser {
+            client: gate.visitor(None),
+            cookies: Vec::new(),
+        }
+    }
+
+    fn with(gate: &FakeGate, name: &str, value: &str) -> Self {
+        let mut browser = Browser::new(gate);
+        browser.cookies.push((name.into(), value.into()));
+        browser
+    }
+
+    fn cookie(&self, name: &str) -> Option<&str> {
+        self.cookies
+            .iter()
+            .find(|(known, _)| known == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn header(&self) -> String {
+        let pairs: Vec<_> = self
+            .cookies
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect();
+        pairs.join("; ")
+    }
+
+    /// The answer, and the raw `Set-Cookie`s, which it follows.
+    async fn send(
+        &mut self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value, Vec<String>) {
+        let mut request = self
+            .client
+            .request(method, format!("{PUBLIC_URL}{path}"))
+            .header(header::ORIGIN, PUBLIC_URL)
+            .header(header::COOKIE, self.header());
+        if let Some(body) = body {
+            request = request
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(body.to_string());
+        }
+        let response = request.send().await.unwrap();
+        let set: Vec<String> = response
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|value| value.to_str().unwrap().to_string())
+            .collect();
+        for cookie in &set {
+            let (name, value) = cookie.split(';').next().unwrap().split_once('=').unwrap();
+            self.cookies.retain(|(known, _)| known != name);
+            if !value.is_empty() {
+                self.cookies.push((name.into(), value.into()));
+            }
+        }
+        let status = response.status();
+        let text = response.text().await.unwrap();
+        (
+            status,
+            serde_json::from_str(&text).unwrap_or(Value::Null),
+            set,
+        )
+    }
+
+    async fn get(&mut self, path: &str) -> (StatusCode, Value) {
+        let (status, body, _) = self.send(Method::GET, path, None).await;
+        (status, body)
+    }
+
+    async fn post(&mut self, path: &str, body: Value) -> (StatusCode, Value) {
+        let (status, body, _) = self.send(Method::POST, path, Some(body)).await;
+        (status, body)
+    }
+
+    async fn sign_in(&mut self, key: &mut Authenticator) -> (StatusCode, Value) {
+        let (status, options) = self.post("/api/auth/passkey/options", json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{options}");
+        let credential = key.get(&options, PUBLIC_URL, VERIFIED);
+        self.post(
+            "/api/auth/passkey/sign-in",
+            json!({ "device": "phone", "credential": credential }),
+        )
+        .await
+    }
+}
+
+/// The tunnel up and public, and the browser that set lan-c0d3r up.
+async fn ready() -> (FakeGate, TestApp, Browser) {
+    let gate = FakeGate::start().await;
+    let app = common::start_with(Some(gate.https())).await;
+    let (_, view) = app.json(Method::GET, "/api/tunnel", None).await;
+    let key = view["key"]["public"].as_str().unwrap().to_string();
+    gate.authorize(&key);
+    let (status, body) = app
+        .json(
+            Method::PUT,
+            "/api/tunnel",
+            Some(json!({
+                "kind": "intergate",
+                "dashboard": gate::DOMAIN,
+                "subdomain": SUBDOMAIN,
+                "code": app.fresh_code(),
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    gate.wait_forward(SUBDOMAIN, &key).await;
+    gate.set_public(true);
+    let owner = Browser::with(
+        &gate,
+        lan_c0d3r::auth::COOKIE,
+        app.cookie.as_deref().unwrap(),
+    );
+    (gate, app, owner)
+}
+
+async fn register(app: &TestApp, owner: &mut Browser, name: &str) -> (Authenticator, i64) {
+    let mut key = Authenticator::new();
+    let (status, options) = owner
+        .post(
+            "/api/tunnel/passkeys/register",
+            json!({ "code": app.fresh_code() }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{options}");
+    let credential = key.create(&options, PUBLIC_URL);
+    let (status, made) = owner
+        .post(
+            "/api/tunnel/passkeys/register/finish",
+            json!({ "name": name, "credential": credential }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    assert_eq!(made["name"], name);
+    assert_eq!(made["last_used_at"], Value::Null);
+    (key, made["id"].as_i64().unwrap())
+}
+
+#[tokio::test]
+async fn a_passkey_signs_a_browser_in_as_a_device() {
+    let (gate, app, mut owner) = ready().await;
+    let mut phone = Browser::new(&gate);
+
+    // Nothing to sign in with yet.
+    assert_eq!(phone.get("/api/auth").await.1["passkey"], false);
+    let (status, _) = phone.post("/api/auth/passkey/options", json!({})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (mut key, id) = register(&app, &mut owner, "my phone").await;
+    let (_, state) = phone.get("/api/auth").await;
+    assert_eq!(
+        (&state["passkey"], &state["state"]),
+        (&json!(true), &json!("sign_in"))
+    );
+
+    let (status, signed_in) = phone.sign_in(&mut key).await;
+    assert_eq!(status, StatusCode::OK, "{signed_in}");
+    assert_eq!(signed_in["device"]["passkey"], true);
+    assert_eq!(signed_in["device"]["via"], "tunnel");
+    assert!(phone.cookie(COOKIE).is_some() && phone.cookie(CEREMONY).is_none());
+    let (status, _) = phone.get("/api/machines").await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, devices) = phone.get("/api/devices").await;
+    assert_eq!(devices["current"], signed_in["device"]["id"]);
+    assert_eq!(devices["devices"].as_array().unwrap().len(), 2);
+    let (_, passkeys) = phone.get("/api/tunnel/passkeys").await;
+    assert_eq!(passkeys["passkeys"][0]["id"], id);
+    assert!(passkeys["passkeys"][0]["last_used_at"].is_i64());
+    assert_eq!(passkeys["origin"], PUBLIC_URL);
+
+    // Its cookie means nothing on the LAN.
+    let lan = common::anonymous_client()
+        .get(app.url("/api/machines"))
+        .header(header::COOKIE, phone.header());
+    assert_eq!(read_json(lan).await.0, StatusCode::UNAUTHORIZED);
+
+    // Signing in again replaces the device; signing out ends the session.
+    let old = phone.header();
+    assert_eq!(phone.sign_in(&mut key).await.0, StatusCode::OK);
+    let (_, devices) = phone.get("/api/devices").await;
+    assert_eq!(devices["devices"].as_array().unwrap().len(), 2);
+    let mut stolen = Browser::new(&gate);
+    let (name, value) = old.split_once('=').unwrap();
+    stolen.cookies.push((name.into(), value.into()));
+    assert_eq!(
+        stolen.get("/api/machines").await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let kept = phone.cookie(COOKIE).unwrap().to_string();
+    let (status, _) = phone.post("/api/auth/sign-out", json!({})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(phone.cookie(COOKIE).is_none());
+    let mut stolen = Browser::with(&gate, COOKIE, &kept);
+    assert_eq!(
+        stolen.get("/api/machines").await.0,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn cookies_are_strict_and_a_session_lasts_while_it_is_used() {
+    let (gate, app, mut owner) = ready().await;
+    let (mut key, _) = register(&app, &mut owner, "phone").await;
+    let mut phone = Browser::new(&gate);
+    let (_, options, set) = phone
+        .send(Method::POST, "/api/auth/passkey/options", Some(json!({})))
+        .await;
+    let credential = key.get(&options, PUBLIC_URL, VERIFIED);
+    let (status, _, mut all) = phone
+        .send(
+            Method::POST,
+            "/api/auth/passkey/sign-in",
+            Some(json!({ "device": "phone", "credential": credential })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    all.extend(set);
+    for cookie in &all {
+        for part in ["__Host-", "Path=/", "Secure", "HttpOnly", "SameSite=Strict"] {
+            assert!(cookie.contains(part), "{part}: {cookie}");
+        }
+    }
+
+    // In use, it slides; a request with no answer of its own renews it.
+    app.auth.clock().advance(6 * 60);
+    let (_, _, set) = phone.send(Method::GET, "/api/health", None).await;
+    assert!(
+        set.iter()
+            .any(|cookie| cookie.starts_with(COOKIE) && cookie.contains("SameSite=Strict")),
+        "{set:?}"
+    );
+    app.auth.clock().advance(6 * 60);
+    assert_eq!(phone.get("/api/machines").await.0, StatusCode::OK);
+
+    // Unused, a browser without device-bound sessions is out in ten minutes.
+    app.auth.clock().advance(11 * 60);
+    assert_eq!(phone.get("/api/machines").await.0, StatusCode::UNAUTHORIZED);
+    let devices = app.auth.devices().await.unwrap();
+    assert!(devices.iter().all(|device| !device.passkey), "{devices:?}");
+}
+
+#[tokio::test]
+async fn refused_sign_ins() {
+    let (gate, app, mut owner) = ready().await;
+    let (mut key, _) = register(&app, &mut owner, "phone").await;
+    let mut phone = Browser::new(&gate);
+    let begin = |body: &Value, key: &mut Authenticator, origin: &str, flags| json!({ "device": "x", "credential": key.get(body, origin, flags) });
+
+    // Another origin's page, no verification of the user, an unknown key.
+    let mut stranger = Authenticator::new();
+    let (_, options) = phone.post("/api/auth/passkey/options", json!({})).await;
+    stranger.impersonate(&key);
+    for (who, origin, flags) in [
+        (&mut key, "https://evil.gate.test", VERIFIED),
+        (&mut stranger, PUBLIC_URL, VERIFIED),
+    ] {
+        let body = begin(&options, who, origin, flags);
+        let (status, refused) = phone.post("/api/auth/passkey/sign-in", body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+        assert_eq!(refused["code"], "passkey");
+    }
+    let (_, options) = phone.post("/api/auth/passkey/options", json!({})).await;
+    let body = begin(&options, &mut key, PUBLIC_URL, 0x01);
+    let (status, _) = phone.post("/api/auth/passkey/sign-in", body).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Another browser cannot finish it, and the same answer works once.
+    let (_, options) = phone.post("/api/auth/passkey/options", json!({})).await;
+    let body = begin(&options, &mut key, PUBLIC_URL, VERIFIED);
+    let mut other = Browser::new(&gate);
+    let (status, _) = other.post("/api/auth/passkey/sign-in", body.clone()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let mut again = Browser::with(&gate, CEREMONY, phone.cookie(CEREMONY).unwrap());
+    let (status, _) = phone.post("/api/auth/passkey/sign-in", body.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = again.post("/api/auth/passkey/sign-in", body).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // None of it counts against the codes: strangers cannot lock those.
+    assert_eq!(app.auth.locked_until().await, None);
+}
+
+#[tokio::test]
+async fn registering_needs_the_tunnel_a_device_and_a_fresh_code() {
+    let (gate, app, mut owner) = ready().await;
+    let path = "/api/tunnel/passkeys/register";
+    let mut stranger = Browser::new(&gate);
+    let (status, _) = stranger
+        .post(path, json!({ "code": app.fresh_code() }))
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let used = app.fresh_code();
+    app.auth.verify_code(&used).await.unwrap();
+    let (status, refused) = owner.post(path, json!({ "code": used })).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    let (status, refused) = app
+        .json(
+            Method::POST,
+            path,
+            Some(json!({ "code": app.fresh_code() })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(refused["code"], "not_through_tunnel");
+
+    // Only the device that started it finishes it.
+    let (_, options) = owner.post(path, json!({ "code": app.fresh_code() })).await;
+    let mut key = Authenticator::new();
+    let body = json!({ "name": "phone", "credential": key.create(&options, PUBLIC_URL) });
+    let code = app.fresh_code();
+    let other = app
+        .auth
+        .sign_in(&code, "other", lan_c0d3r::auth::Via::Tunnel)
+        .await
+        .unwrap();
+    let mut other = Browser::with(&gate, lan_c0d3r::auth::COOKIE, &other.cookie);
+    let finish = format!("{path}/finish");
+    assert_eq!(
+        other.post(&finish, body.clone()).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        owner.post(&finish, body.clone()).await.0,
+        StatusCode::CREATED
+    );
+    assert_eq!(owner.post(&finish, body).await.0, StatusCode::FORBIDDEN);
+    // Registering leaves no session behind.
+    assert!(app.auth.devices().await.unwrap().iter().all(|d| !d.passkey));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_ends_a_passkey_session() {
+    let (gate, app, mut owner) = ready().await;
+    let (mut lost, lost_id) = register(&app, &mut owner, "lost phone").await;
+    let (mut kept, _) = register(&app, &mut owner, "laptop").await;
+    let mut phone = Browser::new(&gate);
+    let mut laptop = Browser::new(&gate);
+    assert_eq!(phone.sign_in(&mut lost).await.0, StatusCode::OK);
+    assert_eq!(laptop.sign_in(&mut kept).await.0, StatusCode::OK);
+
+    // An open WebSocket closes when its passkey is removed, from the LAN.
+    let front = gate.plain_front().await;
+    let cookie = phone.header();
+    let mut socket = block_in_place(|| {
+        let stream = std::net::TcpStream::connect(front).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut request = format!("ws://{PUBLIC_HOST}/api/events")
+            .into_client_request()
+            .unwrap();
+        let headers = request.headers_mut();
+        headers.insert(header::ORIGIN, HeaderValue::from_static(PUBLIC_URL));
+        headers.insert(header::COOKIE, HeaderValue::from_str(&cookie).unwrap());
+        tungstenite::client(request, stream).expect("the upgrade").0
+    });
+    let remove = format!("/api/tunnel/passkeys/{lost_id}/remove");
+    let (status, _) = app
+        .json(Method::POST, &remove, Some(json!({ "code": "000000" })))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(phone.get("/api/machines").await.0, StatusCode::OK);
+    let (status, _) = app
+        .json(
+            Method::POST,
+            &remove,
+            Some(json!({ "code": app.fresh_code() })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    block_in_place(|| {
+        loop {
+            match socket.read() {
+                Ok(message) if message.is_close() => break,
+                Ok(_) => {}
+                Err(tungstenite::Error::Io(error)) => {
+                    assert!(error.kind() != std::io::ErrorKind::WouldBlock, "still open");
+                    break;
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    assert_eq!(phone.get("/api/machines").await.0, StatusCode::UNAUTHORIZED);
+    let (_, options) = phone.post("/api/auth/passkey/options", json!({})).await;
+    let body = json!({ "device": "x", "credential": lost.get(&options, PUBLIC_URL, VERIFIED) });
+    let (status, _) = phone.post("/api/auth/passkey/sign-in", body).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(laptop.get("/api/machines").await.0, StatusCode::OK);
+
+    // Revoking the device ends the other one.
+    let devices = app.auth.devices().await.unwrap();
+    let device = devices.iter().find(|device| device.passkey).unwrap().id;
+    assert!(app.auth.revoke(device).await.unwrap());
+    assert_eq!(
+        laptop.get("/api/machines").await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(laptop.sign_in(&mut kept).await.0, StatusCode::OK);
+
+    // `totp reset`, run as another process does, removes the passkeys too.
+    let elsewhere = Auth::new(app.db.clone(), Clock::default(), "cli");
+    elsewhere.reset().await.unwrap();
+    eventually("signed out", || async {
+        app.auth.devices().await.unwrap().is_empty()
+    })
+    .await;
+    let (status, body) = laptop.get("/api/machines").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["code"], "setup_required");
+    let (status, _) = laptop.post("/api/auth/passkey/options", json!({})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

@@ -19,6 +19,7 @@ pub mod sessions;
 pub mod static_files;
 pub mod terminal;
 pub mod tunnel;
+mod tunnel_passkeys;
 pub mod updates;
 
 use std::time::Instant;
@@ -40,6 +41,8 @@ pub fn router(assets: Assets, state: AppState, policy: AccessPolicy) -> Router {
     let gate = auth::Gate {
         auth: state.auth.clone(),
         via: policy.via(),
+        origin: policy.tunnel_origin(),
+        passkeys: state.tunnel_passkeys.clone(),
     };
     let via = policy.via();
     let db = state.db.clone();

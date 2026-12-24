@@ -18,7 +18,12 @@
 //!   a new authenticator secret, which replaces the old one once a code from
 //!   it is entered.
 //!
+//! Over the tunnel, a passkey signs in too (`web::tunnel_passkeys`): its
+//! session's cookie names a device just as well.
+//!
 //! Sensitive changes take a code entered at that moment (invariant 4).
+
+use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, PathRejection};
@@ -37,6 +42,7 @@ use crate::auth::{
 };
 use crate::machines::FieldError;
 use crate::totp;
+use crate::tunnel::passkeys;
 
 /// Who is asking: put on every API request by `middleware`.
 #[derive(Clone, Debug)]
@@ -44,6 +50,8 @@ pub struct Caller {
     pub via: Via,
     /// The device its cookie names, if any.
     pub device: Option<Device>,
+    /// The tunnel's public origin, if it came through the tunnel.
+    pub origin: Option<Arc<str>>,
 }
 
 impl Caller {
@@ -57,6 +65,44 @@ impl Caller {
 pub struct Gate {
     pub auth: Auth,
     pub via: Via,
+    /// The tunnel's public origin, on the tunnel.
+    pub origin: Option<Arc<str>>,
+    pub passkeys: passkeys::Gate,
+}
+
+impl Gate {
+    /// The device a request's passkey session names (the tunnel only), and
+    /// the session's cookie again if it now lasts longer.
+    async fn passkey_device(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<Option<(Device, Option<HeaderValue>)>, AuthError> {
+        let (Some(origin), Some(token)) = (&self.origin, cookie(headers, passkeys::COOKIE)) else {
+            return Ok(None);
+        };
+        let session = match self
+            .passkeys
+            .at(origin)
+            .await?
+            .authenticate_cookie(token)
+            .await
+        {
+            Ok((session, _)) => session,
+            Err(passgate::AuthError::Unauthenticated) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let Some(device) = self.auth.passkey_device(&session.id).await? else {
+            return Ok(None);
+        };
+        let renewed = session.cookie_extended.then(|| {
+            set_cookie(
+                passkeys::COOKIE,
+                token,
+                session.expires_at - self.auth.now(),
+            )
+        });
+        Ok(Some((device, renewed)))
+    }
 }
 
 fn is_public(path: &str) -> bool {
@@ -87,13 +133,18 @@ pub async fn middleware(State(gate): State<Gate>, mut request: Request, next: Ne
             .insert(header::CACHE_CONTROL, HeaderValue::from_static(CACHE_NONE));
         response
     };
-    let device = match cookie(request.headers(), COOKIE) {
-        Some(value) => match gate.auth.device(value).await {
+    let (mut device, renewed) = match gate.passkey_device(request.headers()).await {
+        Ok(found) => found.map_or((None, None), |(device, renewed)| (Some(device), renewed)),
+        Err(error) => return refuse(error.into()),
+    };
+    if device.is_none()
+        && let Some(value) = cookie(request.headers(), COOKIE)
+    {
+        device = match gate.auth.device(value).await {
             Ok(device) => device,
             Err(error) => return refuse(error.into()),
-        },
-        None => None,
-    };
+        };
+    }
     if device.is_none() && !public {
         // Before set-up, only the setup page, wherever TOTP applies or not
         // (invariant 2). After it, a device wherever TOTP applies.
@@ -108,8 +159,16 @@ pub async fn middleware(State(gate): State<Gate>, mut request: Request, next: Ne
     request.extensions_mut().insert(Caller {
         via: gate.via,
         device,
+        origin: gate.origin,
     });
-    next.run(request).await
+    let mut response = next.run(request).await;
+    // Unless the handler signed this browser in or out.
+    if let Some(renewed) = renewed
+        && !response.headers().contains_key(header::SET_COOKIE)
+    {
+        response.headers_mut().append(header::SET_COOKIE, renewed);
+    }
+    response
 }
 
 fn signed_out() -> ApiError {
@@ -176,14 +235,14 @@ pub fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 
 /// A `Set-Cookie` value: only over HTTPS, never to scripts, never on
 /// requests started by another site.
-fn set_cookie(name: &str, value: &str, max_age: i64) -> HeaderValue {
+pub(super) fn set_cookie(name: &str, value: &str, max_age: i64) -> HeaderValue {
     HeaderValue::try_from(format!(
         "{name}={value}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={max_age}"
     ))
-    .expect("cookie values are hex")
+    .expect("cookie values are hex or base64url")
 }
 
-fn clear_cookie(name: &str) -> HeaderValue {
+pub(super) fn clear_cookie(name: &str) -> HeaderValue {
     set_cookie(name, "", 0)
 }
 
@@ -211,8 +270,17 @@ pub async fn state(
             Some(session) => auth.setup_enrollment(session).await.is_ok(),
             None => false,
         };
+    // The page offers a passkey where one works.
+    let passkey = match &caller.origin {
+        Some(origin) => !passkeys::list(&state.db, origin)
+            .await
+            .map_err(AuthError::from)?
+            .is_empty(),
+        None => false,
+    };
     Ok(Json(json!({
         "state": status,
+        "passkey": passkey,
         "server_time": auth.now(),
         "via": caller.via,
         "totp_required": required,
@@ -365,7 +433,10 @@ pub async fn sign_out(
     }
     Ok((
         StatusCode::NO_CONTENT,
-        [(header::SET_COOKIE, clear_cookie(COOKIE))],
+        AppendHeaders([
+            (header::SET_COOKIE, clear_cookie(COOKIE)),
+            (header::SET_COOKIE, clear_cookie(passkeys::COOKIE)),
+        ]),
     )
         .into_response())
 }
@@ -384,7 +455,7 @@ pub async fn devices(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CodeInput {
-    code: String,
+    pub(super) code: String,
 }
 
 /// `POST /api/devices/{id}/revoke`.
@@ -403,9 +474,11 @@ pub async fn revoke(
     let own = caller.device.is_some_and(|device| device.id == id);
     let mut response = StatusCode::NO_CONTENT.into_response();
     if own {
-        response
-            .headers_mut()
-            .insert(header::SET_COOKIE, clear_cookie(COOKIE));
+        for name in [COOKIE, passkeys::COOKIE] {
+            response
+                .headers_mut()
+                .append(header::SET_COOKIE, clear_cookie(name));
+        }
     }
     Ok(response)
 }
