@@ -253,11 +253,7 @@ pub(super) async fn connect(
 }
 
 async fn authorized(state: &AppState, caller: &Caller) -> bool {
-    if let Some(device) = &caller.device {
-        return matches!(state.auth.is_device(device.id).await, Ok(true));
-    }
-    matches!(state.auth.is_set_up().await, Ok(true))
-        && !state.auth.device_required(caller.via).await
+    matches!(caller.still_in(&state.auth).await, Ok(true))
 }
 
 async fn run(state: AppState, caller: Caller, mut socket: WebSocket) {

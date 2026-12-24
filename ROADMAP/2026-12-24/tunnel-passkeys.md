@@ -136,7 +136,7 @@ gantt
 | --- | --- |
 | Locked out over the tunnel | The mode needs a passkey that has worked; the LAN keeps TOTP. |
 | A flaw in passgate opens every machine | Pinned version, tests here for each invariant, mode off by default, private access one switch away. |
-| The same person writes both projects, with no outside review | A security review of the whole path before phase 4. |
+| The same person writes both projects, with no outside review | A security review of the whole path before phase 4. Done 2026-12-24: `RECORD/2026-12-24.tunnel-passkeys`. |
 | A new device away from home has no passkey | Synced passkeys, or a phone's by QR code. Otherwise, register it later through a signed-in device. |
 | Strangers load the gateway | Caps on pending sign-ins, connections and request sizes. intergate stays in front. |
 | More sign-ins than today | Durations are configurable (decision 2). |

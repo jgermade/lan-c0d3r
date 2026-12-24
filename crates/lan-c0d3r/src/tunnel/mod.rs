@@ -18,12 +18,16 @@
 pub mod https;
 pub mod passkeys;
 pub mod settings;
+pub mod visitors;
+mod wire;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use axum::Router;
+use axum::extract::connect_info::Connected;
+use axum::serve::IncomingStream;
 use russh::client::{self, Handle, Msg};
 use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{Channel, ChannelOpenFailure, ChannelStream, Disconnect, SshId};
@@ -36,6 +40,9 @@ use crate::auth::{Auth, TunnelAccess};
 use crate::db::{Db, DbError, unix_now};
 use crate::keys::{fingerprint, random_hex};
 use crate::net;
+
+use visitors::{SignedIn, Visit, Visitors};
+use wire::{Backlog, Wire};
 
 pub use https::{DiscoverError, GateInfo, Https};
 pub use settings::{Invalid, KeyRole, Kind, Settings, TunnelKey};
@@ -184,31 +191,42 @@ enum Control {
 pub struct Incoming {
     stream: ChannelStream<Msg>,
     origin: String,
+    backlog: Backlog,
 }
 
 /// Serves the channels the supervisor receives, as axum serves sockets.
 pub struct TunnelListener {
     incoming: mpsc::Receiver<Incoming>,
+    visitors: Visitors,
 }
 
 /// The visitor's address, as the tunnel server reported it: informative
-/// only, never trusted.
+/// only, never trusted. And whether they are signed in.
 #[derive(Clone, Debug)]
-pub struct Origin(pub String);
+pub struct Origin(pub String, SignedIn);
+
+impl Connected<IncomingStream<'_, TunnelListener>> for SignedIn {
+    fn connect_info(stream: IncomingStream<'_, TunnelListener>) -> Self {
+        stream.remote_addr().1.clone()
+    }
+}
 
 impl axum::serve::Listener for TunnelListener {
-    type Io = ChannelStream<Msg>;
+    type Io = Visit<ChannelStream<Msg>>;
     type Addr = Origin;
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
-        match self.incoming.recv().await {
-            Some(incoming) => (incoming.stream, Origin(incoming.origin)),
-            None => std::future::pending().await,
+        while let Some(incoming) = self.incoming.recv().await {
+            if let Some(visit) = self.visitors.admit(incoming.stream, incoming.backlog) {
+                let origin = Origin(incoming.origin, visit.signed_in.clone());
+                return (visit, origin);
+            }
         }
+        std::future::pending().await
     }
 
     fn local_addr(&self) -> std::io::Result<Self::Addr> {
-        Ok(Origin("tunnel".into()))
+        Ok(Origin("tunnel".into(), SignedIn::default()))
     }
 }
 
@@ -268,8 +286,13 @@ impl Tunnel {
         };
         let (channels, incoming) = mpsc::channel(MAX_WAITING);
         let app = router(&settings.public_host());
+        let app = app.into_make_service_with_connect_info::<SignedIn>();
+        let listener = TunnelListener {
+            incoming,
+            visitors: Visitors::default(),
+        };
         let server = tokio::spawn(async move {
-            if let Err(error) = axum::serve(TunnelListener { incoming }, app).await {
+            if let Err(error) = axum::serve(listener, app).await {
                 tracing::error!(%error, "tunnel: serving stopped");
             }
         });
@@ -676,6 +699,7 @@ struct TunnelHandler {
     seen: Seen,
     subdomain: String,
     channels: mpsc::Sender<Incoming>,
+    backlog: Backlog,
     /// Dropped with the handler, when the session ends.
     _closed: oneshot::Sender<()>,
 }
@@ -722,6 +746,7 @@ impl client::Handler for TunnelHandler {
         reply.accept().await;
         permit.send(Incoming {
             stream: channel.into_stream(),
+            backlog: self.backlog.clone(),
             origin: settings::join_host_port(
                 originator_address,
                 u16::try_from(originator_port).unwrap_or(0),
@@ -759,11 +784,13 @@ async fn connect(
         .map_err(|error| ConnectError::Unreachable(format!("{server}: {error}")))?;
     let seen: Seen = Arc::new(Mutex::new(None));
     let (closed, closed_rx) = oneshot::channel();
+    let backlog = Backlog::default();
     let handler = TunnelHandler {
         pinned: settings.host_key.clone(),
         seen: Arc::clone(&seen),
         subdomain: settings.subdomain.clone(),
         channels,
+        backlog: backlog.clone(),
         _closed: closed,
     };
     // Whichever step failed, another host key is the reason.
@@ -775,7 +802,7 @@ async fn connect(
     };
     let mut handle = match tokio::time::timeout(
         CONNECT_TIMEOUT,
-        client::connect_stream(ssh_config(), stream, handler),
+        client::connect_stream(ssh_config(), Wire::new(stream, backlog), handler),
     )
     .await
     {

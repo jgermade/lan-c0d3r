@@ -42,7 +42,7 @@ use super::api::{ApiError, ApiResult, AppState};
 use super::auth::Caller;
 use super::sessions;
 use crate::access::{Access, AccessError};
-use crate::auth::{ACCESS_CHANGED, Auth, AuthError, Via};
+use crate::auth::{ACCESS_CHANGED, Auth, AuthError};
 use crate::machines::Machine;
 use crate::ssh::{Session, Terminal};
 use crate::tmux::{self, TmuxError};
@@ -308,8 +308,7 @@ async fn start(
 /// or, without one, being let in through the tunnel without signing in.
 pub(super) struct DeviceWatch {
     auth: Auth,
-    device: Option<i64>,
-    via: Via,
+    caller: Caller,
     revocations: broadcast::Receiver<i64>,
 }
 
@@ -318,26 +317,23 @@ impl DeviceWatch {
         DeviceWatch {
             revocations: auth.revocations(),
             auth,
-            device: caller.device.as_ref().map(|device| device.id),
-            via: caller.via,
+            caller: caller.clone(),
         }
     }
 
     async fn still_in(&self) -> Result<bool, AuthError> {
-        match self.device {
-            Some(device) => self.auth.is_device(device).await,
-            None => Ok(!self.auth.device_required(self.via).await),
-        }
+        self.caller.still_in(&self.auth).await
     }
 
     /// Completes when it is over.
     async fn gone(mut self) {
+        let device = self.caller.device.as_ref().map(|device| device.id);
         let mut check = tokio::time::interval(DEVICE_CHECK_EVERY);
         check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             let recheck = tokio::select! {
                 revoked = self.revocations.recv() => match revoked {
-                    Ok(id) if Some(id) == self.device => return,
+                    Ok(id) if Some(id) == device => return,
                     Ok(id) => id == ACCESS_CHANGED,
                     Err(broadcast::error::RecvError::Lagged(_)) => true,
                     Err(broadcast::error::RecvError::Closed) => {

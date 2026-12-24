@@ -724,6 +724,26 @@ impl Auth {
         Ok(devices)
     }
 
+    /// Signs out everyone who signed in through the tunnel: its address is
+    /// no longer the gateway's. Browsers would keep sending their cookies to
+    /// whoever has that address next.
+    pub async fn leave_tunnel(&self) -> Result<(), AuthError> {
+        let ids = self
+            .db
+            .call(|connection| {
+                let ids = connection
+                    .prepare("SELECT id FROM devices WHERE via = 'tunnel'")?
+                    .query_map([], |row| row.get(0))?
+                    .collect::<Result<Vec<i64>, _>>()?;
+                Ok::<_, AuthError>(ids)
+            })
+            .await?;
+        for id in ids {
+            self.revoke(id).await?;
+        }
+        Ok(())
+    }
+
     /// Removes a device; its next request, and its open terminals, fail.
     /// `false` if there was none.
     pub async fn revoke(&self, id: i64) -> Result<bool, AuthError> {

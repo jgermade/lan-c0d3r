@@ -135,7 +135,7 @@
   }
 
   const askToRemove = () => requestStep({
-    title:"Remove tunnel", message:view.via==="tunnel" ? "This page came through the tunnel: removing it disconnects this page too. The LAN still works." : "Remove the tunnel? The LAN still works.",
+    title:"Remove tunnel", message:view.via==="tunnel" ? "This page came through the tunnel: removing it disconnects this page too. Everyone who signed in through it is signed out. The LAN still works." : "Remove the tunnel? Everyone who signed in through it is signed out. The LAN still works.",
     button:"Remove the tunnel", label:"A code, to confirm", submit:remove
   })
   const setMatches = (event) => {
@@ -250,7 +250,7 @@
 
   const askToSave = () => requestStep({
     title:"Confirm tunnel setup",
-    message:url ? `lan-c0d3r will save these settings and connect at ${url}.` : "Enter a 6-digit code to save these tunnel settings and connect.",
+    message:url ? `lan-c0d3r will save these settings and connect at ${url}.${view.settings && view.settings.url !== url ? " Everyone who signed in at the old address is signed out." : ""}` : "Enter a 6-digit code to save these tunnel settings and connect.",
     button:"Save and connect", submit:save
   })
 

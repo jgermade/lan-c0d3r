@@ -174,6 +174,8 @@ crates/lan-c0d3r/          # library + the `lan-c0d3r` binary
   src/tunnel/settings.rs    # tunnel settings and key pairs: validation, storage
   src/tunnel/https.rs       # outgoing HTTPS: /client.json, the self-check request
   src/tunnel/passkeys.rs    # passkey sign-in with passgate (M15): the one user, pending sign-ins
+  src/tunnel/visitors.rs    # what strangers can hold of the gateway: connections, requests, buffers
+  src/tunnel/wire.rs        # the connection under russh: writing never waits for the server to read
   src/web/                  # HTTP server: API, embedded UI, caching
   src/web/auth.rs           # /api/auth, /api/devices, /api/totp; device check on the API
   src/web/guard.rs          # Host and Origin checks on every request

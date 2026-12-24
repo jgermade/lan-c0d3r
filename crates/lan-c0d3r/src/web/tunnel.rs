@@ -260,6 +260,10 @@ pub async fn save(
         host_key = settings.host_key,
         "tunnel set up"
     );
+    let old = state.db.tunnel_settings().await?;
+    if old.is_some_and(|old| old.url() != settings.url()) {
+        state.auth.leave_tunnel().await?;
+    }
     state.db.save_tunnel_settings(settings).await?;
     state.tunnel.apply().await?;
     view(&state, &caller).await
@@ -280,6 +284,7 @@ pub async fn remove(
 ) -> ApiResult<Json<Value>> {
     let Json(input) = input?;
     state.auth.verify_code(&input.code).await?;
+    state.auth.leave_tunnel().await?;
     state.db.delete_tunnel_settings().await?;
     state.tunnel.apply().await?;
     tracing::info!("tunnel removed");

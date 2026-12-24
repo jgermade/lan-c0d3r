@@ -43,6 +43,7 @@ pub fn router(assets: Assets, state: AppState, policy: AccessPolicy) -> Router {
         via: policy.via(),
         origin: policy.tunnel_origin(),
         passkeys: state.tunnel_passkeys.clone(),
+        strangers: Default::default(),
     };
     let via = policy.via();
     let db = state.db.clone();

@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, PathRejection};
-use axum::extract::{Extension, Path, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{AppendHeaders, IntoResponse, Response};
@@ -43,6 +43,7 @@ use crate::auth::{
 use crate::machines::FieldError;
 use crate::totp;
 use crate::tunnel::passkeys;
+use crate::tunnel::visitors::{SignedIn, Strangers};
 
 /// Who is asking: put on every API request by `middleware`.
 #[derive(Clone, Debug)]
@@ -60,7 +61,24 @@ impl Caller {
     pub(super) fn device(&self) -> ApiResult<&Device> {
         self.device.as_ref().ok_or_else(signed_out)
     }
+
+    /// Whether they would still be let in, for what stays open.
+    pub(super) async fn still_in(&self, auth: &Auth) -> Result<bool, AuthError> {
+        let Some(device) = &self.device else {
+            return Ok(!auth.device_required(self.via).await && auth.is_set_up().await?);
+        };
+        if let Some(origin) = &self.origin
+            && !device.passkey
+            && auth.tunnel_access(origin).await? == TunnelAccess::Passkey
+        {
+            return Ok(false);
+        }
+        auth.is_device(device.id).await
+    }
 }
+
+/// What a stranger can send in a request: a passkey's answer fits.
+const MAX_STRANGER_BODY: usize = 64 * 1024;
 
 /// What `middleware` needs: the listener it guards.
 #[derive(Clone)]
@@ -70,6 +88,8 @@ pub struct Gate {
     /// The tunnel's public origin, on the tunnel.
     pub origin: Option<Arc<str>>,
     pub passkeys: passkeys::Gate,
+    /// What those who are not signed in can take up of the tunnel.
+    pub strangers: Strangers,
 }
 
 impl Gate {
@@ -122,8 +142,16 @@ fn is_public(path: &str) -> bool {
 /// Names the caller of every API request and refuses those that need a
 /// device and have none.
 pub async fn middleware(State(gate): State<Gate>, mut request: Request, next: Next) -> Response {
+    let connection = request
+        .extensions()
+        .get::<ConnectInfo<SignedIn>>()
+        .map(|ConnectInfo(signed_in)| signed_in.clone())
+        .unwrap_or_default();
+    // Connections are reused, by anyone: each request says it again.
+    connection.ask();
     let path = request.uri().path();
     if !(path == "/api" || path.starts_with("/api/")) {
+        connection.set(false);
         return next.run(request).await;
     }
     let public = is_public(path);
@@ -156,10 +184,12 @@ pub async fn middleware(State(gate): State<Gate>, mut request: Request, next: Ne
             Err(error) => return refuse(error.into()),
         };
     }
+    let required = gate.auth.device_required(gate.via).await;
+    let stranger = device.is_none() && required;
+    connection.set(!stranger);
     if device.is_none() && !public {
         // Before set-up, only the setup page, wherever TOTP applies or not
         // (invariant 2). After it, a device wherever TOTP applies.
-        let required = gate.auth.device_required(gate.via).await;
         match gate.auth.is_set_up().await {
             Ok(true) if !required => {}
             Ok(true) => return refuse(signed_out()),
@@ -173,7 +203,15 @@ pub async fn middleware(State(gate): State<Gate>, mut request: Request, next: Ne
         origin: gate.origin,
         passkey_only,
     });
-    let mut response = next.run(request).await;
+    let mut response = if stranger && gate.via == Via::Tunnel {
+        DefaultBodyLimit::max(MAX_STRANGER_BODY).apply(&mut request);
+        match gate.strangers.run(next.run(request)).await {
+            Some(response) => response,
+            None => return refuse(busy()),
+        }
+    } else {
+        next.run(request).await
+    };
     // Unless the handler signed this browser in or out.
     if let Some(renewed) = renewed
         && !response.headers().contains_key(header::SET_COOKIE)
@@ -181,6 +219,14 @@ pub async fn middleware(State(gate): State<Gate>, mut request: Request, next: Ne
         response.headers_mut().append(header::SET_COOKIE, renewed);
     }
     response
+}
+
+fn busy() -> ApiError {
+    ApiError::Coded {
+        status: StatusCode::SERVICE_UNAVAILABLE,
+        code: "busy",
+        message: "too many requests, or this one took too long: try again".into(),
+    }
 }
 
 fn signed_out() -> ApiError {

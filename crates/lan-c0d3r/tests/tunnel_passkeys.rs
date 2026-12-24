@@ -490,6 +490,8 @@ async fn only_passkeys_sign_in_once_that_is_on() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 
     let socket = events(&gate, &old).await;
+    // The LAN's cookie, used over the tunnel.
+    let copied = events(&gate, &owner).await;
     let (status, view) = set_access(&app, "passkey").await;
     assert_eq!(status, StatusCode::OK, "{view}");
     assert_eq!(view["access"], "passkey");
@@ -497,6 +499,7 @@ async fn only_passkeys_sign_in_once_that_is_on() {
     // Whoever signed in with a code through the tunnel is out, sockets
     // included; the passkey and the LAN are not.
     wait_closed(socket);
+    wait_closed(copied);
     assert_eq!(old.get("/api/machines").await.0, StatusCode::UNAUTHORIZED);
     // Even a cookie of the LAN's, which still names a device.
     assert_eq!(owner.get("/api/machines").await.0, StatusCode::UNAUTHORIZED);
@@ -760,4 +763,84 @@ async fn a_bound_session_ends_with_its_device_or_a_false_proof() {
         let (status, _) = app.json(Method::POST, &url, None).await;
         assert_eq!(status, StatusCode::CONFLICT);
     }
+}
+
+#[tokio::test]
+async fn a_new_address_signs_out_who_came_through_the_old_one() {
+    let (gate, app, mut owner) = ready().await;
+    let (mut key, _) = register(&app, &mut owner, "phone").await;
+    let mut phone = Browser::new(&gate);
+    assert_eq!(phone.sign_in(&mut key).await.0, StatusCode::OK);
+    let save = |subdomain: &str| {
+        Some(json!({ "kind": "intergate", "dashboard": gate::DOMAIN,
+                     "subdomain": subdomain, "code": app.fresh_code() }))
+    };
+    let vias = || async {
+        let devices = app.auth.devices().await.unwrap();
+        devices.iter().filter(|device| device.passkey).count()
+    };
+
+    // The same address again changes nothing.
+    let (status, body) = app.json(Method::PUT, "/api/tunnel", save(SUBDOMAIN)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(vias().await, 1);
+    let (status, body) = app
+        .json(Method::PUT, "/api/tunnel", save("elsewhere"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(vias().await, 0);
+    // The LAN's stay.
+    let (status, _) = app.json(Method::GET, "/api/machines", None).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn strangers_that_never_finish_keep_nobody_out() {
+    use lan_c0d3r::tunnel::visitors::MAX_CONNECTIONS;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    let (gate, app, mut owner) = ready().await;
+    let (mut key, _) = register(&app, &mut owner, "phone").await;
+    let mut phone = Browser::new(&gate);
+    assert_eq!(phone.sign_in(&mut key).await.0, StatusCode::OK);
+    let socket = events(&gate, &phone).await;
+
+    let front = gate.plain_front().await;
+    let mut stuck = Vec::new();
+    for _ in 0..MAX_CONNECTIONS + 40 {
+        let mut stream = TcpStream::connect(front).await.unwrap();
+        let head = format!(
+            "POST /api/auth/sign-in HTTP/1.1\r\nHost: {PUBLIC_HOST}\r\nOrigin: {PUBLIC_URL}\r\n\
+             Content-Type: application/json\r\nContent-Length: 60000\r\n\r\n{{"
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        stuck.push(stream);
+    }
+    // The oldest are already answered, or cut.
+    let mut answer = Vec::new();
+    let read = stuck[0].read_to_end(&mut answer);
+    tokio::time::timeout(Duration::from_secs(5), read)
+        .await
+        .expect("the oldest gives way")
+        .ok();
+
+    // Who is in stays in, and who wants to get in does.
+    assert_eq!(phone.get("/api/machines").await.0, StatusCode::OK);
+    let mut other = Browser::new(&gate);
+    assert_eq!(other.sign_in(&mut key).await.0, StatusCode::OK);
+    block_in_place(|| {
+        let mut socket = socket;
+        assert!(socket.read().unwrap().is_text(), "the open socket works");
+    });
+
+    // A body too big for a stranger is refused without waiting for it.
+    let mut stranger = Browser::new(&gate);
+    let (status, _) = stranger
+        .post(
+            "/api/auth/sign-in",
+            json!({ "code": "1".repeat(70_000), "device": "x" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
 }
