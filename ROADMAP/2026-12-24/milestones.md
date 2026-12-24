@@ -1,9 +1,9 @@
 # lan-c0d3r: milestones (2026-12-24)
 
-**The gateway protects its own tunnel (2026-12-24, proposed).** M15: sign in over the
+**The gateway protects its own tunnel (2026-12-24, approved).** M15: sign in over the
 tunnel with a passkey, checked by passgate, so that the subdomain can be public. The LAN
-keeps TOTP. It waits for the user's approval of the dependency and the changes to the
-security invariants. See [`tunnel-passkeys.md`](./tunnel-passkeys.md).
+keeps TOTP. The user approved the dependency and the changes to the security invariants.
+See [`tunnel-passkeys.md`](./tunnel-passkeys.md).
 
 **Uploads, Settings and phone keys (2026-12-24, released in v0.0.25 and v0.0.26).** An
 upload panel with history, drops anywhere on a session, Settings with a side column, and
@@ -300,11 +300,11 @@ is released.
 **Done when** configuration, lifecycle and security checks pass in tests, and
 a trusted private workflow runs on a registered real machine in each mode.
 
-## M15: Tunnel passkeys (proposed)
+## M15: Tunnel passkeys
 
 - Passkey sign-in over the tunnel with passgate, one fixed user, LAN unchanged.
 - Three tunnel modes: passkey, TOTP (default) or off.
-- Phases, risks and questions in [`tunnel-passkeys.md`](./tunnel-passkeys.md).
+- Phases, risks and decisions in [`tunnel-passkeys.md`](./tunnel-passkeys.md).
 
 **Done when** the subdomain is public, a stranger sees only the sign-in page and cannot
 lock anyone out, and a phone outside the LAN signs in with a passkey.
@@ -346,7 +346,7 @@ gantt
     Benchmarks on the Mac mini M4      :k1, after j1, 2d
     Egress limits and audit log        :k2, after k1, 3d
     v0.2                               :milestone, v02, after k2, 0d
-    section M15 Tunnel passkeys (if approved)
+    section M15 Tunnel passkeys
     passgate, server side and UI       :p1, 2026-12-25, 3d
     Checks, then a public subdomain    :p2, after p1, 2d
 ```

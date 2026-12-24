@@ -16,6 +16,7 @@
 //! lan-c0d3r (invariant 6).
 
 pub mod https;
+pub mod passkeys;
 pub mod settings;
 
 use std::collections::HashMap;

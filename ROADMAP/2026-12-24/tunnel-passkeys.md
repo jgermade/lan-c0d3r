@@ -1,7 +1,8 @@
 # M15: lan-c0d3r protects its own tunnel (passkeys, with passgate)
 
-Status: **proposed**. It needs the user's approval for a new dependency and for the
-changes to `STACK.md` listed below. No code has been written.
+Status: **approved** by the user on 2026-12-24, with the dependency, the changes to
+`STACK.md` listed below and the proposed answers to the questions. Each change to an
+invariant is written in `STACK.md` by the phase that implements it.
 
 ## Goal
 
@@ -33,7 +34,7 @@ Read in the sources of passgate 0.3.0 and intergate 0.0.42, not tried together:
 | A `PassGate` has one origin, replaceable at run time (`reconfigure`) | It serves the tunnel only. |
 | Browsers refuse WebAuthn on an IP address, and on a page whose certificate they do not trust | The LAN has to keep TOTP. It is also the way back in. |
 | intergate drops a client's own `X-Forwarded-For` unless a trusted proxy sent it, then adds the address that connected to it | passgate reads the last address: it cannot be forged, but behind another proxy it is the proxy's, shared by everyone. Passkeys do not depend on that limit. |
-| passgate's cookie is `SameSite=Lax`; invariant 5 asks for `Strict` | Add the option to passgate first (question 3). |
+| passgate's cookie is `SameSite=Lax`; invariant 5 asks for `Strict` | Add the option to passgate first (decision 3). |
 | Pending passkey sign-ins are kept in memory by default | Strangers can start them: they need a cap on a gateway with 512 MB. |
 | DBSC works only in some browsers (Chromium-based, with a hardware or system key store) | Elsewhere the session is a short cookie renewed by use. |
 
@@ -75,7 +76,8 @@ flowchart LR
 
 Each phase is its own pull request and leaves the gateway working and protected.
 
-1. **Try it out.** passgate in the build for the three targets, one fixed user, shared
+1. **Try it out** (done 2026-12-24: it costs about 7 % more binary and 1 MB of memory at
+   rest). passgate in the build for the three targets, one fixed user, shared
    database. Measure the size of the binaries and the memory in use. Check the
    dependencies' licenses and advisories.
    *Done when* the numbers are in the record and a test signs in with a virtual
@@ -106,9 +108,9 @@ gantt
     title M15 Tunnel passkeys (2026-12-24)
     dateFormat YYYY-MM-DD
     section Decide
-    Approval of dependency and rules   :a1, 2026-12-24, 1d
+    Approval of dependency and rules   :done, a1, 2026-12-24, 1d
     section Build
-    1 Try passgate, measure            :b1, after a1, 1d
+    1 Try passgate, measure            :done, b1, after a1, 1d
     2 Passkeys and sessions, server    :b2, after b1, 1d
     3 Mode and UI                      :b3, after b2, 1d
     section Open up
@@ -116,7 +118,7 @@ gantt
     Subdomain made public              :milestone, c2, after c1, 0d
 ```
 
-## Changes to `STACK.md` to approve
+## Changes to `STACK.md` (approved)
 
 - **Dependencies:** `passgate` (features `axum` and `sqlite`), with what it brings:
   argon2, aes-gcm, p256, rsa and others. Argon2 is compiled in but not used.
@@ -137,12 +139,11 @@ gantt
 | The same person writes both projects, with no outside review | A security review of the whole path before phase 4. |
 | A new device away from home has no passkey | Synced passkeys, or a phone's by QR code. Otherwise, register it later through a signed-in device. |
 | Strangers load the gateway | Caps on pending sign-ins, connections and request sizes. intergate stays in front. |
-| More sign-ins than today | Durations are configurable (question 2). |
+| More sign-ins than today | Durations are configurable (decision 2). |
 
-## Questions
+## Decisions (2026-12-24)
 
-1. **Approve passgate as a dependency and the changes above?**
-2. **How long should a tunnel session last?** Proposed: passgate's defaults, 24 hours
-   without use and 7 days at most. Today it is 30 days without use.
-3. **Add `SameSite=Strict` as an option in passgate?** Proposed: yes, before phase 2. It
-   is a small change in the other repository and avoids relaxing invariant 5.
+1. passgate is approved as a dependency, and so are the changes above.
+2. A tunnel session lasts 24 hours without use and 7 days at most. Before, it was 30 days
+   without use.
+3. passgate gets an option for `SameSite=Strict` before phase 2, so invariant 5 keeps it.

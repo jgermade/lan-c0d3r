@@ -1,9 +1,9 @@
 # lan-c0d3r: plan overview (2026-12-24)
 
-**The gateway protects its own tunnel (2026-12-24, proposed).** M15: sign in over the
+**The gateway protects its own tunnel (2026-12-24, approved).** M15: sign in over the
 tunnel with a passkey, checked by passgate, so that the subdomain can be public. The LAN
-keeps TOTP. It waits for the user's approval of the dependency and the changes to the
-security invariants. See [`tunnel-passkeys.md`](./tunnel-passkeys.md).
+keeps TOTP. The user approved the dependency and the changes to the security invariants.
+See [`tunnel-passkeys.md`](./tunnel-passkeys.md).
 
 **Uploads, Settings and phone keys (2026-12-24, released in v0.0.25 and v0.0.26).** An
 upload panel with history, drops anywhere on a session, Settings with a side column, and
@@ -239,7 +239,7 @@ gantt
     section Hardening
     M10 Measure and harden             :m10, after m9, 5d
     v0.2                               :milestone, v02, after m10, 0d
-    section M15 Tunnel passkeys (if approved)
+    section M15 Tunnel passkeys
     passgate, server side and UI       :p1, 2026-12-25, 3d
     Checks, then a public subdomain    :p2, after p1, 2d
 ```
@@ -288,9 +288,6 @@ intergate already deployed; HTTPS with a self-signed certificate on the LAN list
 Pending for M11, when it starts: approving noVNC as a dependency, and the change to
 security invariant 10 (the machine's key line has to allow forwarding to
 `127.0.0.1:5900` only). Without those approvals, M7 goes first and M11 after it.
-
-Pending for M15: the three questions at the end of
-[`tunnel-passkeys.md`](./tunnel-passkeys.md).
 
 Pending, raised in M2 for M5 and not done: should pinning a host key and resetting a
 machine's key ask for a fresh TOTP code? It would add both to security invariant 4's

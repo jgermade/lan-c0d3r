@@ -214,6 +214,11 @@ impl Db {
         .expect("database task panicked")
     }
 
+    /// The connection itself, for passgate's tables (`tunnel::passkeys`).
+    pub(crate) fn shared(&self) -> Arc<Mutex<Connection>> {
+        Arc::clone(&self.connection)
+    }
+
     /// The schema version, for tests and diagnostics.
     pub async fn schema_version(&self) -> Result<i64, DbError> {
         self.call(|connection| Ok(schema_version(connection)?))

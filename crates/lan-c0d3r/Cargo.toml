@@ -13,6 +13,8 @@ axum = { version = "0.8.9", features = ["ws"] }
 getrandom = { version = "0.4.4", features = ["sys_rng"] }
 # TOTP (HMAC-SHA1) and the device cookie (HMAC-SHA256).
 hmac = "0.13.0"
+# Passkey sign-in over the tunnel (M15): passkeys, sessions and DBSC.
+passgate = { version = "0.3.0", features = ["sqlite"] }
 # The TOTP enrollment QR code, as SVG.
 qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
 # The LAN listener's self-signed certificate.

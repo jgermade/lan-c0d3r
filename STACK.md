@@ -132,7 +132,8 @@ not listed still needs asking.
   (HTTPS on the LAN listener), reqwest with rustls and no default features (HTTPS
   requests to intergate, GitHub, GitLab, Gitea and Forgejo), sigstore-verify (offline public release
   attestations, with aws-lc-rs for verification only), webauthn-rs (optional
-  host terminal verification, approved 2026-12-20).
+  host terminal verification, approved 2026-12-20), passgate with `axum` and
+  `sqlite` (passkey sign-in over the tunnel, M15, approved 2026-12-24).
 - Rust build (`build.rs`): sha2, brotli, flate2.
 - Rust, optional: ts-rs (TypeScript types generated from the API types).
 - Rust, tests only: tokio-tungstenite (WebSocket client; M3, the version axum's `ws`
@@ -172,6 +173,7 @@ crates/lan-c0d3r/          # library + the `lan-c0d3r` binary
   src/tunnel/mod.rs         # the tunnel: SSH forward, channels served, backoff, self-check
   src/tunnel/settings.rs    # tunnel settings and key pairs: validation, storage
   src/tunnel/https.rs       # outgoing HTTPS: /client.json, the self-check request
+  src/tunnel/passkeys.rs    # passkey sign-in with passgate (M15); not mounted yet
   src/web/                  # HTTP server: API, embedded UI, caching
   src/web/auth.rs           # /api/auth, /api/devices, /api/totp; device check on the API
   src/web/guard.rs          # Host and Origin checks on every request
