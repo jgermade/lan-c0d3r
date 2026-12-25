@@ -65,6 +65,9 @@ export interface TunnelPasskeys {
   passkeys: TunnelPasskey[]
   /** This page is at that address, so it can register one. */
   can_register: boolean
+  /** How long a session lasts unused if the browser cannot bind it to the device. */
+  unbound_minutes: number
+  unbound_choices: number[]
 }
 
 /** `GET /api/tunnel`, and what every change answers with. */
@@ -218,7 +221,17 @@ export function parseTunnelPasskeys(value: unknown): TunnelPasskeys {
     origin,
     passkeys: value.passkeys.map(parseTunnelPasskey),
     can_register: get(value, "can_register", isBoolean, "a boolean"),
+    unbound_minutes: get(value, "unbound_minutes", isNumber, "a number"),
+    unbound_choices: get(value, "unbound_choices", isNumbers, "a list of numbers"),
   }
+}
+
+const isNumbers = (value: unknown): value is number[] => Array.isArray(value) && value.every(isNumber)
+
+/** "10 minutes", "1 hour", "12 hours". */
+export function lifetimeText(minutes: number): string {
+  const [count, unit] = minutes % 60 === 0 ? [minutes / 60, "hour"] : [minutes, "minute"]
+  return `${count} ${unit}${count === 1 ? "" : "s"}`
 }
 
 export function parseGateInfo(value: unknown): GateInfo {

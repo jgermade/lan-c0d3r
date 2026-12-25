@@ -729,6 +729,77 @@ async fn a_bound_session_lasts_a_day_unused() {
     assert_eq!(told["continue"], false);
 }
 
+async fn set_session(app: &TestApp, minutes: i64) -> (StatusCode, Value) {
+    let body = json!({ "minutes": minutes, "code": app.fresh_code() });
+    app.json(Method::POST, "/api/tunnel/passkeys/session", Some(body))
+        .await
+}
+
+#[tokio::test]
+async fn how_long_an_unbound_session_lasts_can_be_chosen() {
+    const HOUR: i64 = 3600;
+    let (gate, app, mut owner) = ready().await;
+    let (mut key, _) = register(&app, &mut owner, "phone").await;
+    let clock = app.auth.clock();
+    let mut early = Browser::new(&gate);
+    assert_eq!(early.sign_in(&mut key).await.0, StatusCode::OK);
+
+    // One of the choices, with a fresh code, by someone signed in.
+    let path = "/api/tunnel/passkeys/session";
+    assert_eq!(
+        set_session(&app, 7 * 24 * 60).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let body = json!({ "minutes": 720, "code": "000000" });
+    let (status, _) = app.json(Method::POST, path, Some(body.clone())).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, _) = Browser::new(&gate).post(path, body).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (_, view) = early.get("/api/tunnel/passkeys").await;
+    assert_eq!(view["unbound_minutes"], 10);
+    let (status, view) = set_session(&app, 720).await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["unbound_minutes"], 720);
+
+    // Both who was in and who comes in later get it, cookie included.
+    let mut late = Browser::new(&gate);
+    assert_eq!(late.sign_in(&mut key).await.0, StatusCode::OK);
+    let (_, _, set) = early.send(Method::GET, "/api/machines", None).await;
+    assert!(
+        set.iter().any(|cookie| cookie.contains("Max-Age=43200")),
+        "{set:?}"
+    );
+    // It slides with use, though not at every request.
+    let (_, _, set) = early.send(Method::GET, "/api/machines", None).await;
+    assert!(set.is_empty(), "{set:?}");
+    clock.advance(11 * HOUR);
+    assert_eq!(early.get("/api/machines").await.0, StatusCode::OK);
+    clock.advance(11 * HOUR);
+    assert_eq!(early.get("/api/machines").await.0, StatusCode::OK);
+    assert_eq!(late.get("/api/machines").await.0, StatusCode::UNAUTHORIZED);
+
+    // Less counts at once for whoever is in.
+    assert_eq!(set_session(&app, 60).await.0, StatusCode::OK);
+    clock.advance(HOUR + 1);
+    assert_eq!(early.get("/api/machines").await.0, StatusCode::UNAUTHORIZED);
+
+    // However much it is used, seven days are the most.
+    assert_eq!(set_session(&app, 1440).await.0, StatusCode::OK);
+    assert_eq!(early.sign_in(&mut key).await.0, StatusCode::OK);
+    for _ in 0..8 {
+        clock.advance(20 * HOUR);
+        assert_eq!(early.get("/api/machines").await.0, StatusCode::OK);
+    }
+    clock.advance(9 * HOUR);
+    assert_eq!(early.get("/api/machines").await.0, StatusCode::UNAUTHORIZED);
+
+    // A bound one keeps its short cookie, which only its device renews.
+    let (mut phone, _, _) = bound(&gate, &mut key).await;
+    assert_eq!(phone.get("/api/machines").await.0, StatusCode::OK);
+    clock.advance(11 * 60);
+    assert_eq!(phone.get("/api/machines").await.0, StatusCode::UNAUTHORIZED);
+}
+
 #[tokio::test]
 async fn a_bound_session_ends_with_its_device_or_a_false_proof() {
     let (gate, app, mut owner) = ready().await;

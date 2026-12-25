@@ -32,7 +32,8 @@ use webauthn_rs::prelude::{PublicKeyCredential, RegisterPublicKeyCredential};
 use super::api::{ApiError, ApiResult, AppState};
 use super::auth::{Caller, CodeInput, clear_cookie, cookie, set_cookie};
 use super::passkeys::account_label;
-use crate::auth::{AuthError, COOKIE, TunnelAccess, device_name};
+use crate::auth::{AuthError, COOKIE, TunnelAccess, UNBOUND_MINUTES, device_name};
+use crate::machines::FieldError;
 use crate::tunnel::passkeys::{self, MAX_PASSKEYS, OWNER};
 
 /// Ties a sign-in to the browser that asked for its challenge.
@@ -64,6 +65,7 @@ pub fn routes() -> Router<AppState> {
         .route("/auth/dbsc/register", post(bind))
         .route("/auth/dbsc/refresh", post(renew))
         .route("/tunnel/passkeys", get(list))
+        .route("/tunnel/passkeys/session", post(set_session))
         .route("/tunnel/passkeys/register", post(register))
         .route("/tunnel/passkeys/register/finish", post(finish_register))
         .route("/tunnel/passkeys/{id}/remove", post(remove))
@@ -168,7 +170,10 @@ async fn sign_in(
     if let Some(old) = &caller.device {
         state.auth.revoke(old.id).await?;
     }
-    let lifetime = session.expires_at - state.auth.now();
+    // Now, and not with its next request: that one may cross the browser's
+    // binding, and its old cookie would replace the new one.
+    let ends = state.auth.keep_unbound(session).await?;
+    let lifetime = ends.unwrap_or(session.expires_at) - state.auth.now();
     // Browsers without device-bound sessions ignore it.
     let bind = started
         .dbsc_registration_header
@@ -311,7 +316,37 @@ async fn list(
         "passkeys": passkeys.iter().map(view).collect::<Vec<_>>(),
         // Only a page at that address can register one.
         "can_register": caller.origin.is_some(),
+        // How long a session lasts unused where the browser cannot bind it.
+        "unbound_minutes": state.auth.unbound_minutes().await?,
+        "unbound_choices": UNBOUND_MINUTES,
     })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionInput {
+    minutes: i64,
+    code: String,
+}
+
+/// `POST /api/tunnel/passkeys/session`: how long sessions that are not bound
+/// to their device last unused.
+async fn set_session(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    input: Result<Json<SessionInput>, JsonRejection>,
+) -> ApiResult<Json<Value>> {
+    let Json(input) = input?;
+    caller.device()?;
+    if !UNBOUND_MINUTES.contains(&input.minutes) {
+        return Err(ApiError::Invalid(FieldError {
+            field: "minutes",
+            message: "not one of the choices".into(),
+        }));
+    }
+    state.auth.verify_code(&input.code).await?;
+    state.auth.set_unbound_minutes(input.minutes).await?;
+    list(State(state), Extension(caller)).await
 }
 
 async fn register(

@@ -374,8 +374,9 @@ each one needs tests.
      verification, and answer each challenge once, from the browser that asked for it.
      Their session's cookie has the same attributes and is accepted only through the
      tunnel. It names a device record: neither is worth anything without the other.
-     It ends after 10 minutes without a request (24 hours, once it is bound to the
-     device with DBSC) and after 7 days in any case. Removing a passkey ends its
+     It ends after 24 hours without a request once it is bound to the device with DBSC;
+     otherwise after 10 minutes, or the 1, 12 or 24 hours the user chose with a fresh
+     code (approved 2026-12-25). After 7 days in any case. Removing a passkey ends its
      sessions; in `passkey` mode the last one that has worked cannot be removed. Turning
      that mode on ends the sessions made over the tunnel with a code. Failures do not count toward the TOTP lockout, and pending sign-ins are
      capped by dropping the oldest, so strangers can neither lock nor exhaust anything.

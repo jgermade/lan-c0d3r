@@ -1168,6 +1168,8 @@ export interface Api {
   setTunnelAccess(mode: TunnelAccess, code: string): Promise<TunnelView>
   /** The passkeys that sign in through the tunnel. */
   tunnelPasskeys(): Promise<TunnelPasskeys>
+  /** How long a session lasts unused where the browser cannot bind it. */
+  setUnboundMinutes(minutes: number, code: string): Promise<TunnelPasskeys>
   beginTunnelPasskey(code: string): Promise<{ publicKey: PublicKeyCredentialCreationOptionsJSON }>
   finishTunnelPasskey(name: string, credential: ReturnType<PublicKeyCredential["toJSON"]>): Promise<TunnelPasskey>
   removeTunnelPasskey(id: number, code: string): Promise<void>
@@ -1374,6 +1376,8 @@ export function createApi(rawFetch: Fetch = browserFetch, origin = typeof locati
     removeTunnel: (code) => call("DELETE", "/api/tunnel", parseTunnelView, { code }),
     setTunnelAccess: (mode, code) => call("POST", "/api/tunnel/access", parseTunnelView, { mode, code }),
     tunnelPasskeys: () => call("GET", "/api/tunnel/passkeys", parseTunnelPasskeys),
+    setUnboundMinutes: (minutes, code) =>
+      call("POST", "/api/tunnel/passkeys/session", parseTunnelPasskeys, { minutes, code }),
     beginTunnelPasskey: (code) => call("POST", "/api/tunnel/passkeys/register", value =>
       value as { publicKey: PublicKeyCredentialCreationOptionsJSON }, { code }),
     finishTunnelPasskey: (name, credential) =>

@@ -9,6 +9,7 @@ import {
   parseCheck,
   parseGateInfo,
   parseStatus,
+  lifetimeText,
   parseTunnelPasskeys,
   parseTunnelView,
   previewUrl,
@@ -214,11 +215,15 @@ describe("the tunnel's passkeys", () => {
     origin: "https://coders.gate.example.com",
     passkeys: [{ id: 3, name: "phone", created_at: 10, last_used_at: null }],
     can_register: true,
+    unbound_minutes: 10,
+    unbound_choices: [10, 60, 720],
   }
 
   it("are checked", () => {
     expect(parseTunnelPasskeys(passkeys)).toEqual(passkeys)
-    expect(parseTunnelPasskeys({ origin: null, passkeys: [], can_register: false }).origin).toBe(null)
+    expect(parseTunnelPasskeys({ origin: null, passkeys: [], can_register: false, unbound_minutes: 10, unbound_choices: [10, 720] }).origin).toBe(null)
+    expect([10, 60, 720].map(lifetimeText)).toEqual(["10 minutes", "1 hour", "12 hours"])
+    expect(() => parseTunnelPasskeys({ ...passkeys, unbound_choices: ["10"] })).toThrow(/unbound_choices/)
     // It becomes a link.
     expect(() => parseTunnelPasskeys({ ...passkeys, origin: "javascript:alert(1)" })).toThrow(/origin/)
   })

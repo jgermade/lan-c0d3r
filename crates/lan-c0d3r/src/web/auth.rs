@@ -116,13 +116,10 @@ impl Gate {
         let Some(device) = self.auth.passkey_device(&session.id).await? else {
             return Ok(None);
         };
-        let renewed = session.cookie_extended.then(|| {
-            set_cookie(
-                passkeys::COOKIE,
-                token,
-                session.expires_at - self.auth.now(),
-            )
-        });
+        let ends = self.auth.keep_unbound(&session).await?;
+        let renewed = ends
+            .or(session.cookie_extended.then_some(session.expires_at))
+            .map(|ends| set_cookie(passkeys::COOKIE, token, ends - self.auth.now()));
         Ok(Some((device, renewed)))
     }
 }

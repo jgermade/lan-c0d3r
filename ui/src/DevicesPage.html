@@ -1,7 +1,7 @@
 <script :setup="{ api, skew = 0 }">
   const CodeForm = await import("./CodeForm.html")
   const Enroll = await import("./Enroll.html")
-  const { confirmDialog } = await import("./dialog")
+  const { askToSignOut } = await import("./signOut")
   const { isConnectionMessage } = await import("./api")
   const { showToast } = await import("./toast")
   const { REPLACE_QR, viaLabel, when } = await import("./auth")
@@ -57,22 +57,8 @@
   }
 
   const signOut = async () => {
-    const ok = await confirmDialog({
-      title: "Sign this browser out?",
-      message: devices.find(device => device.id === current)?.passkey
-        ? "Signing in again takes your passkey."
-        : "Signing in again takes a code from your authenticator app.",
-      confirmLabel: "Sign out",
-      danger: true,
-    })
-    if (!ok) return
-    try {
-      await api.signOut()
-    } catch (error) {
-      say(error.message, true)
-      return
-    }
-    $emit("signedout")
+    const passkey = !!devices.find(device => device.id === current)?.passkey
+    if (await askToSignOut(api, passkey)) $emit("signedout")
   }
 
   const startReplace = async (code) => {
@@ -95,7 +81,7 @@
   <div class="page-head">
     <div>
       <h1 class="page-title">Devices</h1>
-      <p class="page-sub">Signed-in browsers. Inactive devices expire after 30 days. With a passkey, after 24 hours if the session is bound to the device, or 10 minutes if the browser cannot do that.</p>
+      <p class="page-sub">Signed-in browsers. Inactive devices expire after 30 days. With a passkey, after 24 hours if the session is bound to the device, or the time chosen in <a href="#/security">Security</a> if the browser cannot do that.</p>
     </div>
   </div>
 
