@@ -52,8 +52,11 @@ export function parseHistory(value: Record<string, unknown>): HistoryAnswer | nu
 export type Scroller = "history" | "mouse" | "arrows"
 
 export function scroller(answer: HistoryAnswer): Scroller {
-  if (answer.tmux_mouse && (answer.program_mouse || answer.mode)) return "mouse"
-  return answer.alternate || answer.mode ? "arrows" : "history"
+  if (answer.mode) return answer.tmux_mouse ? "mouse" : "arrows"
+  // With tmux's mouse off, it still passes the wheel on to a program that
+  // asked for it. Arrow keys instead would go through old commands.
+  if (answer.program_mouse && (answer.tmux_mouse || answer.alternate)) return "mouse"
+  return answer.alternate ? "arrows" : "history"
 }
 
 /** Rows in one request: some screens, little to send. */

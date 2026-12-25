@@ -83,7 +83,10 @@ describe("the history that was read", () => {
     expect(scroller({ ...answer, alternate: true })).toBe("arrows")
     expect(scroller({ ...answer, alternate: true, program_mouse: true })).toBe("mouse")
     expect(scroller({ ...answer, program_mouse: true, tmux_mouse: false })).toBe("history")
+    // A full-screen Claude Code in a session with tmux's mouse off.
+    expect(scroller({ ...answer, alternate: true, program_mouse: true, tmux_mouse: false })).toBe("mouse")
     expect(scroller({ ...answer, mode: true })).toBe("mouse")
+    expect(scroller({ ...answer, mode: true, tmux_mouse: false })).toBe("arrows")
   })
 
   it("refuses an answer of another shape", () => {

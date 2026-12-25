@@ -34,6 +34,8 @@ export interface ReaderOptions {
   painter: Painter
   /** Reads tmux's history. Without it the emulator has its own. */
   ask?: (request: HistoryRequest) => Promise<HistoryAnswer>
+  /** An agent runs here: its arrow keys go through what was written before. */
+  agent(): boolean
   send(data: string): void
   onReading(reading: boolean): void
   onError(error: Error): void
@@ -471,6 +473,11 @@ export class Reader {
 
   private toProgram(is: Scroller, pixels: number, x: number, y: number): void {
     const { painter: { cell }, emulator, send } = this.options
+    if (is === "arrows" && this.options.agent()) {
+      const pages = this.steps.take(pixels, (cell.height * this.pane.height) / 2, 5)
+      if (pages) send((pages < 0 ? "\x1b[5~" : "\x1b[6~").repeat(Math.abs(pages)))
+      return
+    }
     if (is === "arrows") {
       const keys = arrowKeys(this.steps.take(pixels, cell.height, 30), emulator.modes.applicationCursor)
       if (keys) send(keys)
