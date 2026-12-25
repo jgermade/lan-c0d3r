@@ -14,6 +14,8 @@ import { withCtrl } from "./touchKeys"
 
 /** What scrolls is asked again after a pause: a program may have started. */
 const FORGET_AFTER = 800
+/** After a failure, a swipe is not another one. */
+const REST_AFTER_ERROR = 5000
 /** Lines for each wheel turn that a program gets. */
 const LINES_PER_TURN = 3
 
@@ -61,6 +63,7 @@ export function scrollback({ term, host, theme, ask, send, onReading, onError }:
   // The scroll that waits to know who takes it, and who took the last one.
   let waiting: { pixels: number } | null = null
   let owner: { is: Scroller | "nothing"; at: number } | null = null
+  let failedAt = -Infinity
   let glide = 0
   const steps = new Steps()
 
@@ -102,6 +105,7 @@ export function scrollback({ term, host, theme, ask, send, onReading, onError }:
       return
     }
     const now = performance.now()
+    if (now - failedAt < REST_AFTER_ERROR) return
     if (owner && now - owner.at < FORGET_AFTER) {
       if (owner.is === "mouse" || owner.is === "arrows") {
         owner.at = now
@@ -127,6 +131,7 @@ export function scrollback({ term, host, theme, ask, send, onReading, onError }:
         if (waiting !== mine) return
         waiting = null
         stopGlide()
+        failedAt = performance.now()
         onError(error)
       })
   }
