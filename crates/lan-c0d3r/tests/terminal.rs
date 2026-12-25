@@ -277,6 +277,52 @@ async fn resizes_reach_the_machine_and_bad_messages_end_the_terminal() {
     wait_attached(&app, id, "work", 0).await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn history_is_read_in_pieces_while_the_terminal_goes_on() {
+    let Some((app, _sshd, id)) = ready("history").await else {
+        return;
+    };
+    let mut ws = attach(&app, id, "work");
+    ws.type_in("PS1='$ '; seq 1 3000; echo do'ne'\n");
+    ws.wait_for("done");
+    ws.control(json!({ "type": "history", "id": 7, "col": 5, "row": 5, "count": 60 }));
+    let trimmed = |rows: &Value| -> Vec<String> {
+        let rows = rows.as_array().unwrap().iter();
+        rows.map(|row| row.as_str().unwrap().trim_end().to_string())
+            .collect()
+    };
+    let last = ws.json();
+    assert_eq!(last["type"], "history", "{last}");
+    assert_eq!(last["id"], 7);
+    assert_eq!((&last["width"], &last["height"]), (&json!(100), &json!(29)));
+    assert_eq!(last["rows"].as_array().unwrap().len(), 60);
+    let from = last["from"].as_u64().unwrap();
+    assert!(trimmed(&last["rows"]).contains(&"3000".to_string()));
+
+    let anchor = &trimmed(&last["rows"])[0];
+    ws.control(json!({
+        "type": "history", "id": 8, "pane": last["pane"], "from": from - 10, "count": 10,
+        "check": from, "checks": 1,
+    }));
+    let above = ws.json();
+    assert_eq!(&trimmed(&above["checked"])[0], anchor);
+    let next: u64 = anchor.parse().unwrap();
+    assert_eq!(trimmed(&above["rows"])[9], (next - 1).to_string());
+
+    // A pane that is not there is an error for the reader, not for the terminal.
+    ws.control(json!({ "type": "history", "id": 9, "pane": "%999", "count": 10 }));
+    let missing = ws.json();
+    assert_eq!(
+        (&missing["id"], &missing["code"]),
+        (&json!(9), &json!("no_session"))
+    );
+    ws.type_in("echo still-he're'\n");
+    ws.wait_for("still-here");
+
+    ws.control(json!({ "type": "history", "id": 10, "count": 0 }));
+    assert_eq!(ws.json()["code"], "bad_message");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn attaching_is_checked_before_the_upgrade() {
     let app = start().await;

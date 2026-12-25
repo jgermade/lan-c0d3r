@@ -18,7 +18,7 @@
   const { machineColor, platformLabel, statusView, wakeBlocker } = await import("./machines")
   const { DEVICES_HREF, SETTINGS_HREF, TUNNEL_HREF, UPDATES_HREF, directHref, parseRoute, screenHref, sessionsHref, terminalHref } = await import("./routes")
   const { inRunnerOrder, sessionsBlocker } = await import("./sessions")
-  const { DEVICES, HOST, MACHINES, PROFILES, SETTINGS, APPEARANCE, TUNNEL, SECURITY, UPDATES, INTEGRATIONS, close, follow, isPage, loadTabs, pageStorage, saveTabs, tabTitle, toneOf } =
+  const { DEVICES, HOST, MACHINES, PROFILES, APPEARANCE, TUNNEL, SECURITY, UPDATES, INTEGRATIONS, close, follow, isPage, loadTabs, pageStorage, saveTabs, tabTitle, toneOf } =
     await import("./tabs")
   const { settingsSection } = await import("./settingsTabs")
   const { isExposed } = await import("./tunnel")
@@ -130,7 +130,6 @@
     else if (active === HOST) document.title = "Host · lan-c0d3r"
     else if (active === PROFILES) document.title = "Profiles · lan-c0d3r"
     else if (active === DEVICES) document.title = "Devices · lan-c0d3r"
-    else if (active === SETTINGS) document.title = "Settings · lan-c0d3r"
     else if (active === APPEARANCE) document.title = "Appearance · Settings · lan-c0d3r"
     else if (active === SECURITY) document.title = "Security · Settings · lan-c0d3r"
     else if (active === INTEGRATIONS) document.title = "Integrations · Settings · lan-c0d3r"

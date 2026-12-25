@@ -3,7 +3,10 @@
 //! a WebSocket.
 //!
 //! Binary messages carry the terminal's bytes, both ways. Text messages are
-//! JSON. The browser sends `{"type":"resize","cols":C,"rows":R}`. The server
+//! JSON. The browser sends `{"type":"resize","cols":C,"rows":R}`, and, for a
+//! tmux session, `{"type":"history",…}` (`tmux::HistoryQuery`) to read rows
+//! while the person scrolls, one at a time; the answer is
+//! `{"type":"history","id":N,…}` with the rows or an `error`. The server
 //! sends `{"type":"ready"}` once attached, then, when the terminal ends,
 //! either `{"type":"exit","ended":B,"status":S}` (`ended`: the session is
 //! gone, not just detached) or `{"type":"error","error":"…","code":"…"}`.
@@ -45,7 +48,7 @@ use crate::access::{Access, AccessError};
 use crate::auth::{ACCESS_CHANGED, Auth, AuthError};
 use crate::machines::Machine;
 use crate::ssh::{Session, Terminal};
-use crate::tmux::{self, TmuxError};
+use crate::tmux::{self, HistoryQuery, TmuxError};
 
 /// How many terminals may be open at once, over all machines.
 pub const MAX_TERMINALS: usize = 16;
@@ -78,6 +81,7 @@ fn valid_size(cols: u32, rows: u32) -> bool {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Control {
     Resize { cols: u32, rows: u32 },
+    History(HistoryQuery),
 }
 
 fn parse_control(text: &str) -> Option<Control> {
@@ -85,7 +89,8 @@ fn parse_control(text: &str) -> Option<Control> {
         Control::Resize { cols, rows } if valid_size(cols, rows) => {
             Some(Control::Resize { cols, rows })
         }
-        Control::Resize { .. } => None,
+        Control::History(query) if query.is_valid() => Some(Control::History(query)),
+        Control::Resize { .. } | Control::History(_) => None,
     }
 }
 
@@ -215,6 +220,7 @@ async fn run_local(
         Writer::Local(writer),
         Vec::new(),
         &mut watch,
+        None,
         None,
     )
     .await;
@@ -456,6 +462,14 @@ async fn run(
         terminal,
         signed_out(watch),
         matches!(backend, Backend::Windows(_, true)).then_some(size),
+        match &backend {
+            Backend::Tmux(tmux) => Some(HistorySource {
+                session: &session,
+                tmux,
+                name: &name,
+            }),
+            _ => None,
+        },
     )
     .await;
     tracing::info!(
@@ -527,6 +541,26 @@ async fn finish(socket: &mut WebSocket, body: Value, code: u16) {
     }
 }
 
+/// Where a terminal's history is read: on the connection it is attached with.
+#[derive(Clone, Copy)]
+struct HistorySource<'a> {
+    session: &'a Session,
+    tmux: &'a str,
+    name: &'a str,
+}
+
+impl HistorySource<'_> {
+    async fn answer(self, query: HistoryQuery) -> Value {
+        let result = tmux::history(self.session, self.tmux, self.name, &query).await;
+        let mut body = match result {
+            Ok(history) => serde_json::to_value(history).unwrap_or_default(),
+            Err(error) => ApiError::from(error).parts().1,
+        };
+        body["id"] = query.id.into();
+        with_type(body, "history")
+    }
+}
+
 /// Moves bytes between the WebSocket and the terminal until either ends.
 /// Returns how, and the command's exit status if it reported one.
 async fn bridge(
@@ -534,6 +568,7 @@ async fn bridge(
     terminal: Terminal,
     signed_out: impl Future<Output = ()>,
     pipe: Option<Size>,
+    history: Option<HistorySource<'_>>,
 ) -> (End, Option<u32>) {
     let Terminal {
         reader,
@@ -547,6 +582,7 @@ async fn bridge(
         early,
         signed_out,
         pipe,
+        history,
     )
     .await
 }
@@ -585,6 +621,7 @@ async fn bridge_io(
     early: Vec<ChannelMsg>,
     signed_out: impl Future<Output = ()>,
     pipe: Option<Size>,
+    history: Option<HistorySource<'_>>,
 ) -> (End, Option<u32>) {
     let mut signed_out = std::pin::pin!(signed_out);
     let (queue, inputs) = mpsc::channel(INPUT_QUEUE);
@@ -610,6 +647,7 @@ async fn bridge_io(
         // Read from the browser only when the last input has a place in the
         // queue: output keeps flowing while the machine is slow to take input.
         let mut pending: Option<Input> = None;
+        let mut reading = None;
         let mut last_heard = Instant::now();
         let mut ping = tokio::time::interval_at(Instant::now() + PING_EVERY, PING_EVERY);
         ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -630,6 +668,21 @@ async fn bridge_io(
                             Some(Control::Resize { cols, rows }) => {
                                 pending = Some(Input::Resize { cols, rows });
                             }
+                            Some(Control::History(query)) => match history {
+                                None => break End::BadMessage,
+                                Some(source) if reading.is_none() => {
+                                    reading = Some(Box::pin(source.answer(query)));
+                                }
+                                Some(_) => {
+                                    let body = json!({
+                                        "type": "history", "id": query.id, "code": "busy",
+                                        "error": "the history is being read already",
+                                    });
+                                    if !send(socket, Message::text(body.to_string())).await {
+                                        break End::Browser("stopped reading");
+                                    }
+                                }
+                            },
                             None => break End::BadMessage,
                         },
                         Some(Ok(Message::Close(_))) | None => break End::Browser("closed"),
@@ -646,6 +699,12 @@ async fn bridge_io(
                     Some(ChannelMsg::Close) | None => break End::Machine,
                     Some(_) => {}
                 },
+                answer = async { reading.as_mut().expect("checked").await }, if reading.is_some() => {
+                    reading = None;
+                    if !send(socket, Message::text(answer.to_string())).await {
+                        break End::Browser("stopped reading");
+                    }
+                }
                 () = &mut signed_out => break End::SignedOut,
                 _ = ping.tick() => {
                     if last_heard.elapsed() > SILENCE_LIMIT {
@@ -756,6 +815,8 @@ mod tests {
             r#"{"type":"resize","cols":120,"rows":501}"#,
             r#"{"type":"resize","cols":120}"#,
             r#"{"type":"resize","cols":120,"rows":40,"x":1}"#,
+            r#"{"type":"history","id":1,"count":0}"#,
+            r#"{"type":"history","id":1,"count":10,"pane":"x"}"#,
             r#"{"type":"input","data":"ls"}"#,
             r#"{"cols":120,"rows":40}"#,
             "resize",

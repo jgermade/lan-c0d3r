@@ -1,9 +1,7 @@
-import { APPEARANCE_HREF, INTEGRATIONS_HREF, SECURITY_HREF, SETTINGS_HREF, TUNNEL_HREF, UPDATES_HREF } from "./routes"
+import { APPEARANCE_HREF, INTEGRATIONS_HREF, SECURITY_HREF, TUNNEL_HREF, UPDATES_HREF } from "./routes"
 
 /** `icon`: a path on a 20×20 grid, stroked. */
 export const SETTINGS_SECTIONS = [
-  { id: "general", label: "General", href: SETTINGS_HREF,
-    icon: "M3 6.5h7M14.5 6.5H17M3 13.5h2.5M10 13.5h7M10 6.5a2.25 2.25 0 1 0 4.5 0a2.25 2.25 0 1 0-4.5 0M5.5 13.5a2.25 2.25 0 1 0 4.5 0a2.25 2.25 0 1 0-4.5 0" },
   { id: "appearance", label: "Appearance", href: APPEARANCE_HREF,
     icon: "M10 2.75a7.25 7.25 0 1 0 0 14.5c1.3 0 1.75-.9 1.4-1.9-.45-1.3.3-2.35 1.7-2.35h1.65c1.5 0 2.5-1 2.5-2.75 0-4.2-3.2-7.5-7.25-7.5M6.2 10.4h.01M7.6 6.8h.01M11.6 6.1h.01M14.3 8.8h.01" },
   { id: "security", label: "Security", href: SECURITY_HREF,

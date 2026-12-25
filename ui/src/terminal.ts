@@ -3,9 +3,11 @@
 // connection drops. No DOM and no xterm.js here, so it can be tested alone.
 //
 // Binary messages carry the terminal's bytes both ways. Text messages are
-// JSON: `resize` from here; `ready`, `exit` and `error` from the server.
+// JSON: `resize` and `history` from here; `ready`, `history`, `exit` and
+// `error` from the server.
 
 import type { Machine, MachineStatus } from "./api"
+import { parseHistory, type HistoryAnswer, type HistoryRequest } from "./history"
 import { wakeBlocker } from "./machines"
 
 export type ServerMessage =
@@ -14,6 +16,8 @@ export type ServerMessage =
   /** `ended`: the session is gone; otherwise it was only detached. */
   | { type: "exit"; ended: boolean; status: number | null }
   | { type: "error"; code: string | null; error: string }
+  /** Rows of the session's history, or why there are none. */
+  | { type: "history"; id: number; answer: HistoryAnswer | null; error: string }
 
 /** Reads a text message from the server; anything else is `null`. */
 export function parseServerMessage(text: string): ServerMessage | null {
@@ -44,6 +48,14 @@ export function parseServerMessage(text: string): ServerMessage | null {
         type: "error",
         code: typeof message.code === "string" ? message.code : null,
         error: message.error,
+      }
+    case "history":
+      if (typeof message.id !== "number") return null
+      return {
+        type: "history",
+        id: message.id,
+        answer: parseHistory(message),
+        error: typeof message.error === "string" ? message.error : "an answer that makes no sense",
       }
     default:
       return null
@@ -133,6 +145,12 @@ export interface ConnectionOptions {
 
 const OPEN = 1
 
+/** Longer than the gateway waits for the machine. */
+const HISTORY_TIMEOUT = 30_000
+
+/** A question about the history that no longer matters: the connection went. */
+export class HistoryInterrupted extends Error {}
+
 /**
  * One terminal's connection. Reconnects on its own when the connection drops
  * or the machine is briefly unreachable; stops when the session is detached,
@@ -153,6 +171,8 @@ export class TerminalConnection {
   private lastError: { reason: string; code: string } | null = null
   private wasUnavailable = false
   private closed = false
+  private asked = 0
+  private asking: { id: number; timer: unknown; resolve(answer: HistoryAnswer): void; reject(error: Error): void } | null = null
   private state: TerminalState = { kind: "connecting", attempt: 1 }
 
   constructor(options: ConnectionOptions) {
@@ -206,6 +226,32 @@ export class TerminalConnection {
     }
   }
 
+  /** Reads some of the session's history. One question at a time. */
+  history(request: HistoryRequest): Promise<HistoryAnswer> {
+    if (!this.ready || this.socket?.readyState !== OPEN) return Promise.reject(new HistoryInterrupted("not connected"))
+    if (this.asking) return Promise.reject(new Error("the history is being read already"))
+    const id = ++this.asked
+    this.socket.send(JSON.stringify({ type: "history", id, ...request }))
+    return new Promise((resolve, reject) => {
+      const timer = (this.options.setTimer ?? setTimeout)(
+        () => this.answered(id, null, new Error("the machine takes too long")), HISTORY_TIMEOUT)
+      this.asking = { id, timer, resolve, reject }
+    })
+  }
+
+  private answered(id: number, answer: HistoryAnswer | null, error: Error): void {
+    const asking = this.asking
+    if (asking?.id !== id) return
+    this.asking = null
+    ;(this.options.clearTimer ?? clearTimeout)(asking.timer as ReturnType<typeof setTimeout>)
+    if (answer) asking.resolve(answer)
+    else asking.reject(error)
+  }
+
+  private interruptHistory(): void {
+    if (this.asking) this.answered(this.asking.id, null, new HistoryInterrupted("the connection was lost"))
+  }
+
   /** For good: the terminal is going away. */
   close(): void {
     this.closed = true
@@ -232,6 +278,7 @@ export class TerminalConnection {
 
   private drop(): void {
     this.cancelVerification()
+    this.interruptHistory()
     const socket = this.socket
     this.socket = null
     this.ready = false
@@ -291,6 +338,9 @@ export class TerminalConnection {
           this.socket?.send(resizeMessage(this.cols, this.rows))
         }
         break
+      case "history":
+        this.answered(message.id, message.answer, new Error(message.error))
+        break
       case "exit":
         this.outcome = exitState(message.ended, message.status)
         break
@@ -306,6 +356,7 @@ export class TerminalConnection {
 
   private onClose(): void {
     this.cancelVerification()
+    this.interruptHistory()
     this.socket = null
     this.ready = false
     if (this.closed) return
