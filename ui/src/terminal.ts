@@ -1,6 +1,6 @@
 // The browser side of a terminal: the WebSocket protocol of
 // `/api/machines/{id}/sessions/{name}/attach`, and reconnecting when the
-// connection drops. No DOM and no xterm.js here, so it can be tested alone.
+// connection drops. No DOM and no drawing here, so it can be tested alone.
 //
 // Binary messages carry the terminal's bytes both ways. Text messages are
 // JSON: `resize` and `history` from here; `ready`, `history`, `exit` and
@@ -77,16 +77,6 @@ export function inputChunks(data: string | Uint8Array): Uint8Array[] {
     chunks.push(bytes.subarray(start, start + INPUT_CHUNK))
   }
   return chunks
-}
-
-/**
- * xterm.js gives some input (old mouse reports) as a "binary string": one
- * character per byte. This turns it into those bytes.
- */
-export function binaryStringBytes(data: string): Uint8Array {
-  const bytes = new Uint8Array(data.length)
-  for (let i = 0; i < data.length; i++) bytes[i] = data.charCodeAt(i) & 0xff
-  return bytes
 }
 
 export type TerminalState =

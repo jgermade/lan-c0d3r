@@ -1,0 +1,67 @@
+/* A terminal: `view.ts` draws it, `reader.ts` scrolls it. */
+.term {
+  position: relative;
+  color: #f1f5f9;
+  white-space: pre;
+  font-kerning: none;
+  font-variant-ligatures: none;
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
+  -webkit-text-size-adjust: none;
+  text-size-adjust: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.term:focus, .term *:focus { outline: none; }
+.term ::selection { background: rgba(255, 255, 255, 0.3); }
+.term-rows { position: absolute; inset: 0; overflow: hidden; }
+.term-row { white-space: pre; overflow: hidden; contain: layout style; }
+.term-row .cell { display: inline-block; overflow: hidden; vertical-align: top; text-align: center; font-variant-emoji: text; }
+.term-row .cell.wide { font-variant-emoji: normal; }
+.term-cursor { position: absolute; z-index: 3; pointer-events: none; overflow: hidden; background: #a3e635; color: #0d121c; }
+.term-cursor.away { background: transparent; color: transparent; box-shadow: inset 0 0 0 1px #a3e635; }
+.term-cursor.underline { background: none; color: transparent; box-shadow: inset 0 -2px #a3e635; }
+.term-cursor.bar { background: none; color: transparent; box-shadow: inset 2px 0 #a3e635; }
+.term-cursor.blink:not(.away) { animation: term-blink 1.1s step-end infinite; }
+@keyframes term-blink { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .term-cursor.blink { animation: none !important; } }
+/* 16px: with less, an iPhone zooms in on it. */
+.term-input {
+  position: absolute;
+  z-index: 1;
+  width: 1px;
+  height: 1em;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  resize: none;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  font-size: 16px;
+  white-space: pre;
+}
+.term-composing { position: absolute; z-index: 4; background: #334155; text-decoration: underline; pointer-events: none; }
+.term-composing:empty { display: none; }
+
+/* What scrolls: the history with the live rows at its end. Reversed, so that
+   positions count from the end and what is above can still change its size
+   under a moving finger. */
+.scrollback {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  flex-direction: column-reverse;
+  overflow: hidden;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  background: #0d121c;
+  scrollbar-width: none;
+}
+.scrollback.scrolls { overflow-y: auto; }
+.scrollback.scrolls.bar { scrollbar-width: thin; scrollbar-color: #64748b transparent; }
+.scrollback-space { position: relative; flex: none; }
+.scrollback-rows { position: absolute; left: 0; right: 0; }
+.scrollback-live { position: absolute; left: 0; right: 0; bottom: 0; background: #0d121c; }
+/* A program that scrolls by itself: only sideways is the browser's. */
+.term.program, .term.program * { touch-action: pan-x; }

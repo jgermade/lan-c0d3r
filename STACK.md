@@ -97,7 +97,7 @@ decisions behind it are in `RECORD/2026-12-16.project-design`.
 | SSH (machines and tunnel client) | russh with russh-sftp; one ed25519 key pair per machine and one per tunnel |
 | Storage | SQLite |
 | UI | Vite + TypeScript + [jq79](https://github.com/jgermade/jq79) (`jq79/vite` with `safeEval`) |
-| Web terminal | xterm.js |
+| Web terminal | Our own (`ui/src/term/`): emulator, drawing, typing and scrolling. xterm.js only judges it in the tests |
 | Session editor | Monaco Editor, loaded on demand from the embedded UI |
 | Static assets | UI build embedded in the binary; ETags and `.br`/`.gz` variants made at build time |
 | Access control | TOTP (RFC 6238), then a signed device cookie |
@@ -138,7 +138,7 @@ not listed still needs asking.
 - Rust, optional: ts-rs (TypeScript types generated from the API types).
 - Rust, tests only: tokio-tungstenite (WebSocket client; M3, the version axum's `ws`
   feature already uses).
-- npm: vite, typescript, jq79, @xterm/xterm, @xterm/addon-fit (M3), @novnc/novnc (M11), vitest.
+- npm: vite, typescript, jq79, @xterm/xterm (tests only), @novnc/novnc (M11), vitest.
 - Tools that are not linked into the binary: cargo-zigbuild with zig (cross-compiling),
   shellcheck.
 
@@ -195,7 +195,8 @@ crates/lan-c0d3r/          # library + the `lan-c0d3r` binary
 ui/                         # Vite + TypeScript + jq79
   src/                      # components (.html) and TypeScript
   src/terminal.ts           # terminal protocol and reconnecting (no DOM)
-  src/screen.ts             # xterm.js, loaded when a terminal opens
+  src/screen.ts             # a terminal on the page: connection, keys, mouse, size
+  src/term/                 # its emulator (no DOM), drawing, text input, scrolling
   public/                   # copied as is (favicon); served with no-cache
 docs/machine-setup.md       # preparing the Macs and N100s (WoL, SSH set-up, users)
 .github/workflows/build.yml # make test and the release archives: main, pull requests
@@ -393,8 +394,8 @@ each one needs tests.
 9. **Content Security Policy.** HTML is served with `script-src 'self'` (no
    `'unsafe-eval'` and no `'unsafe-inline'`: jq79 runs with `safeEval`),
    `frame-ancestors 'none'` and `X-Content-Type-Options: nosniff`. `style-src` is
-   `'self' 'unsafe-inline'`: xterm.js draws with `<style>` elements and `style`
-   attributes (settled in M3, record `2026-12-17.m3-terminal-tmux`). Templates escape
+   `'self' 'unsafe-inline'`: components and libraries use `<style>` elements and
+   `style` attributes (settled in M3, then for xterm.js, record `2026-12-17.m3-terminal-tmux`). Templates escape
    everything they render, so inline styles do not open a way in by themselves.
 10. **SSH keys and host keys.**
     - If a host passkey is configured, verify a fresh assertion on that direct
