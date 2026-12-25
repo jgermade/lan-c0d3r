@@ -9,7 +9,7 @@
 
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::agents::{Awake, Launch};
 use crate::remote::{QuoteError, RemoteCommand, Script};
@@ -34,8 +34,8 @@ const LIST_FORMAT: &str = "#{session_created}|#{session_activity}|#{session_atta
 /// so an agent that exits at once is kept too. Exits with 3 when the folder is
 /// not there.
 pub const NEW_SESSION: &str = r#"set -eu
-tmux=$1 name=$2 folder=$3 profile=$4 awake=$5 remote=$6 session_id=$7 scroll=$8
-shift 8
+tmux=$1 name=$2 folder=$3 profile=$4 awake=$5 remote=$6 session_id=$7
+shift 7
 raw_folder=$folder
 case $folder in
   "~") folder=$HOME ;;
@@ -48,29 +48,106 @@ if [ ! -d "$folder" ]; then
   echo "$folder is not a folder on this machine" >&2
   exit 3
 fi
-mouse_mode=on
-if [ "$scroll" = "xterm" ]; then
-  mouse_mode=off
+# A pane keeps the history limit it was made with, so the session starts with
+# a stand-in, and its real pane replaces it once the limit is set.
+"$tmux" new-session -d -s "$name" -c "$folder" cat
+trap '"$tmux" kill-session -t "=$name" 2>/dev/null || true' EXIT
+"$tmux" set-option -t "=$name:" mouse on
+limit=$("$tmux" show-options -gqv history-limit)
+if [ "${limit:-0}" -lt 10000 ]; then
+  "$tmux" set-option -t "=$name:" history-limit 10000
 fi
+while [ "${1-}" = "-e" ]; do
+  "$tmux" set-environment -t "=$name:" "${2%%=*}" "${2#*=}"
+  shift 2
+done
 if [ -z "$profile" ]; then
-  "$tmux" new-session -d -s "$name" -c "$folder" "$@" \; \
-    set-option -t "=$name:" mouse "$mouse_mode" \; \
-    set-option -t "=$name:" history-limit 10000
+  "$tmux" new-window -k -t "=$name:^" -c "$folder" "$@"
 else
-  "$tmux" new-session -d -s "$name" -c "$folder" "$@" \; \
-    set-option -t "=$name:" mouse "$mouse_mode" \; \
-    set-option -t "=$name:" history-limit 10000 \; \
+  "$tmux" new-window -k -t "=$name:^" -c "$folder" "$@" \; \
     set-option -w -t "=$name:" remain-on-exit on \; \
     set-option -t "=$name:" @lc_profile "$profile" \; \
     set-option -t "=$name:" @lc_awake "$awake" \; \
     set-option -t "=$name:" @lc_remote "$remote" \; \
     set-option -t "=$name:" @lc_session_id "$session_id"
 fi
-if [ "$scroll" = "xterm" ]; then
-  if ! "$tmux" show-options -s terminal-overrides 2>/dev/null | grep -q 'smcup@'; then
-    "$tmux" set-option -s -a terminal-overrides ',xterm*:smcup@:rmcup@' || true
-  fi
+trap - EXIT
+"#;
+
+/// Reads some rows of a pane: its history first, then its screen, counted
+/// from the oldest row tmux keeps. Prints what the pane is, then what tmux
+/// answered in one go: how long the history was, `CHECK` rows the reader
+/// already knows, and the rows asked for.
+///
+/// Output that arrives meanwhile moves the rows; tmux takes only positions
+/// counted from the screen, so it tries again when that happened, and in the
+/// end reads some more rows above and says where they really start.
+pub const HISTORY: &str = r#"set -eu
+tmux=$1 name=$2 pane=$3 col=$4 row=$5 from=$6 count=$7 check=$8 checks=$9 peek=${10}
+format='#{pane_id}|#{pane_left}|#{pane_top}|#{pane_width}|#{pane_height}|#{pane_active}|#{window_zoomed_flag}|#{alternate_on}|#{mouse_any_flag}|#{pane_in_mode}|#{mouse}|#{history_limit}|#{status}|#{status-position}'
+panes=$("$tmux" list-panes -t "=$name:" -F "$format")
+found=$(printf '%s\n' "$panes" | {
+  active='' hit=''
+  while IFS='|' read -r id left top width height current zoomed alternate any mode mouse limit status position; do
+    bar=0
+    if [ "$position" = top ]; then
+      case $status in off) ;; on) bar=1 ;; *) bar=$status ;; esac
+    fi
+    top=$((top + bar))
+    line="$id|$left|$top|$width|$height|${alternate:-0}|${any:-0}|${mode:-0}|${mouse:-0}|$limit"
+    if [ "$current" = 1 ]; then active=$line; fi
+    if [ -n "$pane" ]; then
+      if [ "$id" = "$pane" ]; then hit=$line; fi
+    elif [ "$zoomed" != 1 ] && [ "$col" -ge "$left" ] && [ "$col" -lt $((left + width)) ] &&
+      [ "$row" -ge "$top" ] && [ "$row" -lt $((top + height)) ]; then
+      hit=$line
+    fi
+  done
+  if [ -z "$hit" ] && [ -z "$pane" ]; then hit=$active; fi
+  printf '%s' "$hit"
+})
+if [ -z "$found" ]; then
+  echo "can't find pane" >&2
+  exit 1
 fi
+IFS='|' read -r id left top width height alternate any mode mouse limit <<EOF
+$found
+EOF
+size() { "$tmux" display-message -p -t "$id" '#{history_size}'; }
+if [ "$peek" = 1 ] || [ "$alternate" = 1 ] || [ "$mode" != 0 ] || { [ "$any" = 1 ] && [ "$mouse" = 1 ]; }; then
+  printf '%s|0|0|0\n' "$found"
+  size
+  exit 0
+fi
+capture() {
+  if [ "$checks" -gt 0 ]; then
+    "$tmux" -u display-message -p -t "$id" '#{history_size}' \; \
+      capture-pane -e -p "$@" -t "$id" -S "$((check - before))" -E "$((check + checks - 1 - before))" \; \
+      capture-pane -e -p "$@" -t "$id" -S "$((start - before))" -E "$((end - before))"
+  else
+    "$tmux" -u display-message -p -t "$id" '#{history_size}' \; \
+      capture-pane -e -p "$@" -t "$id" -S "$((start - before))" -E "$((end - before))"
+  fi
+}
+try=0
+while :; do
+  before=$(size)
+  last=$((before + height - 1))
+  if [ "$checks" -gt 0 ] && [ $((check + checks - 1)) -gt "$last" ]; then checks=0; fi
+  if [ -n "$from" ]; then start=$from; else start=$((before + height - count)); fi
+  end=$((start + count - 1))
+  if [ "$end" -gt "$last" ]; then end=$last; fi
+  if [ "$try" -ge 3 ]; then start=$((start - 500)); fi
+  if [ "$start" -lt 0 ]; then start=0; fi
+  if [ "$start" -gt "$end" ]; then start=$end; fi
+  # -N keeps the spaces that end a row, for their colours; older tmux lack it.
+  out=$(capture -N 2>/dev/null) || out=$(capture)
+  after=$(printf '%s\n' "$out" | head -n 1)
+  if [ "$after" = "$before" ] || [ "$try" -ge 3 ]; then break; fi
+  try=$((try + 1))
+done
+moved=$((after - before))
+printf '%s|%s|%s|%s\n%s\n' "$found" "$((start + moved))" "$((end - start + 1))" "$checks" "$out"
 "#;
 
 /// Replaces a session's pane command with `ARGS…` (killing any running
@@ -212,8 +289,6 @@ pub struct NewSession<'a> {
     pub agent: Option<(i64, &'a Launch)>,
     /// Optional pre-assigned agent session UUID saved as `@lc_session_id`.
     pub session_id: Option<&'a str>,
-    /// Terminal scroll mode (`"tmux"` or `"xterm"`); defaults to `"tmux"`.
-    pub scroll: Option<&'a str>,
 }
 
 /// The `NEW_SESSION` script with its arguments.
@@ -245,7 +320,6 @@ pub fn new_session_script(
         awake.into(),
         remote.into(),
         session_id.into(),
-        session.scroll.unwrap_or("tmux").into(),
     ];
     for pair in session.env {
         args.push("-e".into());
@@ -306,6 +380,176 @@ pub fn capture_command(tmux: &str, name: &str) -> Result<RemoteCommand, QuoteErr
         .arg(&current(name))?
         .flag("-S")
         .arg(&format!("-{LINK_LINES}"))
+}
+
+/// Rows of a pane, as the browser asks for them while it scrolls.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryQuery {
+    /// The browser's number for the answer.
+    pub id: u32,
+    /// The pane (`%N`) of an earlier answer; otherwise the one at `col`, `row`.
+    #[serde(default)]
+    pub pane: Option<String>,
+    #[serde(default)]
+    pub col: u32,
+    #[serde(default)]
+    pub row: u32,
+    /// The first row, counted from the oldest; otherwise the last `count` rows.
+    #[serde(default)]
+    pub from: Option<u32>,
+    pub count: u32,
+    /// `checks` rows from here come as well: they tell whether tmux dropped
+    /// old rows since, which moves all the others.
+    #[serde(default)]
+    pub check: u32,
+    #[serde(default)]
+    pub checks: u32,
+    /// Only what the pane is, no rows.
+    #[serde(default)]
+    pub peek: bool,
+}
+
+/// The most rows in one answer.
+const MAX_ROWS: u32 = 1000;
+const MAX_CHECKS: u32 = 50;
+/// More than any history; keeps the script's sums in range.
+const MAX_POSITION: u32 = 100_000_000;
+
+impl HistoryQuery {
+    pub fn is_valid(&self) -> bool {
+        let pane = self.pane.as_deref().is_none_or(|pane| {
+            pane.strip_prefix('%').is_some_and(|number| {
+                (1..=9).contains(&number.len()) && number.bytes().all(|b| b.is_ascii_digit())
+            })
+        });
+        pane && (1..=MAX_ROWS).contains(&self.count)
+            && self.checks <= MAX_CHECKS
+            && [self.col, self.row, self.from.unwrap_or(0), self.check]
+                .iter()
+                .all(|position| *position <= MAX_POSITION)
+    }
+}
+
+/// A pane and some of its rows, with their colours as escape sequences.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct History {
+    pub pane: String,
+    /// Where the pane is on the terminal, a status bar on top included.
+    pub left: u32,
+    pub top: u32,
+    pub width: u32,
+    pub height: u32,
+    /// A full-screen program: it leaves no history.
+    pub alternate: bool,
+    /// The program asked for the mouse, tmux passes it on, and the pane is in
+    /// one of tmux's modes.
+    pub program_mouse: bool,
+    pub tmux_mouse: bool,
+    pub mode: bool,
+    /// Rows above the screen, and the most that tmux keeps.
+    pub size: u32,
+    pub limit: u32,
+    /// Where `rows` start.
+    pub from: u32,
+    pub rows: Vec<String>,
+    pub checked: Vec<String>,
+}
+
+pub fn history_script(tmux: &str, name: &str, query: &HistoryQuery) -> Result<Script, QuoteError> {
+    let from = query.from.map(|from| from.to_string()).unwrap_or_default();
+    Script::new(
+        HISTORY,
+        &[
+            tmux,
+            name,
+            query.pane.as_deref().unwrap_or(""),
+            &query.col.to_string(),
+            &query.row.to_string(),
+            &from,
+            &query.count.to_string(),
+            &query.check.to_string(),
+            &query.checks.to_string(),
+            if query.peek { "1" } else { "0" },
+        ],
+    )
+}
+
+/// Reads what `HISTORY` printed.
+pub fn parse_history(stdout: &str) -> Option<History> {
+    let mut lines = stdout.split('\n');
+    let fields: Vec<&str> = lines.next()?.split('|').collect();
+    let [pane, numbers @ ..] = fields.as_slice() else {
+        return None;
+    };
+    let numbers: Vec<u32> = numbers
+        .iter()
+        .map(|field| field.parse().ok())
+        .collect::<Option<_>>()?;
+    let [
+        left,
+        top,
+        width,
+        height,
+        alternate,
+        program,
+        mode,
+        mouse,
+        limit,
+        from,
+        count,
+        checks,
+    ] = numbers[..]
+    else {
+        return None;
+    };
+    let size = lines.next()?.parse().ok()?;
+    // The shell drops the empty rows at the end.
+    let mut take = |count: u32| -> Vec<String> {
+        (0..count)
+            .map(|_| lines.next().unwrap_or("").to_owned())
+            .collect()
+    };
+    let checked = take(checks.min(MAX_CHECKS));
+    let rows = take(count.min(2 * MAX_ROWS));
+    Some(History {
+        pane: pane.to_string(),
+        left,
+        top,
+        width,
+        height,
+        alternate: alternate != 0,
+        program_mouse: program != 0,
+        tmux_mouse: mouse != 0,
+        mode: mode != 0,
+        size,
+        limit,
+        from,
+        rows,
+        checked,
+    })
+}
+
+pub async fn history(
+    session: &Session,
+    tmux: &str,
+    name: &str,
+    query: &HistoryQuery,
+) -> Result<History, TmuxError> {
+    let script = history_script(tmux, name, query)?;
+    let output = session.run_script(&script, TIMEOUT).await?;
+    if !output.success() {
+        let stderr = output.stderr_summary();
+        if stderr.contains("can't find") || no_server(&stderr) {
+            return Err(TmuxError::NotFound);
+        }
+        return Err(TmuxError::Failed(stderr));
+    }
+    if output.truncated {
+        return Err(TmuxError::Failed("the history is too large".into()));
+    }
+    parse_history(&output.stdout_text())
+        .ok_or_else(|| TmuxError::Failed("could not read the history".into()))
 }
 
 pub fn kill_command(tmux: &str, name: &str) -> Result<RemoteCommand, QuoteError> {
@@ -671,7 +915,6 @@ mod tests {
                 env: &env,
                 agent: Some((7, &launch)),
                 session_id: Some("11111111-2222-4333-8444-555555555555"),
-                scroll: None,
             },
         )
         .unwrap();
@@ -679,13 +922,13 @@ mod tests {
         assert_eq!(
             script.command.as_str(),
             "/bin/sh -s -- '/usr/bin/tmux' 'work' '~/code' '7' 'full' 'on' \
-             '11111111-2222-4333-8444-555555555555' 'tmux' '-e' 'LANG=C.UTF-8' \
+             '11111111-2222-4333-8444-555555555555' '-e' 'LANG=C.UTF-8' \
              '/bin/zsh' '-c' 'x'\\\\';'"
         );
         let shell = new_session_script(tmux, "work", "~", &NewSession::default()).unwrap();
         assert_eq!(
             shell.command.as_str(),
-            "/bin/sh -s -- '/usr/bin/tmux' 'work' '~' '' '' '' '' 'tmux'"
+            "/bin/sh -s -- '/usr/bin/tmux' 'work' '~' '' '' '' ''"
         );
     }
 
@@ -812,12 +1055,21 @@ mod tests {
 
     /// Runs a fixed script as `Session::run_script` does: on standard input.
     fn run_script(script: &Script, dir: &std::path::Path) -> (Option<i32>, String) {
+        let output = script_output(script, dir);
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    }
+
+    fn script_output(script: &Script, dir: &std::path::Path) -> std::process::Output {
         use std::io::Write;
         let mut child = Command::new("sh")
             .arg("-c")
             .arg(script.command.as_str())
             .env("TMUX_TMPDIR", dir)
             .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
@@ -827,11 +1079,7 @@ mod tests {
             .unwrap()
             .write_all(script.body.as_bytes())
             .unwrap();
-        let output = child.wait_with_output().unwrap();
-        (
-            output.status.code(),
-            String::from_utf8_lossy(&output.stderr).into_owned(),
-        )
+        child.wait_with_output().unwrap()
     }
 
     /// A folder for a tmux server of the test's own (`TMUX_TMPDIR`): the
@@ -1020,7 +1268,6 @@ mod tests {
             env: &launch.env,
             agent: Some((7, &launch)),
             session_id: None,
-            scroll: None,
         };
         let script = new_session_script(&tmux, "agent", &folder, &new).unwrap();
         assert_eq!(run_script(&script, &dir).0, Some(0));
@@ -1073,7 +1320,6 @@ mod tests {
             env: &[],
             agent: Some((8, &long)),
             session_id: None,
-            scroll: None,
         };
         let script = new_session_script(&tmux, "long", &folder, &new).unwrap();
         assert_eq!(run_script(&script, &dir).0, Some(0));
@@ -1093,6 +1339,137 @@ mod tests {
             parse_list(&stdout).into_iter().map(|s| s.name).collect()
         };
         assert_eq!(names, ["agent", "long", "shell"]);
+    }
+
+    #[test]
+    fn history_with_the_real_tmux() {
+        let Some(tmux) = installed_tmux() else {
+            eprintln!("tmux is not installed: skipped");
+            return;
+        };
+        let server = TmuxDir::new(&tmux, "history");
+        let dir = server.path.clone();
+        let read = |query: &HistoryQuery| {
+            let script = history_script(&tmux, "work", query).unwrap();
+            let output = script_output(&script, &dir);
+            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            assert!(output.status.success(), "{stderr}");
+            let mut read = parse_history(&String::from_utf8_lossy(&output.stdout)).unwrap();
+            // With -N tmux fills some rows with spaces.
+            for row in read.rows.iter_mut().chain(&mut read.checked) {
+                row.truncate(row.trim_end().len());
+            }
+            read
+        };
+        let query = |from: Option<u32>, count: u32| HistoryQuery {
+            id: 1,
+            pane: None,
+            col: 0,
+            row: 0,
+            from,
+            count,
+            check: 0,
+            checks: 0,
+            peek: false,
+        };
+        let launch = Launch {
+            env: vec![],
+            argv: vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                "printf '\\033[31mred\\033[0m\\n'; seq 2 5000; read x; seq 5001 13000; read x; \
+                 printf '\\033[?1049hfull'; sleep 60"
+                    .into(),
+            ],
+            awake: Awake::No,
+            remote_control: None,
+        };
+        let new = NewSession {
+            env: &["LANG=C.UTF-8".to_string()],
+            agent: Some((1, &launch)),
+            session_id: None,
+        };
+        let script = new_session_script(&tmux, "work", "/tmp", &new).unwrap();
+        assert_eq!(run_script(&script, &dir), (Some(0), String::new()));
+        let peek = HistoryQuery {
+            peek: true,
+            ..query(None, 1)
+        };
+        assert!(wait_for(|| read(&peek).size > 4900));
+
+        // The limit holds for the session's first pane, and nothing is lost.
+        let last = read(&query(None, 40));
+        assert_eq!((last.limit, last.rows.len()), (10000, 40));
+        assert_eq!((last.width, last.height, last.top), (80, 24, 0));
+        assert!(last.tmux_mouse && !last.program_mouse && !last.alternate && !last.mode);
+        assert_eq!(last.from, last.size + 24 - 40);
+        assert_eq!(last.rows[38], "5000");
+        assert_eq!(last.rows[39], "");
+        let first = read(&query(Some(0), 3));
+        assert_eq!((first.from, first.rows.len()), (0, 3));
+        assert!(first.rows[0].contains("\u{1b}[31mred"), "{first:?}");
+        assert_eq!(first.rows[1..], ["2", "3"]);
+
+        // Known rows come along, from the same moment as the others.
+        let checked = read(&HistoryQuery {
+            pane: Some(last.pane.clone()),
+            check: 100,
+            checks: 2,
+            ..query(Some(199), 2)
+        });
+        assert_eq!(checked.checked, ["101", "102"]);
+        assert_eq!(checked.rows, ["200", "201"]);
+
+        // A full history drops its oldest tenth at a time: rows move by that.
+        let send = |key: &str| {
+            let sent = Command::new(&tmux)
+                .args(["send-keys", "-t", "=work:", key])
+                .env("TMUX_TMPDIR", &dir)
+                .status();
+            assert!(sent.unwrap().success());
+        };
+        send("Enter");
+        assert!(wait_for(|| read(&query(None, 2)).rows[0] == "13000"));
+        let row: u32 = read(&query(Some(0), 1)).rows[0].parse().unwrap();
+        assert_eq!((row - 1) % 1000, 0, "{row}");
+
+        // A full-screen program has none.
+        send("Enter");
+        assert!(wait_for(|| read(&query(None, 5)).alternate));
+        assert!(read(&query(None, 5)).rows.is_empty());
+
+        let gone = HistoryQuery {
+            pane: Some("%99".into()),
+            ..query(None, 5)
+        };
+        let output = script_output(&history_script(&tmux, "work", &gone).unwrap(), &dir);
+        assert!(!output.status.success());
+    }
+
+    #[test]
+    fn history_queries_are_checked() {
+        let parse = |text: &str| {
+            serde_json::from_str::<HistoryQuery>(text).is_ok_and(|query| query.is_valid())
+        };
+        assert!(parse(r#"{"id":1,"count":100,"col":3,"row":2}"#));
+        assert!(parse(
+            r#"{"id":1,"count":1000,"pane":"%12","from":0,"check":5,"checks":20}"#
+        ));
+        for bad in [
+            r#"{"id":1,"count":0}"#,
+            r#"{"id":1,"count":1001}"#,
+            r#"{"id":1,"count":1,"checks":51}"#,
+            r#"{"id":1,"count":1,"from":-1}"#,
+            r#"{"id":1,"count":1,"from":4000000000}"#,
+            r#"{"id":1,"count":1,"pane":"work"}"#,
+            r#"{"id":1,"count":1,"pane":"%"}"#,
+            r#"{"id":1,"count":1,"pane":"%1;ls"}"#,
+            r#"{"id":1,"count":1,"other":1}"#,
+        ] {
+            assert!(!parse(bad), "{bad}");
+        }
+        assert_eq!(parse_history("%1|0|0"), None);
+        assert_eq!(parse_history("%1|0|0|80|24|0|0|0|1|2000|0|1|0\nx\n"), None);
     }
 
     #[test]

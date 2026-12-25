@@ -193,7 +193,6 @@ pub fn router(state: AppState) -> Router {
         .route("/machines/{id}/usage", get(sessions::usage))
         .route("/machines/{id}/usage/codex", get(sessions::codex_usage))
         .route("/machines/{id}/screen", get(super::screen::attach))
-        .route("/settings", get(get_settings).put(update_settings))
         .route(
             "/machines/{id}/screen/setup-script",
             get(get_screen_setup_script).post(stage_screen_setup_script),
@@ -755,42 +754,6 @@ async fn enable_wayvnc_service(
     let machine = state.machine(id).await?;
     let path = state.access.enable_wayvnc_service(&machine).await?;
     Ok(Json(WayvncServiceResult { path }))
-}
-
-#[derive(Serialize)]
-struct AppSettings {
-    terminal_scroll: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct UpdateSettings {
-    terminal_scroll: Option<String>,
-}
-
-async fn get_settings(State(state): State<AppState>) -> ApiResult<Json<AppSettings>> {
-    Ok(Json(AppSettings {
-        terminal_scroll: state.db.terminal_scroll().await?,
-    }))
-}
-
-async fn update_settings(
-    State(state): State<AppState>,
-    input: Result<Json<UpdateSettings>, JsonRejection>,
-) -> ApiResult<Json<AppSettings>> {
-    let Json(input) = input?;
-    if let Some(mode) = input.terminal_scroll {
-        if mode != "tmux" && mode != "xterm" {
-            return Err(ApiError::Invalid(FieldError {
-                field: "terminal_scroll",
-                message: "must be 'tmux' or 'xterm'".into(),
-            }));
-        }
-        state.db.set_terminal_scroll(&mode).await?;
-    }
-    Ok(Json(AppSettings {
-        terminal_scroll: state.db.terminal_scroll().await?,
-    }))
 }
 
 /// No Debug derive and no echoing extractor errors: this carries secrets.

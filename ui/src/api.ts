@@ -158,12 +158,6 @@ export interface ScreenSetupScript {
   script: string
 }
 
-export type TerminalScroll = "tmux" | "xterm"
-
-export interface AppSettings {
-  terminal_scroll: TerminalScroll
-}
-
 export type CiRunnerState = "disabled" | "starting" | "idle" | "running_job" | "draining" | "unknown" | "failed"
 export type CiRunnerMode = "container" | "native"
 export type CiRunnerProvider = "github" | "gitlab" | "gitea" | "forgejo"
@@ -665,13 +659,6 @@ function parseScreenSetupScript(value: unknown): ScreenSetupScript {
   }
 }
 
-function parseAppSettings(value: unknown): AppSettings {
-  if (!isObject(value)) fail("settings is not an object")
-  const mode = value.terminal_scroll
-  if (mode !== "tmux" && mode !== "xterm") fail("terminal_scroll must be tmux or xterm")
-  return { terminal_scroll: mode }
-}
-
 function parseWayvncService(value: unknown): { path: string } {
   if (!isObject(value)) fail("wayvnc service response is not an object")
   return { path: field(value, "path", isString, "a string") }
@@ -1107,8 +1094,6 @@ export interface Api {
   finishPasskey(credential: ReturnType<PublicKeyCredential["toJSON"]>): Promise<void>
   beginRemoval(code: string): Promise<{ publicKey: PublicKeyCredentialRequestOptionsJSON }>
   finishRemoval(credential: ReturnType<PublicKeyCredential["toJSON"]>): Promise<void>
-  getSettings(): Promise<AppSettings>
-  updateSettings(input: Partial<AppSettings>): Promise<AppSettings>
   /** Starts installing tmux with the machine's Homebrew; returns the live status and log. */
   installTmux(id: number): Promise<TmuxInstall>
   installWindowsHelper(id: number): Promise<Enrollment>
@@ -1320,8 +1305,6 @@ export function createApi(rawFetch: Fetch = browserFetch, origin = typeof locati
     beginRemoval: code => call("POST", "/api/passkey/remove", value =>
       value as { publicKey: PublicKeyCredentialRequestOptionsJSON }, { code }),
     finishRemoval: credential => call("POST", "/api/passkey/remove/finish", nothing, credential),
-    getSettings: () => call("GET", "/api/settings", parseAppSettings),
-    updateSettings: (input) => call("PUT", "/api/settings", parseAppSettings, input),
     installTmux: (id) => call("POST", `${machine(id)}/ssh/install-tmux`, parseTmuxInstall),
     installWindowsHelper: (id) => call("POST", `${machine(id)}/ssh/install-windows-helper`, parseEnrollment),
     getTmuxInstall: (id) => call("GET", `${machine(id)}/ssh/install-tmux`, parseOptionalTmuxInstall),

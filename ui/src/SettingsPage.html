@@ -1,9 +1,8 @@
-<script :setup="{ api, theme, skew = 0, tunnel = null, initialTab = 'general' }">
+<script :setup="{ api, theme, skew = 0, tunnel = null, initialTab = 'appearance' }">
   const { nextSettingsTab, SETTINGS_SECTIONS } = await import("./settingsTabs")
   const SubModal = await import("./SubModal.html")
   const CodeForm = await import("./CodeForm.html")
   const IntegrationsPage = await import("./IntegrationsPage.html")
-  const { isConnectionMessage } = await import("./api")
   const Updates = await import("./Updates.html")
   const Passkeys = await import("./Passkeys.html")
   const TunnelPasskeys = await import("./TunnelPasskeys.html")
@@ -66,11 +65,6 @@
   document.addEventListener("keydown",keydown,true)
   $destroyed(()=>document.removeEventListener("keydown",keydown,true))
 
-  let loading = true
-  let loaded = false
-  let saving = false
-  let error = ""
-  let terminalScroll = "tmux"
   const { edgeSpines } = await import("./books")
   const { rightTurns } = await import("./bookTurn")
   let alwaysRight = rightTurns()
@@ -125,47 +119,6 @@
     $self(".tab.active")?.focus()
   }
 
-  const load = async () => {
-    loading = true
-    error = ""
-    try {
-      const settings = await api.getSettings()
-      terminalScroll = settings.terminal_scroll
-      loaded = true
-    } catch (failure) {
-      error = failure?.message || "Could not load settings."
-    } finally {
-      loading = false
-    }
-  }
-
-  const setScroll = async (mode) => {
-    if (saving || mode === terminalScroll) return
-    const prev = terminalScroll
-    terminalScroll = mode
-    saving = true
-    error = ""
-    try {
-      const updated = await api.updateSettings({ terminal_scroll: mode })
-      terminalScroll = updated.terminal_scroll
-      showToast(
-        mode === "xterm"
-          ? "Terminal scroll set to browser (xterm.js). Applies to new sessions."
-          : "Terminal scroll set to tmux (mouse). Applies to new sessions.",
-      )
-    } catch (failure) {
-      terminalScroll = prev
-      error = failure?.message || "Could not save settings."
-      showToast(error, { tone: "error" })
-    } finally {
-      saving = false
-    }
-  }
-
-  load()
-  $destroyed(api.onConnectionChange(connected => {
-    if (connected && isConnectionMessage(error) && !saving) load()
-  }))
   await $mounted()
   revealTab()
 </script>
@@ -190,38 +143,7 @@
     </div>
   <div class="settings-room">
     <div class="settings-content" :inert="!!step" id="settings-panel" role="tabpanel" :aria-labelledby="'settings-tab-'+tab">
-  <div :if="tab === 'general'" class="panel">
-    <p :if="error && !isConnectionMessage(error)" class="notice error" role="alert">{{ error }}</p>
-
-    <div class="group">
-      <h2 class="settings-heading">Terminal scroll</h2>
-      <p class="desc">How the mouse wheel and trackpad scroll in new tmux sessions. Existing sessions keep their current setting.</p>
-      <div class="choices" role="radiogroup" aria-label="Terminal scroll mode">
-        <label class="choice" :class.selected="loaded && terminalScroll === 'tmux'">
-          <input type="radio" name="terminal_scroll" value="tmux" :checked="terminalScroll === 'tmux'"
-            :disabled="loading || saving || !loaded" @change="setScroll('tmux')" />
-          <span class="choice-title"><strong>tmux (mouse)</strong><span class="badge">{{ loaded && terminalScroll === "tmux" ? "In use" : "Default" }}</span></span>
-          <span class="choice-text">
-            Scrolls tmux's real history (including output from before opening the tab) and copies selections to the
-            OS clipboard via OSC 52. Hold <kbd>Shift</kbd> (or <kbd>Option</kbd> on macOS) for native browser
-            selection.
-          </span>
-        </label>
-        <label class="choice" :class.selected="loaded && terminalScroll === 'xterm'">
-          <input type="radio" name="terminal_scroll" value="xterm" :checked="terminalScroll === 'xterm'"
-            :disabled="loading || saving || !loaded" @change="setScroll('xterm')" />
-          <span class="choice-title"><strong>Browser (xterm.js)</strong><span :if="loaded && terminalScroll === 'xterm'" class="badge">In use</span></span>
-          <span class="choice-text">
-            Uses xterm.js's native scrollbar and regular text selection by setting <code>mouse off</code> and
-            disabling tmux's alternate screen (<code>smcup@:rmcup@</code>). Only keeps output seen while the tab is
-            open; full-screen TUIs may appear in the scrollback.
-          </span>
-        </label>
-      </div>
-    </div>
-  </div>
-
-  <div :elseif="tab === 'appearance'" class="panel">
+  <div :if="tab === 'appearance'" class="panel">
     <div class="group">
       <h2 class="settings-heading">Interface</h2>
       <div class="setting-row">
@@ -370,7 +292,6 @@
   .choice-text {font-size:.8125rem;line-height:1.5;color:var(--ink-3);}
   .badge {flex:none;font-size:.75rem;font-weight:600;padding:.0625rem .5rem;border:1px solid var(--border);border-radius:999px;color:var(--ink-3);}
   .selected .badge {border-color:color-mix(in srgb,var(--accent) 45%,transparent);background:var(--accent-soft);color:var(--accent-ink);}
-  .choice-text code, .choice-text kbd {font-family:var(--font-mono);font-size:.75rem;padding:.0625rem .25rem;border-radius:.25rem;background:var(--surface);border:1px solid var(--border);}
   .preview {display:block;width:100%;height:auto;border:1px solid var(--border);border-radius:var(--radius-md);background:var(--bg);}
   .preview .spine {fill:var(--surface);stroke:var(--border-strong);}
   .preview .screen {fill:var(--term-bg);stroke:var(--border);}

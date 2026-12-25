@@ -6,7 +6,8 @@
 import type { MachineStatus } from "./api"
 import { assertPasskey } from "./passkeys"
 import { copyText } from "./clipboard"
-import { binaryStringBytes, TerminalConnection, type TerminalState } from "./terminal"
+import { scrollback } from "./scrollback"
+import { binaryStringBytes, HistoryInterrupted, TerminalConnection, type TerminalState } from "./terminal"
 import { showToast } from "./toast"
 import { touchKeyBytes, withCtrl, type TouchKey } from "./touchKeys"
 
@@ -24,6 +25,8 @@ export interface Screen {
   press(key: TouchKey): void
   /** Holds Ctrl for the next key; `onCtrl` says when it is let go. */
   holdCtrl(on: boolean): void
+  /** Leaves the history for the live screen. */
+  toLatest(): void
   /** Closes the connection and removes the terminal. */
   dispose(): void
 }
@@ -34,18 +37,24 @@ export async function openScreen(
   onState: (state: TerminalState) => void,
   reconnect = true,
   onCtrl: (held: boolean) => void = () => undefined,
+  /** For a tmux session, which keeps the history: reading it began or ended. */
+  onReading?: (reading: boolean) => void,
 ): Promise<Screen> {
   const [{ Terminal }, { FitAddon }] = await Promise.all([
     import("@xterm/xterm"),
     import("@xterm/addon-fit"),
     import("@xterm/xterm/css/xterm.css"),
+    import("./scrollback.css"),
   ])
+  const theme = { background: "#0d121c", foreground: "#f1f5f9", cursor: "#a3e635" }
   const term = new Terminal({
     cursorBlink: true,
     fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace',
     fontSize: 14,
-    scrollback: 5000,
-    theme: { background: "#0d121c", foreground: "#f1f5f9", cursor: "#a3e635" },
+    // tmux redraws its screen instead of printing lines: what would go here is
+    // not the history. (With 0 there would be no room for the scroll bar.)
+    scrollback: onReading ? 1 : 5000,
+    theme,
   })
   const fit = new FitAddon()
   term.loadAddon(fit)
@@ -83,11 +92,30 @@ export async function openScreen(
 
   const connection = new TerminalConnection({
     url, reconnect, verify: reconnect ? undefined : assertPasskey,
-    onOutput: (data) => term.write(data),
+    onOutput: (data) => {
+      term.write(data)
+      reader.touched()
+    },
     onState: (state) => {
       onState(state)
       if (state.kind === "open") term.focus()
     },
+  })
+  const reader = scrollback({
+    term, host, theme,
+    ask: onReading && ((request) => connection.history(request)),
+    send: (data) => connection.send(data),
+    onReading: (reading) => onReading?.(reading),
+    onError: (error) => {
+      if (!(error instanceof HistoryInterrupted)) showToast(`Could not read the history: ${error.message}.`, { tone: "error" })
+    },
+  })
+  term.onKey(() => reader.close())
+  term.attachCustomKeyEventHandler((event) => {
+    if (!onReading || !event.shiftKey || (event.key !== "PageUp" && event.key !== "PageDown")) return true
+    if (event.type === "keydown") reader.page(event.key === "PageUp" ? -0.9 : 0.9)
+    event.preventDefault()
+    return false
   })
   let ctrlHeld = false
   const holdCtrl = (on: boolean) => {
@@ -98,12 +126,16 @@ export async function openScreen(
   term.onData((data) => {
     // xterm.js also answers the program's queries here, all starting with ESC:
     // those are not the key Ctrl waits for.
+    if (!data.startsWith("\x1b")) reader.close()
     if (!ctrlHeld || data.startsWith("\x1b")) return connection.send(data)
     holdCtrl(false)
     connection.send(withCtrl(data))
   })
   term.onBinary((data) => connection.send(binaryStringBytes(data)))
-  term.onResize(({ cols, rows }) => connection.resize(cols, rows))
+  term.onResize(({ cols, rows }) => {
+    connection.resize(cols, rows)
+    reader.resized()
+  })
 
   // Fits the terminal to its box when the box changes, once it settles; and
   // when its tab comes back to the front.
@@ -121,13 +153,16 @@ export async function openScreen(
     retry: () => connection.retry(),
     focus: () => term.focus(),
     press: (key) => {
+      reader.close()
       connection.send(touchKeyBytes(key, term.modes.applicationCursorKeysMode, ctrlHeld))
       holdCtrl(false)
       term.scrollToBottom()
     },
     holdCtrl,
-    paste: (text) => { term.paste(text); term.focus() },
+    paste: (text) => { reader.close(); term.paste(text); term.focus() },
+    toLatest: () => { reader.close(); term.focus() },
     dispose: () => {
+      reader.dispose()
       clearTimeout(settle)
       observer.disconnect()
       mobile.removeEventListener("change", fitShown)

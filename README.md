@@ -129,6 +129,19 @@ Before changing the gateway URL, remove the passkey on its original origin
 using both the passkey and a fresh TOTP code. Resetting TOTP does not
 remove it.
 
+## Scrolling a tmux session
+
+Scroll up with the wheel, a finger or **Shift+PageUp** to read the session's
+history. It opens over the terminal at the same place and moves freely, and
+new output does not move it. Only the part you scroll to is read from the
+machine. Typing, scrolling down to the end or **Go to the end** returns to the
+live screen. Select text in it as on any page.
+
+New sessions keep 10,000 lines, or more if your tmux is set to. Sessions made
+by v0.0.28 or earlier keep 2,000 unless your tmux says otherwise. Programs that
+use the full screen, such as `vim` and `less`, leave no history: they receive
+the scroll themselves.
+
 ## Remote files
 
 Choose **Files** on an online machine with verified SSH to browse its home

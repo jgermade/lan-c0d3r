@@ -5,6 +5,7 @@ import {
   binaryStringBytes,
   canWakeTerminal,
   exitState,
+  HistoryInterrupted,
   INPUT_CHUNK,
   inputChunks,
   MAX_ATTEMPTS,
@@ -372,4 +373,48 @@ describe("terminal Wake-on-LAN", () => {
 it("uses the gateway socket route, not a machine SSH route, for the local shell", () => {
   expect(attachUrl({ protocol: "https:", host: "gateway.local" }, -1, null, 100, 30))
     .toBe("wss://gateway.local/api/host/shell?cols=100&rows=30")
+})
+
+describe("reading the history", () => {
+  const answer = {
+    pane: "%1", left: 0, top: 0, width: 80, height: 24, alternate: false, program_mouse: false, tmux_mouse: true,
+    mode: false, size: 5, limit: 10000, from: 3, rows: ["a"], checked: [],
+  }
+  const connected = () => {
+    const sockets: FakeSocket[] = []
+    const timers: (() => void)[] = []
+    const connection = new TerminalConnection({
+      url: () => "ws://x", onOutput: () => undefined, onState: () => undefined,
+      openSocket: (url) => { const socket = new FakeSocket(url); sockets.push(socket); return socket },
+      setTimer: (run) => timers.push(run), clearTimer: () => undefined,
+    })
+    connection.connect(80, 24)
+    return { connection, socket: sockets[0], timers }
+  }
+
+  it("matches each answer with its question", async () => {
+    const { connection, socket } = connected()
+    await expect(connection.history({ count: 10 })).rejects.toThrow(HistoryInterrupted)
+    socket.accept()
+    const first = connection.history({ count: 10, col: 1, row: 2 })
+    expect(JSON.parse(socket.sent[0] as string)).toEqual({ type: "history", id: 1, count: 10, col: 1, row: 2 })
+    await expect(connection.history({ count: 1 })).rejects.toThrow(/already/)
+    socket.text({ type: "history", id: 9, ...answer })
+    socket.text({ type: "history", id: 1, ...answer })
+    await expect(first).resolves.toMatchObject({ from: 3, rows: ["a"] })
+    const second = connection.history({ count: 1 })
+    socket.text({ type: "history", id: 2, error: "no session has that name", code: "no_session" })
+    await expect(second).rejects.toThrow("no session has that name")
+  })
+
+  it("does not wait for ever, nor for a connection that went", async () => {
+    const { connection, socket, timers } = connected()
+    socket.accept()
+    const slow = connection.history({ count: 1 })
+    timers[0]()
+    await expect(slow).rejects.toThrow(/too long/)
+    const cut = connection.history({ count: 1 })
+    socket.drop()
+    await expect(cut).rejects.toThrow(HistoryInterrupted)
+  })
 })

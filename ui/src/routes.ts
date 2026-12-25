@@ -9,7 +9,6 @@ export type Route =
   | { page: "machines"; sessionsFor: number | null }
   | { page: "profiles" }
   | { page: "devices" }
-  | { page: "settings" }
   | { page: "appearance" }
   | { page: "tunnel" }
   | { page: "security" }
@@ -39,7 +38,8 @@ export function parseRoute(hash: string): Route {
   if (hash === "#/machines") return { page: "machines", sessionsFor: null }
   if (hash === PROFILES_HREF) return { page: "profiles" }
   if (hash === DEVICES_HREF) return { page: "devices" }
-  if (hash === SETTINGS_HREF) return { page: "settings" }
+  // Settings opens on its first section.
+  if (hash === SETTINGS_HREF) return { page: "appearance" }
   if (hash === APPEARANCE_HREF) return { page: "appearance" }
   if (hash === TUNNEL_HREF) return { page: "tunnel" }
   if (hash === SECURITY_HREF) return { page: "security" }
