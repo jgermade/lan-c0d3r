@@ -5,6 +5,7 @@
   const { deviceName, when } = await import("./auth")
   const { browserProblem, passkeySignIn, promptError, registerPasskey } = await import("./passkeys")
   const { TUNNEL_HREF } = await import("./routes")
+  const { lifetimeText } = await import("./tunnel")
   const { showToast } = await import("./toast")
 
   const problem = browserProblem()
@@ -57,6 +58,23 @@
     },
   })
 
+  const askLifetime = (select) => {
+    const minutes = Number(select.value)
+    // It changes once the code is right, not before.
+    select.value = String(view.unbound_minutes)
+    if (minutes === view.unbound_minutes) return
+    requestStep({
+      title: `Stay signed in for ${lifetimeText(minutes)}`,
+      message: "Longer is more comfortable; shorter leaves less time to whoever gets hold of an unlocked device or its cookies.",
+      button: "Change it",
+      label: "A code, to confirm",
+      submit: async (code) => {
+        view = await api.setUnboundMinutes(minutes, code)
+        showToast(`Sessions now last ${lifetimeText(minutes)} without use.`)
+      },
+    })
+  }
+
   const tryIt = async () => {
     trying = true
     try {
@@ -97,6 +115,12 @@
       <p>Sign in with one now to check that it works. This page then opens again.</p>
       <button type="button" class="btn" :disabled="trying" @click="tryIt">{{ trying ? "Waiting for the passkey…" : "Sign in with a passkey" }}</button>
     </div>
+    <label :if="view.origin" class="try">
+      <span>Stay signed in without use for<small>For browsers that cannot bind the session to the device. Bound sessions last 24 hours. Seven days at most, in any case.</small></span>
+      <select class="field-input" :value="String(view.unbound_minutes)" @change="askLifetime($event.target)">
+        <option :each="minutes in view.unbound_choices" :key="minutes" :value="String(minutes)" :selected="minutes === view.unbound_minutes">{{ lifetimeText(minutes) }}</option>
+      </select>
+    </label>
   </div>
 </section>
 
@@ -115,5 +139,8 @@
   .empty {padding:1rem;border:1px dashed var(--border);border-radius:var(--radius-lg);}
   .try {display:flex;align-items:center;justify-content:space-between;gap:.75rem;}
   .try button {flex:none;}
+  label.try {margin-top:1rem;padding-top:1rem;border-top:1px solid var(--border);font-size:.875rem;}
+  .try small {display:block;margin-top:.2rem;font-size:.75rem;line-height:1.5;color:var(--ink-2);}
+  .try select {flex:none;width:auto;}
   @media(max-width:35rem) { .heading,.try {flex-wrap:wrap;} }
 </style>

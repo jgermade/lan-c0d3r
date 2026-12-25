@@ -9,6 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use hmac::{Hmac, KeyInit, Mac};
+use std::time::Duration;
+
 use passgate::{CredentialStore, SessionStore};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -39,6 +41,13 @@ pub const MAX_DEVICE_NAME: usize = 60;
 /// and the address. Older versions read anything but "off" as `Totp`.
 const TUNNEL_ACCESS: &str = "tunnel_totp";
 const PASSKEY_AT: &str = "passkey ";
+/// The setting with how long a passkey session lasts unused where the browser
+/// cannot bind it to the device, in minutes: one of `UNBOUND_MINUTES`.
+const UNBOUND: &str = "tunnel_unbound_minutes";
+/// passgate's own limit, the default, up to what bound sessions have.
+pub const UNBOUND_MINUTES: [i64; 4] = [10, 60, 12 * 60, 24 * 60];
+/// How long a session lives without use in any case (passgate's default).
+const IDLE: Duration = Duration::from_secs(24 * 3600);
 /// Sent to `revocations` instead of a device: who needs one may have changed.
 pub const ACCESS_CHANGED: i64 = 0;
 
@@ -692,6 +701,65 @@ impl Auth {
         Ok(())
     }
 
+    /// How long a passkey session that is not bound to its device lasts
+    /// unused, in minutes.
+    pub async fn unbound_minutes(&self) -> Result<i64, AuthError> {
+        let stored = self.db.setting(UNBOUND).await?;
+        Ok(stored
+            .and_then(|value| value.parse().ok())
+            .filter(|minutes| UNBOUND_MINUTES.contains(minutes))
+            .unwrap_or(UNBOUND_MINUTES[0]))
+    }
+
+    /// Changes it, to one of `UNBOUND_MINUTES`. Callers ask for a fresh code
+    /// first (invariant 4). Sessions with longer left are cut to it now; the
+    /// rest get it with their next request.
+    pub async fn set_unbound_minutes(&self, minutes: i64) -> Result<(), AuthError> {
+        self.db.set_setting(UNBOUND, minutes.to_string()).await?;
+        let now = self.now();
+        let passgate = self.db.passgate();
+        for session in passgate.sessions_by_user(passkeys::OWNER, now).await? {
+            if !session.is_device_bound() && session.expires_at > now + minutes * 60 {
+                self.extend_unbound(&session.id, minutes).await?;
+            }
+        }
+        tracing::info!(minutes, "how long unbound passkey sessions last changed");
+        Ok(())
+    }
+
+    /// Lets passgate's session `session`, in use now, last as long as was
+    /// chosen, if it is not bound to its device. Returns when it ends, if
+    /// that changed. passgate itself allows 10 minutes at most and renews
+    /// those, so there is nothing to do for them.
+    pub async fn keep_unbound(
+        &self,
+        session: &passgate::Session,
+    ) -> Result<Option<i64>, AuthError> {
+        if session.is_device_bound() {
+            return Ok(None);
+        }
+        let minutes = self.unbound_minutes().await?;
+        let left = session.expires_at - self.now();
+        // Not at every request: once a twelfth of it has gone by.
+        if minutes == UNBOUND_MINUTES[0]
+            || session.expires_at >= session.absolute_expires_at
+            || left > minutes * 55
+        {
+            return Ok(None);
+        }
+        self.extend_unbound(&session.id, minutes).await
+    }
+
+    async fn extend_unbound(&self, id: &str, minutes: i64) -> Result<Option<i64>, AuthError> {
+        let lifetime = Duration::from_secs(minutes.unsigned_abs() * 60);
+        let ends = self
+            .db
+            .passgate()
+            .extend_unbound_session(id, self.now(), lifetime, IDLE)
+            .await?;
+        Ok(ends)
+    }
+
     pub async fn devices(&self) -> Result<Vec<Device>, AuthError> {
         let now = self.now();
         let found = self
@@ -838,7 +906,8 @@ impl Auth {
                     // TOTP over the tunnel comes back on: without a secret, nothing
                     // but the setup page may be served (invariant 2).
                     "DELETE FROM settings WHERE name IN \
-                     ('totp_secret', 'totp_last_step', 'setup_token_hash', 'tunnel_totp')",
+                     ('totp_secret', 'totp_last_step', 'setup_token_hash', 'tunnel_totp', \
+                      'tunnel_unbound_minutes')",
                     [],
                 )?;
                 transaction.execute("DELETE FROM totp_pending", [])?;

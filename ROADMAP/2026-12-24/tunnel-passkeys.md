@@ -155,5 +155,6 @@ gantt
   or a request from a sibling subdomain, and a WebSocket. No exception is needed, and one
   is not made: without `Origin`, those requests are refused like any other.
 - **Browsers without DBSC** are signed out after 10 minutes without the page open, because
-  that is the longest passgate allows an unbound cookie. Devices says which sessions are
+  that is the longest passgate allows an unbound cookie. Since 2026-12-25 the user can
+  choose 1, 12 or 24 hours in Settings → Security. Devices says which sessions are
   bound.
