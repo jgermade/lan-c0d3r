@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest"
 import { machineJson } from "./fixtures"
 import { attachUrl, parseMachine, parseSession, parseSessions, SESSION_NAME } from "./api"
 import {
-  binaryStringBytes,
   canWakeTerminal,
   exitState,
   HistoryInterrupted,
@@ -119,9 +118,6 @@ describe("input", () => {
     expect(big.map((chunk) => chunk.length)).toEqual([INPUT_CHUNK, INPUT_CHUNK, 1])
   })
 
-  it("binary strings are one byte per character", () => {
-    expect(binaryStringBytes("\x1b[M\xff")).toEqual(new Uint8Array([0x1b, 0x5b, 0x4d, 0xff]))
-  })
 })
 
 describe("attach URLs and sessions", () => {

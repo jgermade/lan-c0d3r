@@ -15,8 +15,8 @@ use super::assets::{Asset, Assets};
 
 /// The policy for HTML (STACK.md, Content Security Policy). jq79 runs with
 /// `safeEval`, so scripts need neither `'unsafe-eval'` nor `'unsafe-inline'`.
-/// Styles allow inline: xterm.js draws with `<style>` elements and `style`
-/// attributes (approved in M3). `connect-src 'self'` covers the terminal's
+/// Styles allow inline: components and libraries use `<style>` elements and
+/// `style` attributes (approved in M3). `connect-src 'self'` covers the terminal's
 /// same-origin WebSocket. On a configured Intergate tunnel only, add the
 /// exact validated dashboard renewal path, never a wildcard or LAN-supplied host.
 pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; \

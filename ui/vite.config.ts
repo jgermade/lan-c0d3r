@@ -30,7 +30,7 @@ export default defineConfig({
   // npm packages the pages import are listed instead.
   optimizeDeps: {
     noDiscovery: true,
-    include: ["@xterm/xterm", "@xterm/addon-fit", "@novnc/novnc"],
+    include: ["@novnc/novnc"],
   },
   build: {
     target: "es2022",

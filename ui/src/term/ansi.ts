@@ -1,5 +1,7 @@
-// Turns the rows tmux gives (`capture-pane -e`) into styled pieces of text:
-// colours and attributes as SGR sequences, and line drawing after SO.
+// Text with its colours and attributes: SGR sequences, and the rows that tmux
+// gives (`capture-pane -e`) as styled pieces.
+
+import { clusters, type Cluster } from "./width"
 
 export interface Style {
   fg: string | null
@@ -13,9 +15,12 @@ export interface Style {
 
 export interface Piece extends Style {
   text: string
+  /** How much of the grid it takes. */
+  cells: number
 }
 
-interface State {
+/** What a cell looks like, before a theme gives it its colours. */
+export interface State {
   /** A palette number, a CSS colour, or the terminal's own. */
   fg: number | string | null
   bg: number | string | null
@@ -33,7 +38,6 @@ export interface Theme {
   background: string
 }
 
-// xterm.js's own sixteen colours, so the history looks like the live screen.
 const ANSI = [
   "#2e3436", "#cc0000", "#4e9a06", "#c4a000", "#3465a4", "#75507b", "#06989a", "#d3d7cf",
   "#555753", "#ef2929", "#8ae234", "#fce94f", "#729fcf", "#ad7fa8", "#34e2e2", "#eeeeec",
@@ -50,7 +54,7 @@ export function paletteColor(index: number): string {
   return `rgb(${level(Math.floor(cube / 36))},${level(Math.floor(cube / 6) % 6)},${level(cube % 6)})`
 }
 
-const plain = (): State => ({
+export const plain = (): State => ({
   fg: null, bg: null, bold: false, dim: false, italic: false, underline: false, strike: false, inverse: false, hidden: false,
 })
 
@@ -66,7 +70,7 @@ function extended(codes: number[], at: number): [number | string | null, number]
   return [null, at]
 }
 
-function applySgr(state: State, parameters: string): void {
+export function applySgr(state: State, parameters: string): void {
   const codes: number[] = []
   for (const parameter of parameters.split(";")) {
     const parts = parameter.split(":")
@@ -110,8 +114,8 @@ function applySgr(state: State, parameters: string): void {
 
 const css = (color: number | string | null) => (typeof color === "number" ? paletteColor(color) : color)
 
-function resolve(state: State, theme: Theme): Style {
-  // xterm.js draws bold text of the first eight colours in the bright ones.
+export function resolve(state: State, theme: Theme): Style {
+  // Bold text of the first eight colours has the bright ones, as is usual.
   const bright = state.bold && typeof state.fg === "number" && state.fg < 8
   let fg = css(bright ? (state.fg as number) + 8 : state.fg)
   let bg = css(state.bg)
@@ -121,8 +125,8 @@ function resolve(state: State, theme: Theme): Style {
   return { fg, bg, bold, dim, italic, underline, strike }
 }
 
-const DRAWING: Record<string, string> = {
-  "`": "◆", a: "▒", f: "°", g: "±", j: "┘", k: "┐", l: "┌", m: "└", n: "┼", o: "⎺", p: "⎻", q: "─", r: "⎼", s: "⎽",
+export const DRAWING: Record<string, string> = {
+  "`": "◆", a: "▒", b: "␉", c: "␌", d: "␍", e: "␊", h: "␤", i: "␋", f: "°", g: "±", j: "┘", k: "┐", l: "┌", m: "└", n: "┼", o: "⎺", p: "⎻", q: "─", r: "⎼", s: "⎽",
   t: "├", u: "┤", v: "┴", w: "┬", x: "│", y: "≤", z: "≥", "{": "π", "|": "≠", "}": "£", "~": "·",
 }
 
@@ -140,7 +144,7 @@ export function parseRows(rows: readonly string[], theme: Theme): Piece[][] {
     const push = (text: string) => {
       if (!text) return
       const shown = drawing ? text.replace(/[`-~]/g, (char) => DRAWING[char] ?? char) : text
-      pieces.push({ text: shown, ...resolve(state, theme) })
+      pieces.push({ text: shown, cells: clusters(shown).reduce((sum, { cells }) => sum + cells, 0), ...resolve(state, theme) })
     }
     let at = 0
     for (const match of row.matchAll(SEQUENCE)) {
@@ -151,39 +155,57 @@ export function parseRows(rows: readonly string[], theme: Theme): Piece[][] {
       else if (match[0] === "\x0f") drawing = false
     }
     push(row.slice(at))
-    // tmux fills some rows with spaces: only those with a colour are seen.
-    for (let last = pieces.at(-1); last && !last.bg && !last.underline && !last.strike; last = pieces.at(-1)) {
-      last.text = last.text.trimEnd()
-      if (last.text) break
-      pieces.pop()
-    }
+    trimEnd(pieces)
     return pieces
   })
 }
 
-export type Cell = { text: string; cells: 0 | 1 | 2 }
+/** Drops the spaces that end a row: only those with a colour are seen. */
+export function trimEnd(pieces: Piece[]): void {
+  for (let last = pieces.at(-1); last && !last.bg && !last.underline && !last.strike; last = pieces.at(-1)) {
+    const length = last.text.length
+    last.text = last.text.trimEnd()
+    last.cells -= length - last.text.length
+    if (last.text) break
+    pieces.pop()
+  }
+}
 
-const WIDE = /\p{Emoji_Presentation}|[\u1100-\u115f\u2e80-\u303e\u3041-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6]|[\u{20000}-\u{3fffd}]/u
+/** The SGR sequence that gives `state`, from any other. */
+export function sgr(state: State): string {
+  const codes = ["0"]
+  const flag = (on: boolean, code: string) => { if (on) codes.push(code) }
+  flag(state.bold, "1")
+  flag(state.dim, "2")
+  flag(state.italic, "3")
+  flag(state.underline, "4")
+  flag(state.inverse, "7")
+  flag(state.hidden, "8")
+  flag(state.strike, "9")
+  const color = (value: number | string | null, base: string) => {
+    if (typeof value === "number") codes.push(base, "5", String(value))
+    else if (value) codes.push(base, "2", ...value.slice(4, -1).split(","))
+  }
+  color(state.fg, "38")
+  color(state.bg, "48")
+  return `\x1b[${codes.join(";")}m`
+}
+
 // Latin, and the line and block drawing that a monospace font has.
-const REGULAR = /^[\x20-\x7e\u00a0-\u024f\u2500-\u259f]+/
-const segmenter = "Segmenter" in Intl ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null
+const REGULAR = /^[\x20-\x7e\u00a0-\u00ac\u00ae-\u024f\u2500-\u259f][\u0300-\u036f]*$/
+const ASCII = /^[\x20-\x7e]*$/
 
 /**
  * Splits text where a character may come from another font, whose width is
  * not the grid's: those get a box of their `cells`; `0` is ordinary text.
  */
-export function splitCells(text: string): Cell[] {
-  const found: Cell[] = []
-  while (text) {
-    const regular = REGULAR.exec(text)?.[0]
-    if (regular) {
-      found.push({ text: regular, cells: 0 })
-      text = text.slice(regular.length)
-      continue
-    }
-    const first = segmenter ? segmenter.segment(text)[Symbol.iterator]().next().value!.segment : String.fromCodePoint(text.codePointAt(0)!)
-    found.push({ text: first, cells: WIDE.test(first) ? 2 : 1 })
-    text = text.slice(first.length)
+export function splitCells(text: string, fits = ({ text }: Cluster) => REGULAR.test(text)): Cluster[] {
+  if (ASCII.test(text)) return text ? [{ text, cells: 0 }] : []
+  const found: Cluster[] = []
+  for (const cluster of clusters(text)) {
+    if (!ASCII.test(cluster.text) && !fits(cluster)) found.push(cluster)
+    else if (found.at(-1)?.cells === 0) found.at(-1)!.text += cluster.text
+    else found.push({ text: cluster.text, cells: 0 })
   }
   return found
 }
