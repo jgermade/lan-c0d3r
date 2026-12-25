@@ -86,12 +86,17 @@ pub const HISTORY: &str = r#"set -eu
 tmux=$1 name=$2 pane=$3 col=$4 row=$5 from=$6 count=$7 check=$8 checks=$9 peek=${10}
 format='#{pane_id}|#{pane_left}|#{pane_top}|#{pane_width}|#{pane_height}|#{pane_active}|#{window_zoomed_flag}|#{alternate_on}|#{mouse_any_flag}|#{pane_in_mode}|#{mouse}|#{history_limit}|#{status}|#{status-position}'
 panes=$("$tmux" list-panes -t "=$name:" -F "$format")
-found=$(printf '%s\n' "$panes" | {
+# bash 3.2, macOS's /bin/sh, cannot read a `case` inside `$(…)`: a function can.
+choose() {
   active='' hit=''
   while IFS='|' read -r id left top width height current zoomed alternate any mode mouse limit status position; do
     bar=0
     if [ "$position" = top ]; then
-      case $status in off) ;; on) bar=1 ;; *) bar=$status ;; esac
+      case $status in
+        off) ;;
+        on) bar=1 ;;
+        *) bar=$status ;;
+      esac
     fi
     top=$((top + bar))
     line="$id|$left|$top|$width|$height|${alternate:-0}|${any:-0}|${mode:-0}|${mouse:-0}|$limit"
@@ -105,7 +110,8 @@ found=$(printf '%s\n' "$panes" | {
   done
   if [ -z "$hit" ] && [ -z "$pane" ]; then hit=$active; fi
   printf '%s' "$hit"
-})
+}
+found=$(printf '%s\n' "$panes" | choose)
 if [ -z "$found" ]; then
   echo "can't find pane" >&2
   exit 1
@@ -1064,9 +1070,14 @@ mod tests {
 
     fn script_output(script: &Script, dir: &std::path::Path) -> std::process::Output {
         use std::io::Write;
+        // Machines have other shells: macOS's /bin/sh is bash 3.2.
+        let command = match std::env::var("LAN_C0D3R_TEST_SH") {
+            Ok(shell) => script.command.as_str().replacen("/bin/sh", &shell, 1),
+            Err(_) => script.command.as_str().to_string(),
+        };
         let mut child = Command::new("sh")
             .arg("-c")
-            .arg(script.command.as_str())
+            .arg(command)
             .env("TMUX_TMPDIR", dir)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -1444,6 +1455,28 @@ mod tests {
         };
         let output = script_output(&history_script(&tmux, "work", &gone).unwrap(), &dir);
         assert!(!output.status.success());
+    }
+
+    /// bash 3.2, macOS's /bin/sh, ends a `$(…)` at the `)` of a `case` pattern.
+    #[test]
+    fn scripts_have_no_case_inside_a_substitution() {
+        for script in [NEW_SESSION, RELAUNCH_SESSION, HISTORY] {
+            let code: String = script
+                .lines()
+                .filter(|line| !line.trim_start().starts_with('#'))
+                .flat_map(|line| [line, "\n"])
+                .collect();
+            for (at, _) in code.match_indices("$(") {
+                let rest = &code[at + 2..];
+                let mut depth = 1;
+                let end = rest.find(|c| {
+                    depth += (c == '(') as i32 - (c == ')') as i32;
+                    depth == 0
+                });
+                let inside = &rest[..end.expect("it closes")];
+                assert!(!inside.contains("case "), "{inside}");
+            }
+        }
     }
 
     #[test]
