@@ -72,6 +72,8 @@ export async function openScreen(
   onReading: (reading: boolean) => void = () => undefined,
   /** A tmux session, which keeps the history itself. */
   tmux = false,
+  /** Whether an agent runs in it now, and not a shell. */
+  agent: () => boolean = () => false,
 ): Promise<Screen> {
   await import("./term/term.css")
   const mac = /Mac|iPhone|iPad/.test(navigator.platform)
@@ -140,7 +142,7 @@ export async function openScreen(
   })
   let opened = false
   const reader = new Reader({
-    root, emulator, painter,
+    root, emulator, painter, agent,
     ask: tmux ? (request) => connection.history(request) : undefined,
     send: (data) => connection.send(data),
     onReading: (reading) => {
