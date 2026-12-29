@@ -225,6 +225,20 @@ export function when(unix: number): string {
   })
 }
 
+export type Binding = "bound" | "unbound" | "code"
+
+/**
+ * How this browser's session is held: bound to the device (DBSC), signed in with
+ * a passkey but not bound, or with a code, which never binds. `null` if this
+ * browser has no session of its own.
+ */
+export function currentBinding(list: DeviceList): Binding | null {
+  const device = list.devices.find((device) => device.id === list.current)
+  if (!device) return null
+  if (device.bound) return "bound"
+  return device.passkey ? "unbound" : "code"
+}
+
 export function viaLabel(via: Via): string {
   return via === "lan" ? "on the LAN" : "through the tunnel"
 }

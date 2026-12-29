@@ -3,6 +3,7 @@ import { ApiError, createApi, errorFrom, type Fetch } from "./api"
 import {
   clockSkew,
   clockWarning,
+  currentBinding,
   deviceName,
   groupSecret,
   isSetupHash,
@@ -42,6 +43,18 @@ const jsonResponse = (body: unknown, status = 200) =>
     status,
     headers: { "content-type": "application/json" },
   })
+
+describe("this browser's session", () => {
+  it("says whether it is bound to the device", () => {
+    const others = [{ ...device, id: 1, passkey: true, bound: true }]
+    const binding = (changes: object) =>
+      currentBinding(parseDeviceList({ devices: [...others, { ...device, ...changes }], current: 2 }))
+    expect(binding({ passkey: true, bound: true })).toBe("bound")
+    expect(binding({ passkey: true })).toBe("unbound")
+    expect(binding({})).toBe("code")
+    expect(currentBinding(parseDeviceList({ devices: others, current: null }))).toBe(null)
+  })
+})
 
 describe("the access state", () => {
   it("is read as the server sends it", () => {

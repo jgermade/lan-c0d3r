@@ -2,7 +2,7 @@
   // The passkeys that sign in through the tunnel: listed anywhere, registered
   // and tried only from the tunnel's own address.
   const { isConnectionMessage } = await import("./api")
-  const { deviceName, when } = await import("./auth")
+  const { currentBinding, deviceName, when } = await import("./auth")
   const { browserProblem, passkeySignIn, promptError, registerPasskey } = await import("./passkeys")
   const { TUNNEL_HREF } = await import("./routes")
   const { lifetimeText } = await import("./tunnel")
@@ -12,6 +12,13 @@
   let view = null
   let error = ""
   let trying = false
+  // Whether this browser's session is bound to the device (DBSC).
+  let binding = null
+  const BINDINGS = {
+    bound: { label: "Bound to the device", tone: "ok", text: "It uses DBSC: its cookies do not work on another device." },
+    unbound: { label: "Not bound", tone: "warn", text: "It does not use DBSC: this browser has not bound it to the device." },
+    code: { label: "Not bound", tone: "", text: "It does not use DBSC: only sessions signed in with a tunnel passkey can." },
+  }
 
   const load = async () => {
     try {
@@ -22,8 +29,29 @@
     }
   }
   load()
+
+  // The browser binds the session on its own, shortly after signing in: look
+  // again a few times before settling on "not bound".
+  let recheck = null
+  let gone = false
+  const loadBinding = async (tries = 3) => {
+    clearTimeout(recheck)
+    try {
+      binding = currentBinding(await api.listDevices())
+    } catch {
+      // Not worth an error of its own: nothing is said rather than a guess.
+      binding = null
+    }
+    if (binding === "unbound" && tries > 0 && !gone) recheck = setTimeout(() => loadBinding(tries - 1), 3000)
+  }
+  loadBinding()
+  $destroyed(() => {
+    gone = true
+    clearTimeout(recheck)
+  })
   $destroyed(api.onConnectionChange(connected => {
     if (connected && isConnectionMessage(error)) load()
+    if (connected && !binding) loadBinding()
   }))
 
   const register = async (code, name) => {
@@ -115,6 +143,10 @@
       <p>Sign in with one now to check that it works. This page then opens again.</p>
       <button type="button" class="btn" :disabled="trying" @click="tryIt">{{ trying ? "Waiting for the passkey…" : "Sign in with a passkey" }}</button>
     </div>
+    <div :if="binding" class="try session" role="status">
+      <span>This session<small>{{ BINDINGS[binding].text }}</small></span>
+      <span class="pill" :class="BINDINGS[binding].tone">{{ BINDINGS[binding].label }}</span>
+    </div>
     <label :if="view.origin" class="try">
       <span>Stay signed in without use for<small>For browsers that cannot bind the session to the device. Bound sessions last 24 hours. Seven days at most, in any case.</small></span>
       <select class="field-input" :value="String(view.unbound_minutes)" @change="askLifetime($event.target)">
@@ -139,7 +171,8 @@
   .empty {padding:1rem;border:1px dashed var(--border);border-radius:var(--radius-lg);}
   .try {display:flex;align-items:center;justify-content:space-between;gap:.75rem;}
   .try button {flex:none;}
-  label.try {margin-top:1rem;padding-top:1rem;border-top:1px solid var(--border);font-size:.875rem;}
+  .session .pill {flex:none;}
+  .session, label.try {margin-top:1rem;padding-top:1rem;border-top:1px solid var(--border);font-size:.875rem;}
   .try small {display:block;margin-top:.2rem;font-size:.75rem;line-height:1.5;color:var(--ink-2);}
   .try select {flex:none;width:auto;}
   @media(max-width:35rem) { .heading,.try {flex-wrap:wrap;} }
