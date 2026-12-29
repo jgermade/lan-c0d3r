@@ -52,11 +52,17 @@ pub fn launcher(caps: &Capabilities, name: &str) -> Option<RemoteCommand> {
         "cc-claude" if caps.tools.claude.is_some() => "claude",
         "cx-codex" if caps.tools.codex.is_some() => "codex",
         "oc-opencode" if caps.tools.opencode.is_some() => "opencode",
+        "cp-copilot" if caps.tools.copilot.is_some() => "copilot",
         _ => return None,
     };
     if saved {
-        let available =
-            caps.windows_helper && (program != "opencode" || caps.windows_opencode_helper);
+        // Runners added after the first helper: an older one rejects them.
+        let available = caps.windows_helper
+            && match program {
+                "opencode" => caps.windows_opencode_helper,
+                "copilot" => caps.windows_copilot_helper,
+                _ => true,
+            };
         return available.then(|| {
             if caps.windows_managed_helper {
                 RemoteCommand::windows_managed_helper(base_program(program))
@@ -120,6 +126,35 @@ mod tests {
         );
         // Stock cmd.exe has an 8191-character command line limit.
         assert!(install_helper().as_str().len() < 8000);
+    }
+
+    #[test]
+    fn copilot_persistence_needs_a_helper_that_supports_it() {
+        let mut c = crate::detect::parse(
+            "os=windows\r\narch=AMD64\r\nwin.copilot=yes\r\nwin.helper=yes\r\nwin.copilot_helper=yes\r\ndone=yes\r\n",
+        )
+        .unwrap();
+        assert_eq!(
+            launcher(&c, "cp-copilot").unwrap().as_str(),
+            "powershell.exe -NoLogo -NoProfile -Command copilot"
+        );
+        assert_eq!(
+            launcher(&c, "cp-copilot-saved").unwrap().as_str(),
+            "lan-c0d3r-session.exe attach copilot"
+        );
+        c.windows_managed_helper = true;
+        assert!(
+            launcher(&c, "cp-copilot-saved")
+                .unwrap()
+                .as_str()
+                .contains("attach copilot")
+        );
+        c.windows_copilot_helper = false;
+        assert!(launcher(&c, "cp-copilot-saved").is_none());
+        assert!(launcher(&c, "cp-copilot").is_some());
+        assert!(launcher(&c, "cp-copilot;dir").is_none());
+        c.tools.copilot = None;
+        assert!(launcher(&c, "cp-copilot").is_none());
     }
 
     #[test]

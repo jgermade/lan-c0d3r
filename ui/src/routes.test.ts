@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { DEVICES_HREF, PROFILES_HREF, parseRoute, screenHref, sessionsHref, terminalHref } from "./routes"
-import { inRunnerOrder, quotaAgent, agentState, remoteControlState, runsLabel, sessionCards, sessionLayout, emptyAgentSlots, VISIBLE_AGENT_SLOTS, sessionInfo, sessionsBlocker, suggestName } from "./sessions"
+import { inRunnerOrder, quotaAgent, agentState, remoteControlState, runsLabel, sessionCards, sessionLayout, sessionInfo, sessionsBlocker, suggestName } from "./sessions"
 import { capabilitiesJson, profileJson } from "./fixtures"
 import { parseCapabilities, parseProfile, type Machine, type TmuxSession } from "./api"
 
@@ -47,13 +47,14 @@ describe("sessions", () => {
     const profiles = [
       parseProfile(profileJson({ id: 8, builtin: "codex", program: "codex" })),
       parseProfile(profileJson({ id: 10, builtin: "opencode", program: "opencode", args: [] })),
+      parseProfile(profileJson({ id: 11, builtin: "copilot", program: "copilot", args: [] })),
       parseProfile(profileJson({ id: 9, builtin: null, program: "/usr/bin/claude", name: "Review" })),
     ]
     const cards = sessionCards(cap, [
       session("cx-web", { profile: 8 }), session("cc-main", { profile: 9 }),
-      session("oc-review", { profile: 10 }), session("sh-work"), session("work"), session("ag-script", { profile: 42 }),
+      session("oc-review", { profile: 10 }), session("cp-fix", { profile: 11 }), session("sh-work"), session("work"), session("ag-script", { profile: 42 }),
     ], profiles)
-    expect(cards.map(card => card.name)).toEqual(["shell", "agy", "claude", "codex", "opencode"])
+    expect(cards.map(card => card.name)).toEqual(["shell", "agy", "claude", "codex", "opencode", "copilot"])
     expect(cards[0].rows.map(row => row.label)).toEqual(["sh-work", "work", "ag-script"])
     expect(cards[1]).toMatchObject({ found: false, rows: [] })
     expect(cards[2].rows[0]).toMatchObject({ label: "main", custom: "Review" })
@@ -61,31 +62,31 @@ describe("sessions", () => {
     expect(cards[3].rows[0]).toMatchObject({ label: "web", session: { name: "cx-web" } })
     expect(cards[4].rows[0]).toMatchObject({ label: "review", remote: null })
     expect(cards[4].profile?.id).toBe(10)
+    expect(cards[5].rows[0]).toMatchObject({ label: "fix", remote: null })
+    expect(cards[5].profile?.id).toBe(11)
   })
 
-  it("keeps shells in the toolbar and grouped agent cards, including custom/deleted profiles", () => {
+  it("lists every runner to start, and every open session below in their order", () => {
     const cap = parseCapabilities(capabilitiesJson())!
     const profiles = [
       parseProfile(profileJson({ id: 8, builtin: "codex", program: "codex" })),
       parseProfile(profileJson({ id: 10, builtin: null, program: "my-agent", name: "Custom review" })),
     ]
     const layout = sessionLayout(cap, [
-      session("cx-shell"), session("sh-agent", { profile: 8 }), session("cx-custom", { profile: 10 }),
-      session("unknown", { profile: 42, running: false, exit_status: 1 }),
-      session("cx-work", { profile: 8 }), session("cx-third", { profile: 8 }),
-      session("cx-fourth", { profile: 8 }),
+      session("cx-custom", { profile: 10 }), session("unknown", { profile: 42, running: false, exit_status: 1 }),
+      session("sh-agent", { profile: 8 }), session("cx-shell"), session("cx-work", { profile: 8 }),
+      session("cx-third", { profile: 8 }), session("cx-fourth", { profile: 8 }),
     ], profiles)
-    expect(layout.shell.rows.map(row => row.session.name)).toEqual(["cx-shell"])
-    expect(layout.agents.map(card => card.name)).toEqual(["agy", "claude", "codex", "opencode", "custom"])
-    expect(layout.agents[2].rows.map(row => row.session.name)).toEqual(["sh-agent", "cx-work", "cx-third", "cx-fourth"])
-    expect(layout.agents[4].rows.map(row => row.session.name)).toEqual(["cx-custom", "unknown"])
-    expect(layout.agents[4].rows[0].custom).toBe("Custom review")
-    expect(layout.agents[4].rows[1].state?.exited).toBe(true)
-    expect(VISIBLE_AGENT_SLOTS).toBe(3)
-    expect(emptyAgentSlots(0)).toEqual([0, 1, 2])
-    expect(emptyAgentSlots(2)).toEqual([0])
-    expect(emptyAgentSlots(3)).toEqual([])
-    expect(emptyAgentSlots(4)).toEqual([])
+    expect(layout.runners.map(card => [card.name, card.found])).toEqual([
+      ["shell", true], ["agy", false], ["claude", true], ["codex", true], ["opencode", false], ["copilot", false],
+    ])
+    // A name never decides the runner, and a custom or deleted profile is not a shell.
+    expect(layout.rows.map(row => [row.session.name, row.runner])).toEqual([
+      ["cx-shell", "shell"], ["sh-agent", "codex"], ["cx-work", "codex"], ["cx-third", "codex"],
+      ["cx-fourth", "codex"], ["cx-custom", "custom"], ["unknown", "custom"],
+    ])
+    expect(layout.rows[5].custom).toBe("Custom review")
+    expect(layout.rows[6].state?.exited).toBe(true)
   })
 
   it("groups the shelf by runner while keeping each card's row order", () => {
@@ -98,9 +99,9 @@ describe("sessions", () => {
 
   it("only requests account percentages for the matching running profile", () => {
     const profile = (program: string, id: number) => parseProfile(profileJson({ id, program, builtin: program, args: [] }))
-    const profiles = [profile("claude", 1), profile("agy", 2), profile("codex", 3), profile("opencode", 4)]
+    const profiles = [profile("claude", 1), profile("agy", 2), profile("codex", 3), profile("opencode", 4), profile("copilot", 5)]
     const agent = (id: number | null) => quotaAgent(session("cc-main", { profile: id }), profiles)
-    expect([agent(null), agent(1), agent(2), agent(3), agent(4)]).toEqual([null, null, "agy", "codex", null])
+    expect([agent(null), agent(1), agent(2), agent(3), agent(4), agent(5)]).toEqual([null, null, "agy", "codex", null, null])
     expect(quotaAgent(session("agy", { profile: 2, running: false }), profiles)).toBeNull()
     profiles[2].env = { CODEX_HOME: "/another" }
     expect(agent(3)).toBeNull()

@@ -346,15 +346,17 @@ fn serve(mut pipe: File, runner: &str) -> Result<()> {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if args == ["--supports-opencode"] {
+    if args == ["--supports-opencode"] || args == ["--supports-copilot"] {
         return Ok(());
     }
     let [mode, runner] = args.as_slice() else {
-        return Err("usage: lan-c0d3r-session serve|attach shell|agy|claude|codex|opencode".into());
+        return Err(
+            "usage: lan-c0d3r-session serve|attach shell|agy|claude|codex|opencode|copilot".into(),
+        );
     };
     if !matches!(
         runner.as_str(),
-        "shell" | "agy" | "claude" | "codex" | "opencode"
+        "shell" | "agy" | "claude" | "codex" | "opencode" | "copilot"
     ) {
         return Err("unknown runner".into());
     }

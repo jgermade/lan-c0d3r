@@ -100,6 +100,11 @@ async fn built_in_profiles_can_be_edited_and_reset_not_deleted() {
     assert_eq!(opencode["program"], "opencode");
     assert_eq!(opencode["args"], json!([]));
     assert_eq!(opencode["keep_awake"], true);
+    let copilot = named(&all, "GitHub Copilot CLI");
+    assert_eq!(copilot["builtin"], "copilot");
+    assert_eq!(copilot["program"], "copilot");
+    assert_eq!(copilot["args"], json!([]));
+    assert_eq!(copilot["keep_awake"], true);
     let id = claude["id"].as_i64().unwrap();
 
     let (status, edited) = app
@@ -181,7 +186,7 @@ async fn custom_profiles_are_checked_stored_and_deleted() {
     assert_eq!(created["builtin"], Value::Null);
     assert_eq!(created["folder"], "~/c0d3r");
     let id = created["id"].as_i64().unwrap();
-    assert_eq!(profiles(&app).await.len(), 5);
+    assert_eq!(profiles(&app).await.len(), 6);
     let (status, body) = app
         .json(Method::POST, &format!("/api/profiles/{id}/reset"), None)
         .await;
@@ -302,6 +307,65 @@ exit 24
         .await;
     assert_eq!(status, StatusCode::OK, "{links}");
     assert_eq!(links["links"], json!(["https://example.com/opencode-test"]));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn copilot_profile_runs_the_detected_cli_in_the_project() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    if !have_tmux() {
+        return;
+    }
+    let app = start().await;
+    let sshd = TestSshd::start("copilot").await;
+    let bin = sshd.home.join(".local/bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(sshd.home.join("project")).unwrap();
+    let program = bin.join("copilot");
+    fs::write(
+        &program,
+        r#"#!/bin/sh
+if [ "$1" = --version ]; then echo GitHub Copilot CLI 1.0.0; exit; fi
+[ "$#" -eq 0 ] || exit 90
+[ "${PWD##*/}" = project ] || exit 91
+echo 'https://example.com/copilot-test'
+exit 24
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    let id = ready_machine(&app, &sshd).await;
+    let mut caps = app.db.capabilities(id).await.unwrap().unwrap().capabilities;
+    assert!(
+        caps.tools.copilot.is_some(),
+        "GitHub Copilot CLI should be detected"
+    );
+    // Never start a real globally installed agent if it takes precedence in PATH.
+    caps.tools.copilot = Some(lan_c0d3r::detect::Tool {
+        path: program.to_string_lossy().into_owned(),
+        version: Some("GitHub Copilot CLI 1.0.0".into()),
+    });
+    app.db.store_capabilities(id, &caps).await.unwrap();
+    let profile = named(&profiles(&app).await, "GitHub Copilot CLI")["id"].clone();
+    let (status, body) = start_session(
+        &app,
+        id,
+        json!({ "name": "cp-project", "profile": profile, "folder": "~/project" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["profile"], profile);
+    assert_eq!(exited(&app, id, "cp-project").await["exit_status"], 24);
+    let (status, links) = app
+        .json(
+            Method::GET,
+            &format!("/api/machines/{id}/sessions/cp-project/links"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{links}");
+    assert_eq!(links["links"], json!(["https://example.com/copilot-test"]));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -438,6 +502,7 @@ async fn agent_sessions_are_checked_before_they_start() {
         ("claude", "Claude Code"),
         ("codex", "Codex CLI"),
         ("opencode", "OpenCode"),
+        ("copilot", "GitHub Copilot CLI"),
     ] {
         if ssh["capabilities"]["tools"][tool].is_null() {
             let profile = named(&all, name)["id"].clone();

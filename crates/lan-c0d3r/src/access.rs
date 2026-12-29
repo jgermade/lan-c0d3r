@@ -775,7 +775,7 @@ impl Access {
             }
             let output = session.exec(&crate::windows::probe(), Some(crate::windows::PROBE.as_bytes()), DETECT_TIMEOUT).await?;
             let installed = probe(output)?;
-            if !installed.windows_managed_helper || !installed.windows_opencode_helper {
+            if !installed.windows_managed_helper || !installed.windows_opencode_helper || !installed.windows_copilot_helper {
                 return Err(AccessError::Remote("The helper was copied, but Windows could not detect the new executable. Check now before retrying.".into()));
             }
             self.db.store_capabilities(machine.id, &installed).await?;
