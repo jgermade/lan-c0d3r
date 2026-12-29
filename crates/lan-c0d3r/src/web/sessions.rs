@@ -95,6 +95,9 @@ pub struct NewSessionInput {
     /// Override `--remote-control` for profiles that support it; omits to use the profile's default.
     #[serde(default)]
     remote_control: Option<bool>,
+    /// Start from an earlier conversation, for the agents that can.
+    #[serde(default)]
+    resume: bool,
 }
 
 /// Starts a detached session running the SSH user's shell, or an agent.
@@ -120,6 +123,17 @@ pub async fn create(
             })
         })?),
         None => None,
+    };
+    let profile = if input.resume {
+        let resumed = profile.as_ref().and_then(agents::with_conversation_choice);
+        Some(resumed.ok_or_else(|| {
+            ApiError::Invalid(FieldError {
+                field: "resume",
+                message: "this profile cannot start from an earlier conversation".into(),
+            })
+        })?)
+    } else {
+        profile
     };
     let folder = input
         .folder

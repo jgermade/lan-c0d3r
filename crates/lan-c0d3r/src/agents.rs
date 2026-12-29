@@ -808,6 +808,34 @@ pub fn with_resume(profile: &Profile, session_id: Option<&str>) -> Profile {
     updated
 }
 
+/// A copy of `profile` that starts from an earlier conversation: the agent's own
+/// list of them, or the folder's last one where its CLI has no option for the
+/// list. `None` where that is not known, or its arguments already choose one.
+/// The UI has the same rules (`resumeKind` in `ui/src/profiles.ts`).
+pub fn with_conversation_choice(profile: &Profile) -> Option<Profile> {
+    let args = &profile.args;
+    let has = |names: &[&str]| {
+        args.iter()
+            .any(|arg| names.contains(&arg.split('=').next().unwrap_or(arg)))
+    };
+    let program = profile.program.rsplit('/').next().unwrap_or("");
+    let mut updated = profile.clone();
+    match profile.builtin.as_deref().unwrap_or(program) {
+        // A subcommand: before the options, and not after another one.
+        "codex" if args.first().is_none_or(|arg| arg.starts_with('-')) => {
+            updated.args.insert(0, "resume".into());
+        }
+        "claude" | "copilot" if !has_resume_arg(args) && !has(&["--connect"]) => {
+            updated.args.push("--resume".into());
+        }
+        "agy" | "opencode" if !has_resume_arg(args) && !has(&["-s", "--session"]) => {
+            updated.args.push("--continue".into());
+        }
+        _ => return None,
+    }
+    Some(updated)
+}
+
 /// The command for `profile` in session `session` of machine `machine`:
 ///
 /// `[keep-awake wrapper] LOGIN_SHELL -l -c SCRIPT PROGRAM [SETTINGS] ARGS…`
@@ -1576,6 +1604,47 @@ mod tests {
         );
         assert_eq!(usage.groups[0].buckets[1].remaining_percent, 100);
         assert!(parse_agy_usage("no json").is_err());
+    }
+
+    #[test]
+    fn a_new_session_can_start_from_an_earlier_conversation() {
+        let args = |key: &str, args: &[&str]| {
+            let profile = Profile {
+                builtin: Some(key.into()),
+                args: args.iter().map(|arg| arg.to_string()).collect(),
+                ..profile(key)
+            };
+            with_conversation_choice(&profile).map(|profile| profile.args.join(" "))
+        };
+        let resumed = |key, given| args(key, given).unwrap();
+        assert_eq!(
+            resumed("claude", &["--remote-control", "a"]),
+            "--remote-control a --resume"
+        );
+        assert_eq!(resumed("copilot", &[]), "--resume");
+        assert_eq!(resumed("codex", &["-m", "x"]), "resume -m x");
+        assert_eq!(resumed("opencode", &[]), "--continue");
+        assert_eq!(
+            resumed("agy", &["--remote-control"]),
+            "--remote-control --continue"
+        );
+        // What the profile already chooses stays.
+        assert_eq!(args("claude", &["--resume=x"]), None);
+        assert_eq!(args("codex", &["exec"]), None);
+        assert_eq!(args("copilot", &["--connect"]), None);
+        assert_eq!(args("opencode", &["--session", "x"]), None);
+
+        let custom = |program: &str| Profile {
+            builtin: None,
+            args: vec![],
+            ..profile(program)
+        };
+        assert!(with_conversation_choice(&custom("/opt/bin/claude")).is_some());
+        assert!(with_conversation_choice(&custom("/bin/sh")).is_none());
+
+        // The conversation has its own id: no new one is given to it.
+        let claude = with_conversation_choice(&profile("claude")).unwrap();
+        assert!(!with_initial_session_id(&claude, &new_uuid()).1);
     }
 
     #[test]

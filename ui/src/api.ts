@@ -347,6 +347,8 @@ export interface NewSession {
   folder?: string | null
   /** Override `--remote-control` for supported agent profiles. */
   remote_control?: boolean
+  /** Start from an earlier conversation (`resumeKind` says who can). */
+  resume?: boolean
 }
 
 /** The session names lan-c0d3r makes and accepts (the server checks too). */
@@ -1320,12 +1322,18 @@ export function createApi(rawFetch: Fetch = browserFetch, origin = typeof locati
           if (result.size !== file.size) fail("the staged file size does not match")
           return result
         }),
-    createSession: (id, { name, profile = null, folder = null, remote_control }) =>
+    createSession: (id, { name, profile = null, folder = null, remote_control, resume }) =>
       call(
         "POST",
         `${machine(id)}/sessions`,
         parseSession,
-        remote_control === undefined ? { name, profile, folder } : { name, profile, folder, remote_control },
+        {
+          name,
+          profile,
+          folder,
+          ...(remote_control === undefined ? {} : { remote_control }),
+          ...(resume ? { resume } : {}),
+        },
       ),
     killSession: (id, name) => call("DELETE", session(id, name), nothing),
     restartSession: (id, name) => call("POST", `${session(id, name)}/restart`, nothing),

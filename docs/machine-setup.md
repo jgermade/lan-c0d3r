@@ -418,7 +418,11 @@ profile's, `~` by default). Containers come in a later milestone.
      on the machine, not in lan-c0d3r profile environment fields.
    - GitHub Copilot CLI: type `/login`, open the link and enter the one-time code. It needs
      a GitHub account with access to Copilot.
-3. **When the agent exits**, its session stays, with the agent's last output and
+3. **To go on with an earlier conversation**, select **Resume** when starting the session,
+   in the folder it was in: Claude Code, Codex CLI and Copilot CLI list their past
+   conversations in the terminal. Antigravity CLI and OpenCode have no option for that
+   list: **Continue last** opens the last one. Do not open one that another session has open.
+4. **When the agent exits**, its session stays, with the agent's last output and
    "Pane is dead" at the bottom. The sessions list shows "exited (status N)", and
    **Restart** runs it again in the same session. "Kill" ends the session.
 

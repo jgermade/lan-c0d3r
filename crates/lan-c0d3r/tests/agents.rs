@@ -327,6 +327,7 @@ async fn copilot_profile_runs_the_detected_cli_in_the_project() {
         &program,
         r#"#!/bin/sh
 if [ "$1" = --version ]; then echo GitHub Copilot CLI 1.0.0; exit; fi
+[ "$*" = --resume ] && exit 25
 [ "$#" -eq 0 ] || exit 90
 [ "${PWD##*/}" = project ] || exit 91
 echo 'https://example.com/copilot-test'
@@ -366,6 +367,19 @@ exit 24
         .await;
     assert_eq!(status, StatusCode::OK, "{links}");
     assert_eq!(links["links"], json!(["https://example.com/copilot-test"]));
+
+    let (status, body) = start_session(
+        &app,
+        id,
+        json!({ "name": "cp-resumed", "profile": profile, "folder": "~/project", "resume": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(exited(&app, id, "cp-resumed").await["exit_status"], 25);
+    let (status, body) =
+        start_session(&app, id, json!({ "name": "sh-resumed", "resume": true })).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["field"], "resume");
 }
 
 #[tokio::test(flavor = "multi_thread")]

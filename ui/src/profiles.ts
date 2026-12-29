@@ -28,6 +28,37 @@ export function commandFor(profile: Profile, session: string, machine: string): 
   return commandLine({ program: profile.program, args: profile.args.map((arg) => fill(arg, session, machine)) })
 }
 
+/**
+ * How a session of `profile` can start from an earlier conversation: `pick` one
+ * in the agent's own list, the folder's `last` one, or null. The server has the
+ * same rules (`with_conversation_choice` in `agents.rs`).
+ */
+export function resumeKind(profile: Profile | null): "pick" | "last" | null {
+  if (!profile) return null
+  const has = (...names: string[]) => profile.args.some((arg) => names.includes(arg.split("=")[0]))
+  const resumes = has("-c", "--continue", "-r", "--resume", "--conversation", "--session-id", "--new-project")
+  switch (profile.builtin ?? profile.program.split("/").pop()) {
+    case "codex":
+      return !profile.args.length || profile.args[0].startsWith("-") ? "pick" : null
+    case "claude":
+    case "copilot":
+      return resumes || has("--connect") ? null : "pick"
+    case "agy":
+    case "opencode":
+      return resumes || has("-s", "--session") ? null : "last"
+    default:
+      return null
+  }
+}
+
+/** `profile` as it runs to start from an earlier conversation. */
+export function resumed(profile: Profile): Profile {
+  const kind = resumeKind(profile)
+  if (!kind) return profile
+  const codex = (profile.builtin ?? profile.program.split("/").pop()) === "codex"
+  return { ...profile, args: codex ? ["resume", ...profile.args] : [...profile.args, kind === "pick" ? "--resume" : "--continue"] }
+}
+
 /** What the profile editor holds: lists as text, one item per line. */
 export interface ProfileForm {
   name: string

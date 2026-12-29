@@ -6,6 +6,8 @@ import {
   argsFromText,
   awakeNote,
   commandFor,
+  resumed,
+  resumeKind,
   commandLine,
   emptyProfileForm,
   envFromText,
@@ -267,4 +269,19 @@ describe("links", () => {
       expect(linkView(bad).href, bad).toBeNull()
     }
   })
+})
+
+it("starts from an earlier conversation the way each agent does", () => {
+  const profile = (program: string, args: string[] = [], builtin: string | null = null) =>
+    parseProfile(profileJson({ builtin, program, args }))
+  const command = (...given: Parameters<typeof profile>) => commandFor(resumed(profile(...given)), "s", "m")
+  expect(command("claude", ["--remote-control", "a"], "claude")).toBe("claude --remote-control a --resume")
+  expect(command("copilot", [], "copilot")).toBe("copilot --resume")
+  expect(command("codex", ["-m", "x"], "codex")).toBe("codex resume -m x")
+  expect(command("opencode", [], "opencode")).toBe("opencode --continue")
+  expect(command("agy", ["--remote-control"], "agy")).toBe("agy --remote-control --continue")
+  expect(["claude", "codex", "copilot", "agy", "opencode"].map(name => resumeKind(profile(`/opt/${name}`))))
+    .toEqual(["pick", "pick", "pick", "last", "last"])
+  expect([null, profile("/bin/sh"), profile("claude", ["--resume=x"]), profile("codex", ["exec"]),
+    profile("copilot", ["--connect"]), profile("opencode", ["--session", "x"])].map(resumeKind)).toEqual(Array(6).fill(null))
 })
