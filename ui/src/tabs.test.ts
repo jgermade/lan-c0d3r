@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { directHref, parseRoute, terminalHref } from "./routes"
-import { close, DEVICES, follow, isPage, loadTabs, MACHINES, PROFILES, saveTabs, tabKey, tabTitle, toneOf, type StorageLike, type Tab } from "./tabs"
+import { close, DEVICES, follow, groupTabs, isPage, loadTabs, MACHINES, PROFILES, saveTabs, tabKey, tabTitle, toneOf, type StorageLike, type Tab } from "./tabs"
 
 const tab = (machine: number, session: string): Tab => ({ key: tabKey(machine, session), machine, session })
 
@@ -34,6 +34,17 @@ describe("tabs", () => {
       expect(next).toEqual({ tabs, active: "host" })
       expect(isPage(next.active)).toBe(true)
     }
+  })
+
+  it("group by machine, in the machines' order", () => {
+    const shell: Tab = { key: "direct:9", kind: "direct", machine: 9, session: "Shell" }
+    const tabs = [tab(2, "b"), shell, tab(1, "main"), tab(2, "a")]
+    expect(groupTabs(tabs, [1, 2, 3])).toEqual([
+      { machine: 1, tabs: [tab(1, "main")] },
+      { machine: 2, tabs: [tab(2, "b"), tab(2, "a")] },
+      { machine: 9, tabs: [shell] },
+    ])
+    expect(groupTabs([], [1, 2])).toEqual([])
   })
 
   it("keep the tabs on the machines page", () => {
