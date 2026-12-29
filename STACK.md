@@ -11,7 +11,7 @@ Zero 2 W) and serves a web UI to:
 - register LAN machines (macOS on Apple silicon, Linux on Intel N100) for SSH access;
 - power them on with Wake-on-LAN;
 - start, list, attach to and stop coding-agent sessions (Claude Code, Antigravity CLI,
-  Codex CLI, OpenCode) in tmux, inside containers (the default) or directly on the host;
+  Codex CLI, OpenCode, GitHub Copilot CLI) in tmux, inside containers (the default) or directly on the host;
 - reach all of the above from the LAN, or from anywhere through a sish-compatible SSH
   tunnel such as [intergate](https://github.com/jgermade/intergate).
 
@@ -47,8 +47,8 @@ loopback/link-local/metadata addresses denied, and only fixed repository API
 paths are requested without redirects, proxies or insecure TLS. The management
 credential stays on the gateway; the repository registration token travels via
 SSH stdin and is removed before the runner daemon starts. Docker jobs have no
-Docker socket or host mounts. One active provider per machine; four-column
-Runners section mirrors Sessions.
+Docker socket or host mounts. One active provider per machine; the Runners
+section has a column for each of the four.
 Forgejo Actions (approved 2026-12-22) shares the pinned HTTPS instance policy,
 but uses the modern repository queue/ephemeral runner creation API and official
 `one-job --handle` command. It registers only when a matching job is queued.

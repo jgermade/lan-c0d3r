@@ -78,7 +78,7 @@ export function sessionsBlocker(machine: Machine): string | null {
   return null
 }
 
-const prefixes: Record<string, string> = { shell: "sh-", agy: "ag-", claude: "cc-", codex: "cx-", opencode: "oc-" }
+const prefixes: Record<string, string> = { shell: "sh-", agy: "ag-", claude: "cc-", codex: "cx-", opencode: "oc-", copilot: "cp-" }
 
 function runnerFor(profile?: Profile | null) {
   const program = profile?.builtin || profile?.program.split("/").pop()
@@ -87,7 +87,7 @@ function runnerFor(profile?: Profile | null) {
 
 export function inRunnerOrder(sessions: TmuxSession[], profiles: Profile[]) {
   const byId = new Map(profiles.map(profile => [profile.id, profile]))
-  const groups = { shell: [], agy: [], claude: [], codex: [], opencode: [] } as Record<string, TmuxSession[]>
+  const groups = { shell: [], agy: [], claude: [], codex: [], opencode: [], copilot: [] } as Record<string, TmuxSession[]>
   for (const session of sessions) {
     const profile = session.profile === null ? null : byId.get(session.profile)
     groups[runnerFor(profile)].push(session)
@@ -116,24 +116,16 @@ export function sessionCards(cap: Capabilities, sessions: TmuxSession[], profile
   }))
 }
 
-// Keep the original agent cards, but reserve the Shell runner for the heading.
-// Custom/deleted agent profiles never leak into the Shell toolbar.
+/**
+ * The runners to start, and every open session in the runners' order. A session of a
+ * custom or deleted profile goes last as `custom`: it must not pass for a shell.
+ */
 export function sessionLayout(cap: Capabilities, sessions: TmuxSession[], profiles: Profile[]) {
-  const cards = sessionCards(cap, sessions, profiles)
-  const shell = cards.find(card => card.name === "shell")!
-  const other = shell.rows.filter(row => row.session.profile !== null)
+  const runners = sessionCards(cap, sessions, profiles)
+  const rows = runners.flatMap(card => card.rows).map(row =>
+    row.runner === "shell" && row.session.profile !== null ? { ...row, runner: "custom" } : row)
   return {
-    shell: { ...shell, rows: shell.rows.filter(row => row.session.profile === null) },
-    agents: [
-      ...cards.filter(card => card.name !== "shell"),
-      ...(other.length ? [{ ...shell, name: "custom", label: "Other", title: "Other agent profiles", detail: "", profile: null, found: true, rows: other }] : []),
-    ],
+    runners,
+    rows: [...rows.filter(row => row.runner !== "custom"), ...rows.filter(row => row.runner === "custom")],
   }
-}
-
-export const VISIBLE_AGENT_SLOTS = 3
-
-/** Blank slots keep the cards aligned; additional real sessions scroll, never vanish. */
-export function emptyAgentSlots(count: number) {
-  return Array.from({ length: Math.max(0, VISIBLE_AGENT_SLOTS - count) }, (_, index) => index)
 }

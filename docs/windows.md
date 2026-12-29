@@ -35,12 +35,13 @@ $helper = "$env:LOCALAPPDATA\lan-c0d3r\bin\lan-c0d3r-session.exe"
 # or: & $helper serve claude
 # or: & $helper serve codex
 # or: & $helper serve opencode
+# or: & $helper serve copilot
 ```
 
 With a manually installed helper on PATH, use `lan-c0d3r-session.exe` directly
 instead of `& $helper`.
 
-OpenCode persistence requires a helper that supports that runner. Select
+OpenCode and Copilot persistence require a helper that supports that runner. Select
 **Install current helper** if using an older release, or update your manual
 installation. The original runners remain usable with older helpers.
 

@@ -79,6 +79,7 @@ fn allowed(name: &str) -> bool {
             | ".claude"
             | ".codex"
             | ".opencode"
+            | ".copilot"
             | ".gemini"
             | ".config"
             | ".kube"
@@ -465,6 +466,15 @@ mod tests {
             false
         ));
         assert!(!allowed(".opencode"));
+    }
+
+    #[test]
+    fn restrict_copilot_credentials_without_hiding_project_names() {
+        // Without a keychain, Copilot CLI keeps its token there in plain text.
+        assert!(!allowed(".copilot"));
+        assert!(!windows_component(".Copilot"));
+        assert!(allowed("copilot"));
+        assert!(allowed(".github"));
     }
 
     #[test]

@@ -5,7 +5,7 @@
   const ToolIcon = await import("./ToolIcon.html")
   const { SESSION_NAME, SESSION_NAME_RULE } = await import("./api")
   const { afterDialogClose, wireLightDismiss } = await import("./dialog")
-  const { awakeNote, commandFor, fill, missingProgram, nameBase, profileBlocker } = await import("./profiles")
+  const { awakeNote, commandFor, fill, missingProgram, nameBase, profileBlocker, resumed, resumeKind } = await import("./profiles")
   const { terminalHref } = await import("./routes")
   const { suggestName } = await import("./sessions")
 
@@ -16,6 +16,7 @@
   let folder = ""
   let folderError = ""
   let remoteControl = false
+  let resume = false
   let environment = "tmux"
   let error = ""
   let busy = false
@@ -74,6 +75,7 @@
     run = event.target.value
     folderError = ""
     remoteControl = hasRemoteArg(chosen())
+    resume = false
     suggest()
   }
   const pickEnvironment = (event) => {
@@ -121,6 +123,7 @@
         folder: folder.trim() || null,
       }
       if (supportsRemote(profile)) payload.remote_control = remoteControl
+      if (resume && resumeKind(profile)) payload.resume = true
       const created = await api.createSession(machine.id, payload)
       createdSession = true
       const finish = () => {
@@ -279,7 +282,9 @@
     </div>
 
     <div :if="chosen()" class="about-run">
-      <p>Runs <code class="inline-code">{{ commandFor(chosen(), name.trim() || "{session}", machine.name) }}</code></p>
+      <p>Runs <code class="inline-code">{{ commandFor(resume ? resumed(chosen()) : chosen(), name.trim() || "{session}", machine.name) }}</code></p>
+      <p :if="resume && resumeKind(chosen()) === 'pick'">The agent lists its past conversations in the terminal: choose one there. Start in the folder it was in.</p>
+      <p :elseif="resume && resumeKind(chosen())">Goes on with the last conversation in this folder. Close it first if another session still has it open.</p>
       <p>{{ awakeNote(chosen(), capabilities()) }}</p>
       <div :if="chosen().login_hint" class="callout">
         <span>{{ hint(chosen().login_hint) }}</span>
@@ -292,15 +297,21 @@
     <p :if="error" class="notice error form-error" role="alert">{{ error }}</p>
 
     <div class="footer">
-      <label :if="supportsRemote()" class="remote-check">
-        <input
-          type="checkbox"
-          :checked="remoteControl"
-          :disabled="busy"
-          @change="remoteControl = $event.target.checked"
-        />
-        <span>Remote control</span>
-      </label>
+      <div class="options">
+        <label :if="supportsRemote()" class="remote-check">
+          <input
+            type="checkbox"
+            :checked="remoteControl"
+            :disabled="busy"
+            @change="remoteControl = $event.target.checked"
+          />
+          <span>Remote control</span>
+        </label>
+        <label :if="resumeKind(chosen())" class="remote-check">
+          <input type="checkbox" name="resume" :checked="resume" :disabled="busy" @change="resume = $event.target.checked" />
+          <span>{{ resumeKind(chosen()) === "pick" ? "Resume" : "Continue last" }}</span>
+        </label>
+      </div>
       <div class="footer-actions">
         <button type="button" class="btn btn-ghost" :disabled="busy" @click="dismiss">Cancel</button>
         <button type="submit" class="btn btn-primary" :disabled="busy || !!blocker()">
@@ -545,8 +556,8 @@
     padding-top: 1rem;
     border-top: 1px solid var(--border);
   }
+  .options { display: flex; flex-wrap: wrap; gap: .5rem 1rem; margin-right: auto; }
   .remote-check {
-    margin-right: auto;
     display: inline-flex;
     align-items: center;
     gap: 0.5rem;

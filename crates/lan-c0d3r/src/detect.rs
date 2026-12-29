@@ -107,6 +107,7 @@ tool claude --version
 tool agy --version
 tool codex --version
 tool opencode --version
+tool copilot --version
 tool brew --version
 
 if colima=$(found colima); then
@@ -318,6 +319,7 @@ pub struct Tools {
     pub agy: Option<Tool>,
     pub codex: Option<Tool>,
     pub opencode: Option<Tool>,
+    pub copilot: Option<Tool>,
     pub brew: Option<Tool>,
 }
 
@@ -385,6 +387,7 @@ pub struct Capabilities {
     pub windows_helper: bool,
     pub windows_managed_helper: bool,
     pub windows_opencode_helper: bool,
+    pub windows_copilot_helper: bool,
     pub os_name: Option<String>,
     pub os_version: Option<String>,
     pub kernel: Option<String>,
@@ -514,7 +517,7 @@ pub fn parse(output: &str) -> Result<Capabilities, ParseError> {
     let windows = os == "windows";
     let tool = |name: &str| {
         if windows {
-            return (matches!(name, "agy" | "codex" | "claude" | "opencode")
+            return (matches!(name, "agy" | "codex" | "claude" | "opencode" | "copilot")
                 && get(&format!("win.{name}")).as_deref() == Some("yes"))
             .then(|| Tool {
                 path: name.to_owned(),
@@ -558,6 +561,7 @@ pub fn parse(output: &str) -> Result<Capabilities, ParseError> {
         windows_helper: windows && get("win.helper").as_deref() == Some("yes"),
         windows_managed_helper: windows && get("win.managed_helper").as_deref() == Some("yes"),
         windows_opencode_helper: windows && get("win.opencode_helper").as_deref() == Some("yes"),
+        windows_copilot_helper: windows && get("win.copilot_helper").as_deref() == Some("yes"),
         os,
         os_name: get("os_name"),
         os_version: get("os_version"),
@@ -577,6 +581,7 @@ pub fn parse(output: &str) -> Result<Capabilities, ParseError> {
             agy: tool("agy"),
             codex: tool("codex"),
             opencode: tool("opencode"),
+            copilot: tool("copilot"),
             brew: tool("brew"),
         },
         colima_running: get("colima.running").map(|value| value == "yes"),
@@ -680,6 +685,8 @@ tool.codex.path=/Users/coder/.local/bin/codex
 tool.codex.version=codex-cli 0.80.0
 tool.opencode.path=/Users/coder/.opencode/bin/opencode
 tool.opencode.version=2.0.0
+tool.copilot.path=/opt/homebrew/bin/copilot
+tool.copilot.version=GitHub Copilot CLI 1.0.0
 colima.running=no
 docker.context=colima
 docker.contexts=colima default
@@ -717,6 +724,13 @@ done=yes
             Some(Tool {
                 path: "/Users/coder/.opencode/bin/opencode".into(),
                 version: Some("2.0.0".into())
+            })
+        );
+        assert_eq!(
+            capabilities.tools.copilot,
+            Some(Tool {
+                path: "/opt/homebrew/bin/copilot".into(),
+                version: Some("GitHub Copilot CLI 1.0.0".into())
             })
         );
         assert_eq!(capabilities.colima_running, Some(false));

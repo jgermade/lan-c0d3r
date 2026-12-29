@@ -67,7 +67,7 @@ export interface Tool {
   version: string | null
 }
 
-export const TOOL_NAMES = ["tmux", "colima", "kiri", "docker", "claude", "agy", "codex", "opencode", "brew"] as const
+export const TOOL_NAMES = ["tmux", "colima", "kiri", "docker", "claude", "agy", "codex", "opencode", "copilot", "brew"] as const
 export type ToolName = (typeof TOOL_NAMES)[number]
 
 export type SleepCommand =
@@ -96,6 +96,7 @@ export interface Capabilities {
   windows_helper?: boolean
   windows_managed_helper?: boolean
   windows_opencode_helper?: boolean
+  windows_copilot_helper?: boolean
   detected_at: number
   os: string
   os_name: string | null
@@ -309,7 +310,7 @@ export interface AgentUsage {
 /** A command that runs in a session: an agent, or anything else. */
 export interface Profile {
   id: number
-  /** `claude`, `agy`, `codex` or `opencode` for a built-in profile, which can be reset but not deleted. */
+  /** `claude`, `agy`, `codex`, `opencode` or `copilot` for a built-in profile, which can be reset but not deleted. */
   builtin: string | null
   name: string
   /** An absolute path, or a command name the login shell finds. */
@@ -346,6 +347,8 @@ export interface NewSession {
   folder?: string | null
   /** Override `--remote-control` for supported agent profiles. */
   remote_control?: boolean
+  /** Start from an earlier conversation (`resumeKind` says who can). */
+  resume?: boolean
 }
 
 /** The session names lan-c0d3r makes and accepts (the server checks too). */
@@ -628,6 +631,7 @@ export function parseCapabilities(value: unknown): Capabilities | null {
     windows_helper: value.windows_helper === true,
     windows_managed_helper: value.windows_managed_helper === true,
     windows_opencode_helper: value.windows_opencode_helper === true,
+    windows_copilot_helper: value.windows_copilot_helper === true,
     os_version: text("os_version"),
     kernel: text("kernel"),
     arch: field(value, "arch", isString, "a string"),
@@ -1318,12 +1322,18 @@ export function createApi(rawFetch: Fetch = browserFetch, origin = typeof locati
           if (result.size !== file.size) fail("the staged file size does not match")
           return result
         }),
-    createSession: (id, { name, profile = null, folder = null, remote_control }) =>
+    createSession: (id, { name, profile = null, folder = null, remote_control, resume }) =>
       call(
         "POST",
         `${machine(id)}/sessions`,
         parseSession,
-        remote_control === undefined ? { name, profile, folder } : { name, profile, folder, remote_control },
+        {
+          name,
+          profile,
+          folder,
+          ...(remote_control === undefined ? {} : { remote_control }),
+          ...(resume ? { resume } : {}),
+        },
       ),
     killSession: (id, name) => call("DELETE", session(id, name), nothing),
     restartSession: (id, name) => call("POST", `${session(id, name)}/restart`, nothing),

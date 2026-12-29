@@ -113,10 +113,14 @@
     { name: "claude", label: "Claude", session: "cc-claude" },
     { name: "codex", label: "Codex", session: "cx-codex" },
     { name: "opencode", label: "OpenCode", session: "oc-opencode" },
+    { name: "copilot", label: "Copilot", session: "cp-copilot" },
   ]
   const windowsGroups = [
     { name: "agents", label: "Agents", runners: windowsRunners.slice(1) },
   ]
+  // Runners added after the first helper: an older one cannot keep them.
+  const helperRuns = (caps, name) =>
+    caps.windows_helper && (name !== "opencode" || caps.windows_opencode_helper) && (name !== "copilot" || caps.windows_copilot_helper)
   const windows = (m) => m.ssh.capabilities?.os === "windows"
   const available = (m, r) => m.status.state === "online" && (r.name === "shell" || !!m.ssh.capabilities.tools[r.name])
   const installWindowsHelper = async (machine) => {
@@ -447,7 +451,7 @@
             <div class="windows-actions">
               <a :if="verifiedAvailable(selected(), runner)" class="btn btn-sm" :href="disconnected() ? null : terminalHref(selected().id,runner.session)" :aria-disabled="disconnected()">Open direct</a>
               <small :else>{{ statusStale() ? "Unverified" : selected().status.state === 'online' ? "Not detected" : "Offline" }}</small>
-              <a :if="verifiedAvailable(selected(),runner) && selected().ssh.capabilities.windows_helper && (runner.name !== 'opencode' || selected().ssh.capabilities.windows_opencode_helper)" class="btn btn-sm" :href="disconnected() ? null : terminalHref(selected().id,runner.session + '-saved')" :aria-disabled="disconnected()">Attach persistent</a>
+              <a :if="verifiedAvailable(selected(),runner) && helperRuns(selected().ssh.capabilities, runner.name)" class="btn btn-sm" :href="disconnected() ? null : terminalHref(selected().id,runner.session + '-saved')" :aria-disabled="disconnected()">Attach persistent</a>
             </div>
           </article>
         </div>
@@ -459,10 +463,10 @@
           <p :if="selected().ssh.capabilities.windows_helper">
             Start the desired runner on Windows first:
             <code class="inline-code">{{ selected().ssh.capabilities.windows_managed_helper ? '&amp; "$env:LOCALAPPDATA\\lan-c0d3r\\bin\\lan-c0d3r-session.exe" serve shell' : 'lan-c0d3r-session.exe serve shell' }}</code>
-            (replace shell with agy, claude, codex or opencode).
+            (replace shell with agy, claude, codex, opencode or copilot).
           </p>
         </div>
-        <button :if="!selected().ssh.capabilities.windows_helper || !selected().ssh.capabilities.windows_opencode_helper"
+        <button :if="!helperRuns(selected().ssh.capabilities, 'opencode') || !helperRuns(selected().ssh.capabilities, 'copilot')"
           type="button" class="btn btn-sm"
           :disabled="cardBusy(selected()) || selected().status.state !== 'online'"
           @click="installWindowsHelper(selected())">
@@ -519,6 +523,7 @@
   .windows-runners article[data-runner="claude"] { --accent: light-dark(#c45227, #ff9266); }
   .windows-runners article[data-runner="codex"] { --accent: light-dark(#385beb, #94adff); }
   .windows-runners article[data-runner="opencode"] { --accent: light-dark(#7162ad, #c6a9f6); }
+  .windows-runners article[data-runner="copilot"] { --accent: light-dark(#24292f, #d0d7de); }
   .windows-runners strong { display: flex; gap: .375rem; align-items: center; font-size: .8125rem; }
   .windows-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .375rem; }
   .windows-actions .btn { flex: 1 1 auto; min-width: 0; white-space: normal; text-align: center; }

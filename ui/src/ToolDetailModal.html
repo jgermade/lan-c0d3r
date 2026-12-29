@@ -48,6 +48,11 @@
       required: false,
       summary: "Open-source coding agent with an interactive terminal interface and configurable model providers.",
     },
+    copilot: {
+      role: "Coding agent",
+      required: false,
+      summary: "GitHub Copilot CLI. Launch interactive coding-agent sessions using the GitHub Copilot CLI profile.",
+    },
     codex: {
       role: "Coding agent",
       required: false,
@@ -99,6 +104,9 @@
     if (toolName === "opencode") {
       return "Install OpenCode using its official instructions (opencode.ai/docs) as the target user. Ensure opencode is on PATH, then re-run detection."
     }
+    if (toolName === "copilot") {
+      return "Install GitHub Copilot CLI using its official instructions (docs.github.com/copilot) as the target user. Ensure copilot is on PATH, then re-run detection."
+    }
     if ((toolName === "agy" || toolName === "codex") && !installCommand()) {
       return `Install ${toolName === "agy" ? "Antigravity CLI" : "Codex CLI"} on the machine and make sure ${toolName} is on the login shell PATH, then re-run detection.`
     }
@@ -143,13 +151,13 @@
     if (toolName === "shell") {
       return { profile: null, folder: "~/c0d3r", label: "sh:~/c0d3r" }
     }
-    if (toolName === "claude" || toolName === "agy" || toolName === "codex" || toolName === "opencode") {
+    if (toolName === "claude" || toolName === "agy" || toolName === "codex" || toolName === "opencode" || toolName === "copilot") {
       const profile =
         profiles.find((p) => p.builtin === toolName) ??
         profiles.find((p) => p.program === toolName) ??
         null
       if (!profile) return null
-      const prefix = toolName === "claude" ? "cc" : toolName === "agy" ? "ag" : toolName === "opencode" ? "oc" : "cx"
+      const prefix = toolName === "claude" ? "cc" : toolName === "agy" ? "ag" : toolName === "opencode" ? "oc" : toolName === "copilot" ? "cp" : "cx"
       const folder = profile.folder || "~/c0d3r"
       return { profile, folder, label: `${prefix}:${folder}` }
     }

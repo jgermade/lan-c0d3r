@@ -111,7 +111,7 @@ impl RemoteCommand {
     pub(crate) fn windows_managed_helper(runner: &'static str) -> Self {
         assert!(matches!(
             runner,
-            "shell" | "agy" | "claude" | "codex" | "opencode"
+            "shell" | "agy" | "claude" | "codex" | "opencode" | "copilot"
         ));
         Self(format!(
             r#"if exist "%LOCALAPPDATA%\lan-c0d3r\bin\lan-c0d3r-session.exe" ("%LOCALAPPDATA%\lan-c0d3r\bin\lan-c0d3r-session.exe" attach {runner}) else (exit /b 1)"#

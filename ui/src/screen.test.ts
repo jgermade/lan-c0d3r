@@ -12,7 +12,7 @@ it("pastes line ends as Enter, and never ends the paste from inside", () => {
   expect(pasteBytes("a\x1b[201~rm\n", true)).toBe("\x1b[200~a[201~rm\r\x1b[201~")
 })
 
-it("opens a phone's keyboard from the line being written, not from the text above", () => {
-  expect(tapWrites(5, 20)).toBe(false)
-  expect([18, 20, 23].map((row) => tapWrites(row, 20))).toEqual([true, true, true])
+it("opens a phone's keyboard from the line being written, not from above or below", () => {
+  expect([19, 20, 21].map((row) => tapWrites(row, 20))).toEqual([true, true, true])
+  expect([5, 18, 22, 40].map((row) => tapWrites(row, 20))).toEqual([false, false, false, false])
 })

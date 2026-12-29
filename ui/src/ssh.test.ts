@@ -29,9 +29,9 @@ import {
 
 it("keeps unavailable runners with the other runners in a stable order", () => {
   const groups = toolGroups(parseCapabilities(capabilitiesJson())!)
-  expect(groups[0].tools.map((tool) => tool.label)).toEqual(["Shell", "Antigravity", "Claude", "Codex", "OpenCode"])
+  expect(groups[0].tools.map((tool) => tool.label)).toEqual(["Shell", "Antigravity", "Claude", "Codex", "OpenCode", "Copilot"])
   expect(groups.map((group) => group.tools.map((tool) => tool.name))).toEqual([
-    ["shell", "agy", "claude", "codex", "opencode"],
+    ["shell", "agy", "claude", "codex", "opencode", "copilot"],
     ["tmux", "colima", "docker", "kiri"],
   ])
 })
@@ -66,7 +66,7 @@ describe("SSH responses", () => {
   it("keep tools a newer server adds out, and missing ones as null", () => {
     const tools = { tmux: null, future: { path: "/x", version: null } }
     const capabilities = parseCapabilities(capabilitiesJson({ tools }))
-    expect(Object.keys(capabilities?.tools ?? {})).toEqual(["tmux", "colima", "kiri", "docker", "claude", "agy", "codex", "opencode", "brew"])
+    expect(Object.keys(capabilities?.tools ?? {})).toEqual(["tmux", "colima", "kiri", "docker", "claude", "agy", "codex", "opencode", "copilot", "brew"])
     expect(capabilities?.tools.colima).toBeNull()
   })
 
@@ -185,6 +185,7 @@ describe("SSH views", () => {
       ["Antigravity", "", false],
       ["Codex", "0.80.0", true],
       ["OpenCode", "", false],
+      ["Copilot", "", false],
     ])
     expect(tools[0]?.title).toBe("/opt/homebrew/bin/tmux")
   })
@@ -192,7 +193,7 @@ describe("SSH views", () => {
   it("sum the tools up for the card", () => {
     expect(toolSummary(parseCapabilities(capabilitiesJson())!)).toEqual({
       found: ["tmux", "Colima", "Docker", "Claude", "Codex"],
-      missing: ["Kiri", "Antigravity", "OpenCode"],
+      missing: ["Kiri", "Antigravity", "OpenCode", "Copilot"],
     })
   })
 
@@ -348,6 +349,8 @@ it("recognizes Windows without suggesting tmux or POSIX key cleanup", () => {
   expect(caps.windows_helper).toBe(true)
   expect(caps.windows_opencode_helper).toBe(false)
   expect(parseCapabilities({ ...capabilitiesJson(), windows_opencode_helper: true })?.windows_opencode_helper).toBe(true)
+  expect(caps.windows_copilot_helper).toBe(false)
+  expect(parseCapabilities({ ...capabilitiesJson(), windows_copilot_helper: true })?.windows_copilot_helper).toBe(true)
   expect(capabilityNotes(caps).join(" ")).not.toContain("tmux")
   expect(canRemoveLine(machine)).toBe(false)
 })

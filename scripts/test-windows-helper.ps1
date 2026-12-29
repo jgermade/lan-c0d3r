@@ -73,7 +73,7 @@ try {
     try {
         $env:LOCALAPPDATA = $root
         $probe = Get-Content (Join-Path $PSScriptRoot '../crates/lan-c0d3r/src/windows-probe.ps1') | powershell.exe -NoLogo -NoProfile -NonInteractive -Command -
-        if ($LASTEXITCODE -ne 0 -or $probe -notcontains 'win.managed_helper=yes' -or $probe -notcontains 'win.helper=yes' -or $probe -notcontains 'win.opencode_helper=yes' -or $probe -notcontains 'done=yes') {
+        if ($LASTEXITCODE -ne 0 -or $probe -notcontains 'win.managed_helper=yes' -or $probe -notcontains 'win.helper=yes' -or $probe -notcontains 'win.opencode_helper=yes' -or $probe -notcontains 'win.copilot_helper=yes' -or $probe -notcontains 'done=yes') {
             throw 'The installed helper was not detected'
         }
     } finally { $env:LOCALAPPDATA = $previous }

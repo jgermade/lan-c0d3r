@@ -6,6 +6,8 @@ import {
   argsFromText,
   awakeNote,
   commandFor,
+  resumed,
+  resumeKind,
   commandLine,
   emptyProfileForm,
   envFromText,
@@ -210,6 +212,12 @@ describe("profiles on a machine", () => {
       ...capabilitiesJson().tools, opencode: { path: "/Users/coder/.opencode/bin/opencode", version: "2.0.0" },
     } }))!
     expect(missingProgram(opencode, withOpenCode)).toBeNull()
+    const copilot = parseProfile(profileJson({ id: 5, builtin: "copilot", program: "copilot", args: [] }))
+    expect(missingProgram(copilot, mac())).toBe("copilot")
+    const withCopilot = parseCapabilities(capabilitiesJson({ tools: {
+      ...capabilitiesJson().tools, copilot: { path: "/opt/homebrew/bin/copilot", version: "GitHub Copilot CLI 1.0.0" },
+    } }))!
+    expect(missingProgram(copilot, withCopilot)).toBeNull()
     expect(profileBlocker(agy, mac())).toMatch(/^agy was not found on this machine/)
     const other = parseProfile(profileJson({ builtin: null, program: "/usr/bin/htop" }))
     expect(missingProgram(other, mac())).toBeNull()
@@ -237,6 +245,8 @@ describe("profiles on a machine", () => {
     expect(nameBase(codex)).toBe("cx-c0d3r")
     const opencode = parseProfile(profileJson({ builtin: "opencode", name: "OpenCode", program: "opencode", folder: "~/c0d3r" }))
     expect(nameBase(opencode)).toBe("oc-c0d3r")
+    const copilot = parseProfile(profileJson({ builtin: "copilot", name: "GitHub Copilot CLI", program: "copilot", folder: "~/c0d3r" }))
+    expect(nameBase(copilot)).toBe("cp-c0d3r")
     expect(nameBase(claude())).toBe("cc-home")
     expect(nameBase(claude(), "~/c0d3r/lan-c0d3r/")).toBe("cc-lan-c0d3r")
     const named = (name: string) => parseProfile(profileJson({ builtin: null, name, folder: "~/c0d3r" }))
@@ -259,4 +269,19 @@ describe("links", () => {
       expect(linkView(bad).href, bad).toBeNull()
     }
   })
+})
+
+it("starts from an earlier conversation the way each agent does", () => {
+  const profile = (program: string, args: string[] = [], builtin: string | null = null) =>
+    parseProfile(profileJson({ builtin, program, args }))
+  const command = (...given: Parameters<typeof profile>) => commandFor(resumed(profile(...given)), "s", "m")
+  expect(command("claude", ["--remote-control", "a"], "claude")).toBe("claude --remote-control a --resume")
+  expect(command("copilot", [], "copilot")).toBe("copilot --resume")
+  expect(command("codex", ["-m", "x"], "codex")).toBe("codex resume -m x")
+  expect(command("opencode", [], "opencode")).toBe("opencode --continue")
+  expect(command("agy", ["--remote-control"], "agy")).toBe("agy --remote-control --continue")
+  expect(["claude", "codex", "copilot", "agy", "opencode"].map(name => resumeKind(profile(`/opt/${name}`))))
+    .toEqual(["pick", "pick", "pick", "last", "last"])
+  expect([null, profile("/bin/sh"), profile("claude", ["--resume=x"]), profile("codex", ["exec"]),
+    profile("copilot", ["--connect"]), profile("opencode", ["--session", "x"])].map(resumeKind)).toEqual(Array(6).fill(null))
 })

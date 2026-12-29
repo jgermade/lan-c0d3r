@@ -2,7 +2,7 @@
 //!
 //! Profiles are data, not code (the agents' flags change faster than
 //! releases), with built-in ones for Claude Code, the Antigravity CLI,
-//! Codex CLI and OpenCode.
+//! Codex CLI, OpenCode and GitHub Copilot CLI.
 //! Every field is checked before it is stored, and reaches the machine only
 //! as a quoted argument (STACK.md, security invariant 11): the agent's
 //! command is an argument list that tmux runs without a shell.
@@ -20,12 +20,12 @@ use crate::machines::FieldError;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Profile {
     pub id: i64,
-    /// `claude`, `agy`, `codex` or `opencode` for a built-in profile, which can be reset
-    /// but not deleted.
+    /// `claude`, `agy`, `codex`, `opencode` or `copilot` for a built-in profile,
+    /// which can be reset but not deleted.
     pub builtin: Option<String>,
     pub name: String,
-    /// An absolute path, or a command name the login shell finds. `claude`
-    /// `agy`, `codex` and `opencode` run the path detection found.
+    /// An absolute path, or a command name the login shell finds. `claude`,
+    /// `agy`, `codex`, `opencode` and `copilot` run the path detection found.
     pub program: String,
     /// `{session}` and `{machine}` stand for the session's and the machine's
     /// names.
@@ -74,7 +74,7 @@ const MAX_VALUE: usize = 1000;
 const MAX_HINT: usize = 1000;
 const PLACEHOLDERS: [&str; 2] = ["{session}", "{machine}"];
 /// Tools detection finds by name: a profile naming one runs its path.
-const DETECTED: [&str; 4] = ["claude", "agy", "codex", "opencode"];
+const DETECTED: [&str; 5] = ["claude", "agy", "codex", "opencode", "copilot"];
 /// Login shells that read `-l -c SCRIPT PROGRAM ARGS…` the POSIX way; any
 /// other shell is replaced by `/bin/sh`.
 const POSIX_SHELLS: [&str; 6] = ["sh", "bash", "zsh", "ksh", "dash", "mksh"];
@@ -286,7 +286,7 @@ fn unknown_placeholder(arg: &str) -> Option<String> {
 }
 
 /// The built-in profiles, by key.
-pub const BUILTINS: [&str; 4] = ["claude", "agy", "codex", "opencode"];
+pub const BUILTINS: [&str; 5] = ["claude", "agy", "codex", "opencode", "copilot"];
 
 pub fn builtin(key: &str) -> Option<ProfileFields> {
     let fields = match key {
@@ -351,6 +351,23 @@ pub fn builtin(key: &str) -> Option<ProfileFields> {
                 .into(),
             remote_hint: "OpenCode stays in this tmux session: reconnect from this browser \
                           terminal to continue the same conversation."
+                .into(),
+        },
+        "copilot" => ProfileFields {
+            name: "GitHub Copilot CLI".into(),
+            program: "copilot".into(),
+            args: vec![],
+            folder: DEFAULT_FOLDER.into(),
+            env: BTreeMap::new(),
+            keep_awake: true,
+            login_hint: "The first time, type /login in Copilot: open the link it shows (it is \
+                         in Links) and enter the one-time code there. It needs a GitHub \
+                         account with access to Copilot. It may also ask you to trust the \
+                         folder. lan-c0d3r never receives or stores its credentials."
+                .into(),
+            remote_hint: "Copilot stays in this tmux session: reconnect from this browser \
+                          terminal to continue the same conversation. To also share it with \
+                          GitHub, type /remote on in Copilot."
                 .into(),
         },
         _ => return None,
@@ -604,7 +621,8 @@ impl Awake {
 /// Why an agent cannot start on a machine.
 #[derive(Debug, PartialEq, Eq)]
 pub enum LaunchError {
-    /// The profile runs `claude`, `agy`, `codex` or `opencode`, and detection did not find it.
+    /// The profile runs `claude`, `agy`, `codex`, `opencode` or `copilot`, and detection
+    /// did not find it.
     NotFound(String),
 }
 
@@ -790,6 +808,34 @@ pub fn with_resume(profile: &Profile, session_id: Option<&str>) -> Profile {
     updated
 }
 
+/// A copy of `profile` that starts from an earlier conversation: the agent's own
+/// list of them, or the folder's last one where its CLI has no option for the
+/// list. `None` where that is not known, or its arguments already choose one.
+/// The UI has the same rules (`resumeKind` in `ui/src/profiles.ts`).
+pub fn with_conversation_choice(profile: &Profile) -> Option<Profile> {
+    let args = &profile.args;
+    let has = |names: &[&str]| {
+        args.iter()
+            .any(|arg| names.contains(&arg.split('=').next().unwrap_or(arg)))
+    };
+    let program = profile.program.rsplit('/').next().unwrap_or("");
+    let mut updated = profile.clone();
+    match profile.builtin.as_deref().unwrap_or(program) {
+        // A subcommand: before the options, and not after another one.
+        "codex" if args.first().is_none_or(|arg| arg.starts_with('-')) => {
+            updated.args.insert(0, "resume".into());
+        }
+        "claude" | "copilot" if !has_resume_arg(args) && !has(&["--connect"]) => {
+            updated.args.push("--resume".into());
+        }
+        "agy" | "opencode" if !has_resume_arg(args) && !has(&["-s", "--session"]) => {
+            updated.args.push("--continue".into());
+        }
+        _ => return None,
+    }
+    Some(updated)
+}
+
 /// The command for `profile` in session `session` of machine `machine`:
 ///
 /// `[keep-awake wrapper] LOGIN_SHELL -l -c SCRIPT PROGRAM [SETTINGS] ARGS…`
@@ -811,6 +857,7 @@ pub fn launch(
             "agy" => capabilities.tools.agy.as_ref(),
             "codex" => capabilities.tools.codex.as_ref(),
             "opencode" => capabilities.tools.opencode.as_ref(),
+            "copilot" => capabilities.tools.copilot.as_ref(),
             _ => unreachable!("only detected programs reach this branch"),
         };
         tool.map(|tool| tool.path.clone())
@@ -1167,6 +1214,7 @@ mod tests {
         assert_eq!(builtin("claude").unwrap().args[0], "--remote-control");
         assert_eq!(builtin("agy").unwrap().args, ["--remote-control"]);
         assert!(builtin("opencode").unwrap().args.is_empty());
+        assert!(builtin("copilot").unwrap().args.is_empty());
     }
 
     fn profile(program: &str) -> Profile {
@@ -1289,6 +1337,30 @@ mod tests {
     }
 
     #[test]
+    fn copilot_launch_uses_detected_path_and_no_remote_control() {
+        let fields = builtin("copilot").unwrap();
+        let profile = Profile {
+            builtin: Some("copilot".into()),
+            args: fields.args,
+            ..profile("copilot")
+        };
+        let mut caps = mac();
+        assert_eq!(
+            launch(&profile, "mini", "cp-work", &caps).unwrap_err(),
+            LaunchError::NotFound("copilot".into())
+        );
+        caps.tools.copilot = Some(Tool {
+            path: "/opt/homebrew/bin/copilot".into(),
+            version: None,
+        });
+        let launched = launch(&profile, "mini", "cp-work", &caps).unwrap();
+        assert_eq!(launched.argv[6..], ["/opt/homebrew/bin/copilot"]);
+        assert_eq!(launched.remote_control, None);
+        assert!(!supports_remote_control(&profile));
+        assert_eq!(launched.awake, Awake::Full);
+    }
+
+    #[test]
     fn programs_shells_and_environment() {
         let error = launch(&profile("agy"), "mini", "w", &mac()).unwrap_err();
         assert_eq!(error, LaunchError::NotFound("agy".into()));
@@ -1336,7 +1408,13 @@ mod tests {
         let profiles = db.list_profiles().await.unwrap();
         assert_eq!(
             profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
-            ["Antigravity CLI", "Claude Code", "Codex CLI", "OpenCode"]
+            [
+                "Antigravity CLI",
+                "Claude Code",
+                "Codex CLI",
+                "GitHub Copilot CLI",
+                "OpenCode"
+            ]
         );
         let claude = profiles.iter().find(|p| p.program == "claude").unwrap();
         assert_eq!(db.delete_profile(claude.id).await.unwrap(), Some(false));
@@ -1367,7 +1445,7 @@ mod tests {
         db.call(|connection| add_missing_builtins(connection))
             .await
             .unwrap();
-        assert_eq!(db.list_profiles().await.unwrap().len(), 4);
+        assert_eq!(db.list_profiles().await.unwrap().len(), 5);
     }
 
     #[tokio::test]
@@ -1398,6 +1476,7 @@ mod tests {
                 "Antigravity CLI (2)",
                 "Claude Code",
                 "Codex CLI",
+                "GitHub Copilot CLI",
                 "OpenCode",
                 "Antigravity CLI"
             ]
@@ -1525,6 +1604,47 @@ mod tests {
         );
         assert_eq!(usage.groups[0].buckets[1].remaining_percent, 100);
         assert!(parse_agy_usage("no json").is_err());
+    }
+
+    #[test]
+    fn a_new_session_can_start_from_an_earlier_conversation() {
+        let args = |key: &str, args: &[&str]| {
+            let profile = Profile {
+                builtin: Some(key.into()),
+                args: args.iter().map(|arg| arg.to_string()).collect(),
+                ..profile(key)
+            };
+            with_conversation_choice(&profile).map(|profile| profile.args.join(" "))
+        };
+        let resumed = |key, given| args(key, given).unwrap();
+        assert_eq!(
+            resumed("claude", &["--remote-control", "a"]),
+            "--remote-control a --resume"
+        );
+        assert_eq!(resumed("copilot", &[]), "--resume");
+        assert_eq!(resumed("codex", &["-m", "x"]), "resume -m x");
+        assert_eq!(resumed("opencode", &[]), "--continue");
+        assert_eq!(
+            resumed("agy", &["--remote-control"]),
+            "--remote-control --continue"
+        );
+        // What the profile already chooses stays.
+        assert_eq!(args("claude", &["--resume=x"]), None);
+        assert_eq!(args("codex", &["exec"]), None);
+        assert_eq!(args("copilot", &["--connect"]), None);
+        assert_eq!(args("opencode", &["--session", "x"]), None);
+
+        let custom = |program: &str| Profile {
+            builtin: None,
+            args: vec![],
+            ..profile(program)
+        };
+        assert!(with_conversation_choice(&custom("/opt/bin/claude")).is_some());
+        assert!(with_conversation_choice(&custom("/bin/sh")).is_none());
+
+        // The conversation has its own id: no new one is given to it.
+        let claude = with_conversation_choice(&profile("claude")).unwrap();
+        assert!(!with_initial_session_id(&claude, &new_uuid()).1);
     }
 
     #[test]
