@@ -906,6 +906,9 @@
         <svg :else viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M4.5 7l4 3-4 3M10.5 14h5" />
         </svg>
+        <span :if="tabFor(active)" class="tab-icon" aria-hidden="true">
+          <ToolIcon :name="tabServiceIcon(tabFor(active))" />
+        </span>
         <span class="pick-name">{{ mobileSessionName() }}</span>
         <svg class="caret" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
           <path d="M1 4h10L6 9z" />
