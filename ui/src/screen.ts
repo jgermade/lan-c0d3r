@@ -28,9 +28,12 @@ export function terminalColumns(fitted: number, mobile: boolean): number {
   return mobile ? Math.max(80, fitted) : fitted
 }
 
-/** Rows around the cursor where a tap means to write: there, or below. */
+/**
+ * Whether a tap means to write: only on the line of the prompt. The rows next to
+ * it count too, since one alone is too thin for a finger.
+ */
 export function tapWrites(row: number, cursor: number): boolean {
-  return row >= cursor - 2
+  return Math.abs(row - cursor) <= 1
 }
 
 /** Text to paste: Enter for each line end, and marked where a program asks. */
