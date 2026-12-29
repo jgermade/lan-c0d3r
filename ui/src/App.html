@@ -1,5 +1,6 @@
 <script :setup="{ api, auth = null, skew = 0 }">
   // Machine and session tabs share the top bar above the centered workspace.
+  const HostIcon = await import("./HostIcon.html")
   const HostPage = await import("./HostPage.html")
   const DevicesPage = await import("./DevicesPage.html")
   const MachineForm = await import("./MachineForm.html")
@@ -18,7 +19,7 @@
   const { machineColor, platformLabel, statusView, wakeBlocker } = await import("./machines")
   const { DEVICES_HREF, SETTINGS_HREF, TUNNEL_HREF, UPDATES_HREF, directHref, parseRoute, screenHref, sessionsHref, terminalHref } = await import("./routes")
   const { inRunnerOrder, sessionsBlocker } = await import("./sessions")
-  const { DEVICES, HOST, MACHINES, PROFILES, APPEARANCE, TUNNEL, SECURITY, UPDATES, INTEGRATIONS, close, follow, isPage, loadTabs, pageStorage, saveTabs, tabTitle, toneOf } =
+  const { DEVICES, HOST, MACHINES, PROFILES, APPEARANCE, TUNNEL, SECURITY, UPDATES, INTEGRATIONS, close, follow, groupTabs, isPage, loadTabs, pageStorage, saveTabs, tabTitle, toneOf } =
     await import("./tabs")
   const { settingsSection } = await import("./settingsTabs")
   const { isExposed } = await import("./tunnel")
@@ -487,9 +488,15 @@
     openEditor("new")
   }
 
-  const closeMobileTabsMenu = () => {
-    const menu = $self("#mobile-tabs-menu")
+  const closeMenu = (id) => {
+    const menu = $self("#" + id)
     if (menu?.matches(":popover-open")) menu.hidePopover()
+  }
+  const closeMobileTabsMenu = () => closeMenu("mobile-tabs-menu")
+
+  const pickMachine = (machine) => {
+    closeMenu("mobile-machines-menu")
+    selectMachine(machine)
   }
 
   const osKind = (machine) => {
@@ -733,10 +740,17 @@
 
   const tabShortLabel = (tab) => (tab.kind === "screen" ? "screen" : tab.session)
 
-  const mobileSessionName = (key) => {
-    const tab = tabFor(key)
-    return tab ? tabShortLabel(tab) : "Sessions"
+  // The phone's two menus: the machine in front, and the session in front.
+  const mobileMachine = () => machineById(currentMachine())
+  const machineStatus = (machine) => statusView(machine.status, !statusStale())
+  const mobileMachineTitle = () => {
+    const machine = mobileMachine()
+    return machine ? `${machine.name} · ${machineStatus(machine).label}` : "Machines"
   }
+  const mobileSessionName = () => tabFor(active) ? tabShortLabel(tabFor(active)) : "Sessions"
+  const mobileSessionTitle = () => tabFor(active) ? tabLabel(tabFor(active)) : "Sessions"
+  const machineOs = (id) => machineById(id) ? osKind(machineById(id)) : "unknown"
+  const sessionGroups = () => groupTabs(tabs, [LOCAL_HOST_ID, ...machines.map((machine) => machine.id)])
 
   const tabLabel = (tab) => {
     const name = machineName(tab.machine)
@@ -747,21 +761,39 @@
 
 <div class="shell">
   <header class="topbar">
-    <nav class="mobile-machines" aria-label="Machines">
+    <button
+      :if="machines.length"
+      type="button"
+      class="sq-btn mobile-pick machines-btn"
+      :class.current="active === MACHINES"
+      popovertarget="mobile-machines-menu"
+      :aria-label="`${mobileMachineTitle()} · Choose a machine`"
+      :title="mobileMachineTitle()"
+    >
+      <span class="m-icon">
+        <OsIcon :kind="mobileMachine() ? osKind(mobileMachine()) : 'unknown'" />
+        <span :if="mobileMachine()" class="m-dot" :data-tone="machineStatus(mobileMachine()).tone" aria-hidden="true"></span>
+      </span>
+      <span :if="isPage(active)" class="pick-name">{{ mobileMachine()?.name ?? "Machines" }}</span>
+      <svg class="caret" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
+        <path d="M1 4h10L6 9z" />
+      </svg>
+    </button>
+    <nav id="mobile-machines-menu" class="lc-nav-popover mobile-machines-menu" popover="auto" aria-label="Machines">
       <button
         :each="machine in machines"
         :key="machine.id"
         type="button"
-        class="m-tab"
-        :class.selected="active === MACHINES && machine.id === selectedId"
+        class="m-machine-row"
+        :class.current="machine.id === currentMachine()"
         :aria-current="active === MACHINES && machine.id === selectedId ? 'page' : null"
-        :aria-label="`${machine.name} · ${statusView(machine.status, !statusStale()).label}`"
-        :title="`${machine.name} · ${statusView(machine.status, !statusStale()).label}`"
-        @click="selectMachine(machine)"
+        @click="pickMachine(machine)"
       >
-        <span class="m-icon">
-          <OsIcon :kind="osKind(machine)" />
-          <span class="m-dot" :data-tone="statusView(machine.status, !statusStale()).tone" aria-hidden="true"></span>
+        <span class="m-icon"><OsIcon :kind="osKind(machine)" /></span>
+        <span class="label">{{ machine.name }}</span>
+        <span class="m-status">
+          <span class="group-status" :data-tone="machineStatus(machine).tone" aria-hidden="true"></span>
+          {{ machineStatus(machine).label }}
         </span>
       </button>
     </nav>
@@ -861,43 +893,56 @@
       <button
         :if="tabs.length"
         type="button"
-        class="sq-btn mobile-tabs-btn"
+        class="sq-btn mobile-pick mobile-tabs-btn"
         :class.current="!isPage(active)"
         popovertarget="mobile-tabs-menu"
-        :aria-label="`${mobileSessionName(active)} · Open terminals (${tabs.length})`"
-        :title="mobileSessionName(active)"
+        :aria-label="`${mobileSessionTitle()} · Open terminals (${tabs.length})`"
+        :title="mobileSessionTitle()"
       >
-        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <span :if="tabFor(active)" class="m-icon">
+          <HostIcon :if="tabFor(active).machine === LOCAL_HOST_ID" name="server" />
+          <OsIcon :else :kind="machineOs(tabFor(active).machine)" />
+        </span>
+        <svg :else viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M4.5 7l4 3-4 3M10.5 14h5" />
         </svg>
-        <span class="session-name">{{ mobileSessionName(active) }}</span>
+        <span class="pick-name">{{ mobileSessionName() }}</span>
         <svg class="caret" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
           <path d="M1 4h10L6 9z" />
         </svg>
         <span class="tabs-count" aria-hidden="true">{{ tabs.length }}</span>
       </button>
       <nav id="mobile-tabs-menu" class="lc-nav-popover mobile-tabs-menu" popover="auto" aria-label="Open terminals">
-        <div :each="tab in tabs" :key="tab.key" class="m-session-row" :class.current="tab.key === active">
-          <a
-            :href="tabHref(tab)"
-            :aria-current="tab.key === active ? 'page' : null"
-            @click="closeMobileTabsMenu"
-          >
-            <span class="dot" :data-tone="toneFor(tab.key)"></span>
-            <span class="tab-icon" aria-hidden="true">
-              <ToolIcon :name="tabServiceIcon(tab)" />
+        <section :each="group in sessionGroups()" :key="group.machine" class="m-group" :aria-labelledby="`m-group-${group.machine}`">
+          <h2 class="m-group-name" :id="`m-group-${group.machine}`">
+            <span class="m-icon">
+              <HostIcon :if="group.machine === LOCAL_HOST_ID" name="server" />
+              <OsIcon :else :kind="machineOs(group.machine)" />
             </span>
-            <span class="label">{{ tabLabel(tab) }}</span>
-          </a>
-          <button
-            type="button"
-            class="close"
-            :aria-label="`Close ${tab.session}`"
-            @click="closeTab(tab)"
-          >
-            ×
-          </button>
-        </div>
+            <span class="label">{{ machineName(group.machine) || `#${group.machine}` }}</span>
+          </h2>
+          <div :each="tab in group.tabs" :key="tab.key" class="m-session-row" :class.current="tab.key === active">
+            <a
+              :href="tabHref(tab)"
+              :aria-current="tab.key === active ? 'page' : null"
+              @click="closeMobileTabsMenu"
+            >
+              <span class="dot" :data-tone="toneFor(tab.key)"></span>
+              <span class="tab-icon" aria-hidden="true">
+                <ToolIcon :name="tabServiceIcon(tab)" />
+              </span>
+              <span class="label">{{ tabShortLabel(tab) }}</span>
+            </a>
+            <button
+              type="button"
+              class="close"
+              :aria-label="`Close ${tabLabel(tab)}`"
+              @click="closeTab(tab)"
+            >
+              ×
+            </button>
+          </div>
+        </section>
       </nav>
       <span :if="apiUnavailable" class="version down" role="status" :title="eventsLive ? 'HTTP API unavailable; status events are live' : 'HTTP API unavailable; status cannot be verified'">API unavailable</span>
       <span :elseif="statusStale()" class="version down" role="status" title="Machine status cannot be verified">Status unknown</span>
@@ -1511,9 +1556,11 @@
     cursor: pointer;
   }
   .mobile-add,
-  .mobile-machines,
-  .mobile-tabs-btn {
+  .mobile-pick {
     display: none;
+  }
+  .machines-btn {
+    anchor-name: --machines-trigger;
   }
   .mobile-tabs-btn {
     anchor-name: --tabs-trigger;
@@ -1521,6 +1568,9 @@
   @supports (position-anchor: --x) {
     .mobile-tabs-menu {
       position-anchor: --tabs-trigger;
+    }
+    .mobile-machines-menu {
+      position-anchor: --machines-trigger;
     }
   }
   .tabs-count {
@@ -1538,10 +1588,65 @@
     line-height: 1.0625rem;
     text-align: center;
   }
-  .mobile-tabs-btn.current {
+  .mobile-pick.current {
     background: var(--indigo-soft);
     border-color: var(--indigo-border);
     color: var(--indigo);
+  }
+  .m-icon {
+    position: relative;
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 1.125rem;
+    height: 1.125rem;
+    font-size: 1.125rem;
+  }
+  .m-machine-row {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    width: 100%;
+    min-height: 2.75rem;
+    padding: 0.5rem 0.625rem;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 0.875rem;
+    text-align: left;
+    cursor: pointer;
+  }
+  .m-machine-row.current {
+    background: var(--indigo-soft);
+    color: var(--indigo);
+    font-weight: 600;
+  }
+  .m-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    margin-left: auto;
+    flex: none;
+    color: var(--ink-2);
+    font-size: 0.75rem;
+    font-weight: 400;
+  }
+  .m-group + .m-group {
+    margin-top: 0.375rem;
+    padding-top: 0.375rem;
+    border-top: 1px solid var(--border);
+  }
+  .m-group-name {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 0;
+    padding: 0.375rem 0.625rem;
+    color: var(--ink-2);
+    font-size: 0.75rem;
+    font-weight: 600;
   }
   .m-session-row {
     display: flex;
@@ -1564,7 +1669,7 @@
     text-decoration: none;
     font-size: 0.8125rem;
   }
-  .m-session-row .label {
+  :is(.m-session-row, .m-machine-row, .m-group-name) .label {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1732,64 +1837,34 @@
       border: 0;
       cursor: pointer;
     }
-    .mobile-tabs-btn {
+    /* The two menus share the room left by the logo and the menu button. */
+    .mobile-pick {
       display: flex;
       width: auto;
-      max-width: min(40vw, 14rem);
+      min-width: 0;
+      flex: 0 1 auto;
       padding: 0 .5rem;
-      gap: .3rem;
+      gap: .375rem;
       font-size: .8125rem;
       font-weight: 600;
     }
-    .mobile-tabs-btn svg {
+    .mobile-pick > svg {
       flex: none;
     }
-    .mobile-tabs-btn .caret {
+    .mobile-pick .caret {
       width: .75rem;
       height: .75rem;
     }
-    .session-name {
+    .pick-name {
+      min-width: 0;
       overflow: hidden;
       white-space: nowrap;
       text-overflow: ellipsis;
     }
-    .mobile-machines {
-      display: flex;
-      align-items: stretch;
-      flex: 0 1 auto;
-      min-width: 0;
-      height: 100%;
-      overflow-x: auto;
-      scrollbar-width: none;
-      margin-left: 0.25rem;
-      border-left: 1px solid var(--border);
-    }
-    .mobile-machines::-webkit-scrollbar {
-      display: none;
-    }
-    .m-tab {
-      position: relative;
-      display: inline-flex;
-      align-items: center;
-      flex: none;
-      padding: 0 .625rem;
-      border: 0;
-      border-right: 1px solid var(--border);
-      background: transparent;
-      color: var(--ink);
-      cursor: pointer;
-    }
-    .m-tab.selected {
-      background: color-mix(in srgb, var(--indigo) 14%, var(--surface-subtle));
-      box-shadow: inset 0 -3px 0 var(--indigo);
-    }
-    .m-icon {
-      position: relative;
-      display: grid;
-      place-items: center;
-      width: 1.5rem;
-      height: 1.5rem;
-      font-size: 1.25rem;
+    /* Its name gives way before the sessions button does. */
+    .machines-btn {
+      flex-shrink: 20;
+      min-width: 3.5rem;
     }
     .m-dot {
       position: absolute;
@@ -1801,15 +1876,17 @@
       background: #94a3b8;
       border: 1.5px solid var(--surface);
     }
-    .m-tab.selected .m-dot {
-      border-color: color-mix(in srgb, var(--indigo) 14%, var(--surface-subtle));
-    }
     .m-dot[data-tone="ok"] { background: var(--ok-dot); }
     .m-dot[data-tone="warn"] { background: var(--warn-dot); }
     .m-dot[data-tone="bad"] { background: var(--bad-dot); }
     .m-dot[data-tone="busy"] { background: var(--accent); }
     .bar-right {
       gap: 0.375rem;
+      flex: 0 1 auto;
+      min-width: 0;
+    }
+    .menu-btn {
+      flex: none;
     }
     .workspace {
       flex-direction: column;
