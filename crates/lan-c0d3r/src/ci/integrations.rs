@@ -158,6 +158,43 @@ pub struct RepositoryView {
     pub full_name: String,
 }
 
+// Keep each response within the provider body limit even for verbose metadata.
+const GITHUB_PAGE_SIZE: u64 = 50;
+
+/// GitHub counts all repositories in the installation, including ones we
+/// cannot offer to a private runner. Never paginate by the filtered count.
+fn append_github_page(data: &Value, page: u64, rows: &mut Vec<RepositoryView>) -> Result<bool> {
+    let list = data["repositories"]
+        .as_array()
+        .ok_or("Invalid repository list.")?;
+    let total = data["total_count"]
+        .as_u64()
+        .ok_or("Missing GitHub repository count.")?;
+    let count = list.len() as u64;
+    let more = (page - 1) * GITHUB_PAGE_SIZE + count < total;
+    if more && count < GITHUB_PAGE_SIZE {
+        return Err("Incomplete GitHub repository list. Reload the repositories.".into());
+    }
+    for repo in list
+        .iter()
+        .filter(|x| x["private"] == true && x["visibility"] != "internal")
+    {
+        let owner = repo["owner"]["login"]
+            .as_str()
+            .ok_or("Missing GitHub repository owner.")?;
+        let name = repo["name"]
+            .as_str()
+            .ok_or("Missing GitHub repository name.")?;
+        rows.push(RepositoryView {
+            owner: owner.into(),
+            repository: name.into(),
+            project_id: None,
+            full_name: format!("{owner}/{name}"),
+        });
+    }
+    Ok(more)
+}
+
 fn nonce() -> Result<String> {
     let mut random = [0u8; 32];
     getrandom::fill(&mut random).map_err(|_| "Could not generate connection state.")?;
@@ -289,15 +326,16 @@ async fn response(request: reqwest::RequestBuilder) -> Result<Value> {
     serde_json::from_slice(&body).map_err(|_| "Invalid provider response.".into())
 }
 fn github_request(
+    client: &reqwest::Client,
     method: reqwest::Method,
     path: &str,
     bearer: &str,
-) -> Result<reqwest::RequestBuilder> {
-    Ok(fixed_client()?
+) -> reqwest::RequestBuilder {
+    client
         .request(method, format!("{GITHUB}{path}"))
         .bearer_auth(bearer)
         .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", "2026-03-10"))
+        .header("X-GitHub-Api-Version", "2026-03-10")
 }
 fn oauth_paths(provider: Provider) -> Result<(&'static str, &'static str, &'static str)> {
     match provider {
@@ -668,10 +706,11 @@ impl Integrations {
                     .ok_or("GitHub App no longer connected.")?;
                 let jwt = github_jwt(app, unix_now())?;
                 let data = response(github_request(
+                    &fixed_client()?,
                     reqwest::Method::GET,
                     &format!("/app/installations/{id}"),
                     &jwt,
-                )?)
+                ))
                 .await?;
                 if data["id"].as_u64() != Some(id)
                     || data["app_id"].as_u64() != Some(app.id)
@@ -878,10 +917,11 @@ impl Integrations {
         let jwt = github_jwt(app, unix_now())?;
         let data = response(
             github_request(
+                &fixed_client()?,
                 reqwest::Method::POST,
                 &format!("/app/installations/{installation}/access_tokens"),
                 &jwt,
-            )?
+            )
             .header("Content-Type", "application/json")
             .body(body.to_string()),
         )
@@ -1010,37 +1050,27 @@ impl Integrations {
                     .push(Self::github_token(&mut cache, app, install.id, None, false).await?);
             }
             drop(cache);
+            let client = fixed_client()?;
             for token in list_tokens {
-                for page in 1..=10 {
+                let mut page = 1;
+                loop {
                     let data = response(github_request(
+                        &client,
                         reqwest::Method::GET,
-                        &format!("/installation/repositories?per_page=100&page={page}"),
+                        &format!(
+                            "/installation/repositories?per_page={GITHUB_PAGE_SIZE}&page={page}"
+                        ),
                         &token,
-                    )?)
+                    ))
                     .await?;
-                    let list = data["repositories"]
-                        .as_array()
-                        .ok_or("Invalid repository list.")?;
-                    for repo in list
-                        .iter()
-                        .filter(|x| x["private"] == true && x["visibility"] != "internal")
-                    {
-                        if let (Some(owner), Some(name)) =
-                            (repo["owner"]["login"].as_str(), repo["name"].as_str())
-                        {
-                            rows.push(RepositoryView {
-                                owner: owner.into(),
-                                repository: name.into(),
-                                project_id: None,
-                                full_name: format!("{owner}/{name}"),
-                            });
-                        }
-                    }
-                    if list.len() < 100 {
+                    if !append_github_page(&data, page, &mut rows)? {
                         break;
                     }
+                    page += 1;
                 }
             }
+            rows.sort_unstable_by(|a, b| a.full_name.cmp(&b.full_name));
+            rows.dedup_by(|a, b| a.full_name == b.full_name);
         } else {
             let (origin, client, token) = if provider == Provider::Forgejo {
                 let link = stored
@@ -1119,6 +1149,25 @@ impl Integrations {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn github_pagination_includes_private_repositories_beyond_the_first_thousand() {
+        let mut rows = vec![];
+        let public = json!({"private": false});
+        let page = json!({"total_count": 1002, "repositories": vec![public; 50]});
+        for number in 1..=20 {
+            assert!(append_github_page(&page, number, &mut rows).unwrap());
+        }
+        let last = json!({"total_count": 1002, "repositories": [
+            {"private":true,"visibility":"internal"},
+            {"private":true,"visibility":"private","owner":{"login":"team"},"name":"last"}
+        ]});
+        assert!(!append_github_page(&last, 21, &mut rows).unwrap());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].full_name, "team/last");
+        assert!(append_github_page(&last, 1, &mut rows).is_err());
+    }
+
     fn start_input(provider: Provider) -> Start {
         Start {
             provider,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { prepareCiRunner, type CiRunnerDraft } from "./ciRunnerForm"
+import { matchingRepositories, prepareCiRunner, type CiRunnerDraft } from "./ciRunnerForm"
 
 const draft = (changes: Partial<CiRunnerDraft> = {}): CiRunnerDraft => ({
   provider: "github", githubScope: "repository", instance: "https://git.example.test",
@@ -40,4 +40,13 @@ it("uses either an application credential or manual token, never both", () => {
   const manual = prepareCiRunner(draft({application:false}))
   expect(manual.token).toBe("test-token")
   expect(manual).not.toHaveProperty("application")
+})
+
+it("searches all private repository names by owner and project before rendering a page", () => {
+  const rows = Array.from({ length: 1010 }, (_, i) => ({ full_name: "owner/repo-" + i }))
+  rows.push({ full_name: "Team/Repo-1009" })
+  expect(matchingRepositories(rows, "  team   1009 ")).toEqual(["Team/Repo-1009"])
+  expect(matchingRepositories(rows, "REPO-1009")).toEqual(["owner/repo-1009", "Team/Repo-1009"])
+  expect(matchingRepositories(rows, "missing")).toEqual([])
+  expect(matchingRepositories(rows, "")).toHaveLength(rows.length)
 })
