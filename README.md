@@ -56,6 +56,10 @@ feature yet.
 
 ## Type from a phone
 
+Swipe vertically to read history or sideways to see more columns. To type,
+tap the row with the visible cursor. If the program hides the cursor or you
+are reading history, use the keyboard button.
+
 While a phone's or tablet's on-screen keyboard is open for a terminal, a row
 above it offers Esc, Tab, arrows and common Ctrl combinations; swipe it for
 more. **Ctrl** holds for the next key, from the row or the keyboard. The page

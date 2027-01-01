@@ -54,7 +54,7 @@
   flex-direction: column-reverse;
   overflow: hidden;
   overflow-anchor: none;
-  overscroll-behavior: contain;
+  overscroll-behavior-y: contain;
   background: #0d121c;
   scrollbar-width: none;
 }

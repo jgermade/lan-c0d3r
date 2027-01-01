@@ -243,121 +243,123 @@
   </div>
 
   <div :elseif="selected()" class="machine-view" :style="`--machine-color: ${machineColor(selected())}`">
-    <div class="header-grid">
-      <div class="header-left">
-        <div class="identity">
-          <h1 class="name">{{ selected().name }}</h1>
-          <code class="target">{{ sshTarget(selected()) }}</code>
-          <a
-            :if="selected().ssh.state === 'ready' && selected().status.state === 'online'"
-            class="btn btn-sm"
-            :href="disconnected() ? null : screenHref(selected().id)" :aria-disabled="disconnected()"
-            title="Open the machine's desktop (noVNC over SSH)"
-          >
-            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="2.5" y="3.5" width="15" height="10.5" rx="2" />
-              <path d="M7 17h6M10 14v3" />
-            </svg>
-            Screen
-          </a>
-          <FilesButton :if="selected().ssh.state === 'ready' && selected().status.state === 'online'"
-            :api :machine="selected().id" :machineName="selected().name" :disabled="disconnected()" />
+    <header class="machine-header">
+      <div class="header-grid">
+        <div class="header-left">
+          <div class="identity">
+            <h1 class="name">{{ selected().name }}</h1>
+            <code class="target">{{ sshTarget(selected()) }}</code>
+            <a
+              :if="selected().ssh.state === 'ready' && selected().status.state === 'online'"
+              class="btn btn-sm"
+              :href="disconnected() ? null : screenHref(selected().id)" :aria-disabled="disconnected()"
+              title="Open the machine's desktop (noVNC over SSH)"
+            >
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2.5" y="3.5" width="15" height="10.5" rx="2" />
+                <path d="M7 17h6M10 14v3" />
+              </svg>
+              Screen
+            </a>
+            <FilesButton :if="selected().ssh.state === 'ready' && selected().status.state === 'online'"
+              :api :machine="selected().id" :machineName="selected().name" :disabled="disconnected()" />
+          </div>
+
+          <div class="facts">
+            <span :if="selected().ssh.capabilities" class="fact">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="4" width="14" height="10" rx="1.5" />
+                <path d="M7 17h6M10 14v3" />
+              </svg>
+              {{ platformLabel(selected().ssh.capabilities) }}
+            </span>
+            <span class="fact" :class.warn-text="!selected().mac">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M11 2L4 11h6l-1 7 7-9h-6l1-7z" />
+              </svg>
+              <span :if="selected().mac" class="mono">{{ selected().mac }}</span>
+              <span :else>No MAC</span>
+              <span class="sep">·</span>
+              <span>{{ selected().power_method === "wol" ? "Wake-on-LAN" : "Manual power" }}</span>
+            </span>
+            <span :if="statusDetail(selected().status, now, !statusStale())" class="fact probe">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="10" cy="10" r="7.5" />
+                <path d="M10 6v4l2.5 1.5" />
+              </svg>
+              {{ statusDetail(selected().status, now, !statusStale()) }}
+            </span>
+          </div>
         </div>
 
-        <div class="facts">
-          <span :if="selected().ssh.capabilities" class="fact">
-            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="3" y="4" width="14" height="10" rx="1.5" />
-              <path d="M7 17h6M10 14v3" />
-            </svg>
-            {{ platformLabel(selected().ssh.capabilities) }}
-          </span>
-          <span class="fact" :class.warn-text="!selected().mac">
-            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M11 2L4 11h6l-1 7 7-9h-6l1-7z" />
-            </svg>
-            <span :if="selected().mac" class="mono">{{ selected().mac }}</span>
-            <span :else>No MAC</span>
-            <span class="sep">·</span>
-            <span>{{ selected().power_method === "wol" ? "Wake-on-LAN" : "Manual power" }}</span>
-          </span>
-          <span :if="statusDetail(selected().status, now, !statusStale())" class="fact probe">
-            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="10" cy="10" r="7.5" />
-              <path d="M10 6v4l2.5 1.5" />
-            </svg>
-            {{ statusDetail(selected().status, now, !statusStale()) }}
-          </span>
+        <div class="header-right">
+          <div class="pills">
+            <span class="pill" :class="sshView(selected().ssh, !statusStale()).tone">
+              <span class="dot" aria-hidden="true"></span>
+              {{ sshView(selected().ssh, !statusStale()).label }}
+            </span>
+            <span class="pill" :class="statusView(selected().status, !statusStale()).tone">
+              <span class="dot" aria-hidden="true"></span>
+              {{ statusView(selected().status, !statusStale()).label }}
+            </span>
+          </div>
+
+          <div class="actions-side">
+            <button type="button" class="btn btn-ghost btn-sm" :disabled="cardBusy(selected())" @click="$emit('edit', selected())">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M13.5 3.5l3 3L7 16H4v-3l9.5-9.5z" />
+              </svg>
+              Edit
+            </button>
+          </div>
         </div>
       </div>
 
-      <div class="header-right">
-        <div class="pills">
-          <span class="pill" :class="sshView(selected().ssh, !statusStale()).tone">
-            <span class="dot" aria-hidden="true"></span>
-            {{ sshView(selected().ssh, !statusStale()).label }}
-          </span>
-          <span class="pill" :class="statusView(selected().status, !statusStale()).tone">
-            <span class="dot" aria-hidden="true"></span>
-            {{ statusView(selected().status, !statusStale()).label }}
-          </span>
+      <div class="tool-groups">
+        <div :if="selected().ssh.capabilities && !windows(selected())" role="group" aria-label="Environment tools" class="tools">
+          <button
+            :each="tool in toolGroups(selected().ssh.capabilities)[1].tools"
+            :key="tool.name"
+            type="button"
+            class="tool"
+            :class="tool.found ? 'found' : 'missing'"
+            :title="tool.found ? `${tool.label}${tool.detail ? ' ' + tool.detail : ''} (${tool.title})` : `${tool.label} — not installed`"
+            @click="selectedTool = tool.name"
+          >
+            <span class="tool-symbol"><ToolIcon :name="tool.name" :muted="!tool.found" /></span>
+            <span>{{ tool.label }}</span>
+            <span :if="tool.found && tool.detail" class="tool-ver">{{ tool.detail }}</span>
+          </button>
         </div>
-
-        <div class="actions-side">
-          <button type="button" class="btn btn-ghost btn-sm" :disabled="cardBusy(selected())" @click="$emit('edit', selected())">
+        <div class="actions-main">
+          <button
+            :if="selected().ssh.state !== 'ready'"
+            type="button"
+            class="btn btn-sm btn-primary"
+            :disabled="disconnected()"
+            @click="openSsh(selected())"
+          >
             <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M13.5 3.5l3 3L7 16H4v-3l9.5-9.5z" />
+              <circle cx="7" cy="10" r="3" />
+              <path d="M10 10h7M14 10v2.5M17 10v2" />
             </svg>
-            Edit
+            Set up SSH
+          </button>
+          <button
+            type="button"
+            class="btn btn-sm"
+            :disabled="cardBusy(selected()) || !!wakeBlocker(selected())"
+            :title="wakeBlocker(selected()) || 'Send a Wake-on-LAN magic packet'"
+            @click="wake(selected())"
+          >
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M11 2L4 11h6l-1 7 7-9h-6l1-7z" />
+            </svg>
+            {{ busy[selected().id] === "wake" ? "Waking…" : "Wake" }}
           </button>
         </div>
       </div>
-    </div>
-
-    <div class="tool-groups">
-      <div :if="selected().ssh.capabilities && !windows(selected())" role="group" aria-label="Environment tools" class="tools">
-        <button
-          :each="tool in toolGroups(selected().ssh.capabilities)[1].tools"
-          :key="tool.name"
-          type="button"
-          class="tool"
-          :class="tool.found ? 'found' : 'missing'"
-          :title="tool.found ? `${tool.label}${tool.detail ? ' ' + tool.detail : ''} (${tool.title})` : `${tool.label} — not installed`"
-          @click="selectedTool = tool.name"
-        >
-          <span class="tool-symbol"><ToolIcon :name="tool.name" :muted="!tool.found" /></span>
-          <span>{{ tool.label }}</span>
-          <span :if="tool.found && tool.detail" class="tool-ver">{{ tool.detail }}</span>
-        </button>
-      </div>
-      <div class="actions-main">
-        <button
-          :if="selected().ssh.state !== 'ready'"
-          type="button"
-          class="btn btn-sm btn-primary"
-          :disabled="disconnected()"
-          @click="openSsh(selected())"
-        >
-          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="7" cy="10" r="3" />
-            <path d="M10 10h7M14 10v2.5M17 10v2" />
-          </svg>
-          Set up SSH
-        </button>
-        <button
-          type="button"
-          class="btn btn-sm"
-          :disabled="cardBusy(selected()) || !!wakeBlocker(selected())"
-          :title="wakeBlocker(selected()) || 'Send a Wake-on-LAN magic packet'"
-          @click="wake(selected())"
-        >
-          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M11 2L4 11h6l-1 7 7-9h-6l1-7z" />
-          </svg>
-          {{ busy[selected().id] === "wake" ? "Waking…" : "Wake" }}
-        </button>
-      </div>
-    </div>
+    </header>
 
     <div :if="missingTmux(selected())" class="callout warn">
       <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -691,14 +693,48 @@
     margin: 0;
   }
   @media (max-width: 48rem) {
-    .header-right {
-      align-items: flex-start;
-      width: 100%;
+    .machine-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: .75rem .5rem;
     }
-    .actions-main {
-      justify-content: flex-start;
+    .header-grid, .header-left, .header-right, .tool-groups {
+      display: contents;
+    }
+    .identity {
+      flex: 1;
+      min-width: 0;
+      overflow-wrap: anywhere;
+      column-gap: .375rem;
+    }
+    .target {
+      padding-inline: .3125rem;
+    }
+    .actions-side {
+      align-self: flex-start;
+    }
+    .actions-side .btn {
+      margin-inline: -.5rem;
+      padding-inline: .5rem;
+    }
+    .facts, .tools {
+      order: 1;
+      flex-basis: 100%;
       margin-top: 0;
-      padding-top: 0.25rem;
+    }
+    .pills {
+      justify-content: space-between;
+      flex: 1 1 auto;
+    }
+    .pills, .actions-main {
+      order: 2;
+    }
+  }
+  @media (max-width: 22rem) {
+    .pills .pill {
+      padding-inline: .25rem;
+      gap: .25rem;
     }
   }
   .empty-state {

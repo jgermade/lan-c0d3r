@@ -87,8 +87,8 @@ export function close(tabs: Tab[], key: string, active: Active, alongside: strin
 }
 
 /**
- * The tabs of each machine together, for the phone's sessions menu: machines in
- * the order given, then any others. Machines without tabs are left out.
+ * The phone picker keeps every machine selectable, including empty groups.
+ * Restored tabs that precede machine discovery still appear at the end.
  */
 export function groupTabs(tabs: Tab[], order: number[]): { machine: number; tabs: Tab[] }[] {
   const groups = new Map<number, Tab[]>(order.map((machine) => [machine, []]))
@@ -97,7 +97,7 @@ export function groupTabs(tabs: Tab[], order: number[]): { machine: number; tabs
     if (group) group.push(tab)
     else groups.set(tab.machine, [tab])
   }
-  return [...groups].filter(([, own]) => own.length > 0).map(([machine, own]) => ({ machine, tabs: own }))
+  return [...groups].map(([machine, own]) => ({ machine, tabs: own }))
 }
 
 /** The dot on a tab. */
@@ -119,7 +119,7 @@ export function toneOf(state: TerminalState | undefined): Tone {
   }
 }
 
-const TONE_TEXT: Record<Tone, string> = {
+export const TONE_TEXT: Record<Tone, string> = {
   open: "attached",
   busy: "connecting",
   idle: "not attached",
