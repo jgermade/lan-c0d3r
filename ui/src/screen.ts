@@ -28,12 +28,9 @@ export function terminalColumns(fitted: number, mobile: boolean): number {
   return mobile ? Math.max(80, fitted) : fitted
 }
 
-/**
- * Whether a tap means to write: only on the line of the prompt. The rows next to
- * it count too, since one alone is too thin for a finger.
- */
-export function tapWrites(row: number, cursor: number): boolean {
-  return Math.abs(row - cursor) <= 1
+/** A tap must start and end on the visible input row, without a drag. */
+export function tapWrites(start: number, end: number, cursor: number): boolean {
+  return start === cursor && end === cursor
 }
 
 /** Text to paste: Enter for each line end, and marked where a program asks. */
@@ -311,7 +308,24 @@ export async function openScreen(
   }
   let pointer = "mouse"
   let tappedAt = -Infinity
-  root.addEventListener("pointerdown", (event) => { pointer = event.pointerType }, { signal })
+  let tap: { x: number; y: number; row: number } | null = null
+  // Unlike mouse reports, a tap in the padding must not snap to the nearest row.
+  const rowAt = (event: MouseEvent) =>
+    Math.floor((event.clientY - root.getBoundingClientRect().top) / painter.cell.height)
+  host.addEventListener("pointerdown", (event) => {
+    pointer = event.pointerType
+    tap = null
+    if (pointer !== "touch" && !touches()) return
+    // A finger takes over from horizontal cursor following immediately.
+    typedAt = -Infinity
+    if (event.isPrimary && !reader.active && root.contains(event.target as Node)) {
+      tap = { x: event.clientX, y: event.clientY, row: rowAt(event) }
+    }
+  }, { signal })
+  host.addEventListener("pointermove", (event) => {
+    if (tap && Math.hypot(event.clientX - tap.x, event.clientY - tap.y) >= 6) tap = null
+  }, { signal })
+  host.addEventListener("pointercancel", () => { tap = null }, { signal })
   root.addEventListener("mousedown", (event) => {
     if (pointer === "touch") {
       // A tap does not take the focus from the field: the keyboard would
@@ -345,7 +359,9 @@ export async function openScreen(
       return
     }
     // A tap. It opens the keyboard only where one writes, not to read.
-    if (reader.active) return
+    const start = tap
+    tap = null
+    if (!start || reader.active) return
     const again = event.timeStamp - tappedAt < 600
     tappedAt = event.timeStamp
     // For a program with the mouse, or to go to another of tmux's panes or
@@ -355,7 +371,7 @@ export async function openScreen(
       report("press", 0, event)
       report("release", 0, event)
     }
-    if (tapWrites(reader.cellAt(event.clientX, event.clientY).row, emulator.cursor.y)) openKeyboard()
+    if (emulator.modes.cursorVisible && tapWrites(start.row, rowAt(event), emulator.cursor.y)) openKeyboard()
   }, { signal })
 
   // ---- The size: fits the box when it changes, once it settles, and when its

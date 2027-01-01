@@ -13,6 +13,10 @@ it("pastes line ends as Enter, and never ends the paste from inside", () => {
 })
 
 it("opens a phone's keyboard from the line being written, not from above or below", () => {
-  expect([19, 20, 21].map((row) => tapWrites(row, 20))).toEqual([true, true, true])
-  expect([5, 18, 22, 40].map((row) => tapWrites(row, 20))).toEqual([false, false, false, false])
+  expect(tapWrites(20, 20, 20)).toBe(true)
+  for (const row of [0, 19, 21, 40]) {
+    expect(tapWrites(row, row, 20)).toBe(false)
+    expect(tapWrites(row, 20, 20)).toBe(false)
+    expect(tapWrites(20, row, 20)).toBe(false)
+  }
 })
