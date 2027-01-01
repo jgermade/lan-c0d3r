@@ -1055,6 +1055,20 @@ export function parseFiles(value: unknown) {
   return { root, text: value.text, revision: value.revision }
 }
 
+export interface MachineResources {
+  cpu: number | null
+  gpu: number | null
+  memory: number | null
+  disk: number | null
+}
+
+export function parseResources(value: unknown): MachineResources {
+  if (!isObject(value)) return fail("invalid resource sample")
+  const percent = (n: unknown) => n === null || (isNumber(n) && Number.isInteger(n) && n >= 0 && n <= 100)
+    ? n : fail("invalid resource percentage")
+  return { cpu: percent(value.cpu), gpu: percent(value.gpu), memory: percent(value.memory), disk: percent(value.disk) }
+}
+
 export interface Api {
   files(id: number, input: FileRequest): Promise<ReturnType<typeof parseFiles>>
   host(): Promise<ReturnType<typeof parseHost>>
@@ -1079,6 +1093,7 @@ export interface Api {
   /** With `removeLine`, lan-c0d3r' line is removed from the machine first. */
   deleteMachine(id: number, removeLine?: boolean): Promise<void>
   wakeMachine(id: number): Promise<WakeReport>
+  machineResources(id: number): Promise<MachineResources>
   checkMachine(id: number): Promise<Machine>
   sleepMachine(id: number): Promise<void>
   getSsh(id: number): Promise<Enrollment>
@@ -1291,6 +1306,7 @@ export function createApi(rawFetch: Fetch = browserFetch, origin = typeof locati
     deleteMachine: (id, removeLine = false) =>
       call("DELETE", removeLine ? `${machine(id)}?remove_line=true` : machine(id), nothing),
     wakeMachine: (id) => call("POST", `${machine(id)}/wake`, parseWakeReport),
+    machineResources: (id) => call("GET", `${machine(id)}/resources`, parseResources),
     checkMachine: (id) => call("POST", `${machine(id)}/check`, parseMachine),
     sleepMachine: (id) => call("POST", `${machine(id)}/sleep`, nothing),
     getSsh: (id) => call("GET", `${machine(id)}/ssh`, parseEnrollment),

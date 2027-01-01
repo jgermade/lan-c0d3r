@@ -14,6 +14,7 @@ mod host;
 mod integrations;
 mod passkeys;
 pub mod profiles;
+mod resources;
 pub mod screen;
 pub mod sessions;
 pub mod static_files;
