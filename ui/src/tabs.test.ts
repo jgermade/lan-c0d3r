@@ -42,9 +42,10 @@ describe("tabs", () => {
     expect(groupTabs(tabs, [1, 2, 3])).toEqual([
       { machine: 1, tabs: [tab(1, "main")] },
       { machine: 2, tabs: [tab(2, "b"), tab(2, "a")] },
+      { machine: 3, tabs: [] },
       { machine: 9, tabs: [shell] },
     ])
-    expect(groupTabs([], [1, 2])).toEqual([])
+    expect(groupTabs([], [1, 2])).toEqual([{ machine: 1, tabs: [] }, { machine: 2, tabs: [] }])
   })
 
   it("keep the tabs on the machines page", () => {
