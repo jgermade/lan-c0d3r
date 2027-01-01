@@ -146,6 +146,13 @@ by v0.0.28 or earlier keep 2,000 unless your tmux says otherwise. Programs that
 use the full screen, such as `vim` and `less`, leave no history: they receive
 the scroll themselves.
 
+New Claude Code launches in tmux default to the classic renderer so the browser
+can scroll through tmux history. While reading, each shaded `❯` prompt stays
+at the top until the next one reaches it. Only prompts in the loaded rows of
+a Claude session can stick. To switch a running Claude session, enter
+`/tui classic` if your version supports it. To keep Claude's fullscreen mode,
+set `CLAUDE_CODE_NO_FLICKER=1` in the profile for new launches.
+
 ## Remote files
 
 Choose **Files** on an online machine with verified SSH to browse its home

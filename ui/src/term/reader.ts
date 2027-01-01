@@ -36,6 +36,7 @@ export interface ReaderOptions {
   ask?: (request: HistoryRequest) => Promise<HistoryAnswer>
   /** An agent runs here: its arrow keys go through what was written before. */
   agent(): boolean
+  claude(): boolean
   send(data: string): void
   onReading(reading: boolean): void
   onError(error: Error): void
@@ -297,7 +298,7 @@ export class Reader {
         this.resizeSpace(reading.history.total)
         // The answer has the screen too, from the same moment as the rest.
         this.live.element.hidden = true
-        this.insert(answer.from, this.options.painter.rows(answer.rows))
+        this.insert(answer.from, this.options.painter.rows(answer.rows, this.options.claude()))
         if (!answer.size || !same) return this.close()
         void this.load(reading)
       })
@@ -320,14 +321,29 @@ export class Reader {
   }
 
   private insert(from: number, rows: HTMLElement[]): void {
-    const block = document.createElement("div")
-    block.className = "scrollback-rows"
-    block.dataset.from = String(from)
-    block.style.top = `${from * this.options.painter.cell.height}px`
-    block.append(...rows)
-    // In order, so that a selection over several of them is too.
-    const next = [...this.space.children].find((other) => Number((other as HTMLElement).dataset.from ?? Infinity) > from)
-    this.space.insertBefore(block, next ?? this.live.element)
+    // Each prompt sticks within its own answer. A fetched chunk can start
+    // mid-answer, so join contiguous fragments even when loaded out of order.
+    const next = this.blocks().find(block => Number(block.dataset.from) > from) ?? this.live.element
+    const previous = next.previousElementSibling as HTMLElement | null
+    const grouped = this.ask && this.options.claude()
+    let block = grouped && previous && Number(previous.dataset.from) + previous.childElementCount === from
+      ? previous : null
+    for (const row of rows) {
+      if (!block || row.classList.contains("scrollback-prompt")) {
+        block = document.createElement("div")
+        block.className = "scrollback-rows"
+        block.dataset.from = String(from)
+        block.style.top = `${from * this.options.painter.cell.height}px`
+        this.space.insertBefore(block, next)
+      }
+      block.append(row)
+      from++
+    }
+    if (grouped && block && Number(next.dataset.from) === from &&
+        !next.firstElementChild?.classList.contains("scrollback-prompt")) {
+      block.append(...Array.from(next.children))
+      next.remove()
+    }
   }
 
   private blocks(): HTMLElement[] {
@@ -360,7 +376,7 @@ export class Reader {
         const added = history.accept(answer)
         // Nothing of what was asked: too much output just now. Not in a loop.
         if (!added.length) return
-        for (const { from, rows } of added) this.insert(from, this.options.painter.rows(rows))
+        for (const { from, rows } of added) this.insert(from, this.options.painter.rows(rows, this.options.claude()))
       }
     } catch (error) {
       if (this.reading === reading) this.options.onError(error as Error)

@@ -160,6 +160,11 @@ export function parseRows(rows: readonly string[], theme: Theme): Piece[][] {
   })
 }
 
+/** Claude marks submitted prompts with a shaded chevron, unlike the live input. */
+export function claudePrompt(pieces: readonly Piece[]): boolean {
+  return !!pieces[0]?.bg && /^❯\s+\S/u.test(pieces.map(piece => piece.text).join(""))
+}
+
 /** Drops the spaces that end a row: only those with a colour are seen. */
 export function trimEnd(pieces: Piece[]): void {
   for (let last = pieces.at(-1); last && !last.bg && !last.underline && !last.strike; last = pieces.at(-1)) {

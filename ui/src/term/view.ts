@@ -1,7 +1,7 @@
 // Draws an `Emulator` on the page as ordinary text: the browser selects,
 // zooms and reads it like any other. Only the rows that changed are drawn.
 
-import { parseRows, splitCells, type Piece, type Theme } from "./ansi"
+import { claudePrompt, parseRows, splitCells, type Piece, type Theme } from "./ansi"
 import { linePieces, type Emulator, type Line } from "./emulator"
 
 export interface Cell {
@@ -103,8 +103,15 @@ export class Painter {
   }
 
   /** Rows as tmux gives them. */
-  rows(rows: readonly string[]): HTMLElement[] {
-    return parseRows(rows, this.theme).map((pieces) => this.row(pieces))
+  rows(rows: readonly string[], claude = false): HTMLElement[] {
+    return parseRows(rows, this.theme).map((pieces) => {
+      const row = this.row(pieces)
+      if (claude && claudePrompt(pieces)) {
+        row.classList.add("scrollback-prompt")
+        row.style.backgroundColor = pieces[0].bg!
+      }
+      return row
+    })
   }
 
   line(line: Line, from = 0, to = line.chars.length): HTMLElement {

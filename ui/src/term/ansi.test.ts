@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest"
-import { paletteColor, parseRows, splitCells } from "./ansi"
+import { claudePrompt, paletteColor, parseRows, splitCells } from "./ansi"
 
 const theme = { foreground: "#fff", background: "#000" }
 const parse = (...rows: string[]) => parseRows(rows, theme)
 
 describe("rows from tmux", () => {
+  it("recognizes submitted Claude prompts across styles, excluding input and ordinary text", () => {
+    const prompt = "\x1b[38;5;248m\x1b[48;5;236m❯ \x1b[38;5;231mOpen PR"
+    expect(parse(prompt, "answer", "❯   ", "\x1b[0m❯ draft").map(claudePrompt))
+      .toEqual([true, false, false, false])
+  })
   it("reads colours and attributes, which go on in the next row", () => {
     const [first, second] = parse("a\x1b[31mb\x1b[1mc", "d\x1b[0me")
     expect(first.map(({ text, fg, bold }) => [text, fg, bold])).toEqual([
