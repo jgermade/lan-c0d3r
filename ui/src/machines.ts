@@ -155,19 +155,23 @@ export function statusView(status: MachineStatus, verified = true): StatusView {
   }
 }
 
-/** One line about the last probe: what answered, or what went wrong. */
-export function statusDetail(status: MachineStatus, nowSeconds: number, verified = true): string {
-  if (!verified) return status.checked_at === null ? "Not verified" : `Last checked ${ago(status.checked_at, nowSeconds)}`
-  if (status.checked_at === null) return ""
-  const parts: string[] = []
-  if (status.state === "online") {
-    if (status.ssh_banner) parts.push(status.ssh_banner)
-    if (status.latency_ms !== null) parts.push(`${status.latency_ms} ms`)
-  } else if (status.detail) {
-    parts.push(status.detail)
+/** Keep the changing figures separate so each can occupy a stable slot. */
+export function statusParts(status: MachineStatus, nowSeconds: number, verified = true) {
+  const parts: { kind: "detail" | "latency" | "age"; text: string }[] = []
+  if (!verified) {
+    const text = status.checked_at === null ? "Not verified" : `Last checked ${ago(status.checked_at, nowSeconds)}`
+    parts.push({ kind: "detail", text })
+    return parts
   }
-  parts.push(`checked ${ago(status.checked_at, nowSeconds)}`)
-  return parts.join(" · ")
+  if (status.checked_at === null) return parts
+  if (status.state === "online") {
+    if (status.ssh_banner) parts.push({ kind: "detail", text: status.ssh_banner })
+    if (status.latency_ms !== null) parts.push({ kind: "latency", text: `${status.latency_ms} ms` })
+  } else if (status.detail) {
+    parts.push({ kind: "detail", text: status.detail })
+  }
+  parts.push({ kind: "age", text: `checked ${ago(status.checked_at, nowSeconds)}` })
+  return parts
 }
 
 export function ago(thenSeconds: number, nowSeconds: number): string {

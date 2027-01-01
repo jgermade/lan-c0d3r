@@ -9,13 +9,15 @@ import {
   inputWith,
   macHint,
   sshTarget,
-  statusDetail,
+  statusParts,
   statusView,
   wakeBlocker,
 } from "./machines"
 
 const machine = (changes: Record<string, unknown> = {}) => parseMachine(machineJson(changes))
 const status = (changes: Partial<MachineStatus>): MachineStatus => ({ ...machine().status, ...changes })
+
+const statusDetail = (...args: Parameters<typeof statusParts>) => statusParts(...args).map(part => part.text).join(" · ")
 
 describe("the machine form", () => {
   it("round-trips a machine", () => {
@@ -88,6 +90,15 @@ describe("statuses", () => {
     expect(cached.state).toBe("online")
     expect(cached.checked_at).toBe(100)
     expect(statusView(cached, true)).toEqual({ label: "online", tone: "ok" })
+  })
+
+  it("keeps the same probe fields when the counters change width", () => {
+    const online = status({ state: "online", checked_at: 100, ssh_banner: "ssh", latency_ms: 1 })
+    const before = statusParts(online, 100)
+    const after = statusParts({ ...online, latency_ms: 125 }, 111)
+    expect(before.map(part => part.kind)).toEqual(["detail", "latency", "age"])
+    expect(after.map(part => part.kind)).toEqual(before.map(part => part.kind))
+    expect(after.map(part => part.text)).toEqual(["ssh", "125 ms", "checked 11 s ago"])
   })
 
   it("describe the last probe", () => {

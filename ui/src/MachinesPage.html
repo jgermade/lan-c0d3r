@@ -21,7 +21,7 @@
     platformLabel,
     sshTarget,
     sshView,
-    statusDetail,
+    statusParts,
     statusView,
     tmuxCommand,
     toolGroups,
@@ -224,6 +224,8 @@
     })
   }
 
+  const probeParts = () => statusParts(selected().status, now, !statusStale())
+
   const openSsh = (machine) => {
     if (disconnected()) return
     $emit("ssh", machine)
@@ -283,12 +285,14 @@
               <span class="sep">·</span>
               <span>{{ selected().power_method === "wol" ? "Wake-on-LAN" : "Manual power" }}</span>
             </span>
-            <span :if="statusDetail(selected().status, now, !statusStale())" class="fact probe">
+            <span :if="probeParts().length" class="fact probe">
               <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <circle cx="10" cy="10" r="7.5" />
                 <path d="M10 6v4l2.5 1.5" />
               </svg>
-              {{ statusDetail(selected().status, now, !statusStale()) }}
+              <span class="probe-parts">
+                <span :each="part in probeParts()" :key="part.kind" :class="'probe-' + part.kind">{{ part.text }}</span>
+              </span>
             </span>
           </div>
         </div>
@@ -363,8 +367,8 @@
     </header>
 
     <MachineResources
-      :if="!disconnected() && selected().status.state === 'online' && selected().ssh.state === 'ready' && selected().ssh.capabilities"
-      :api :machineId="selected().id"
+      :if="selected().status.state === 'online' && selected().ssh.state === 'ready' && selected().ssh.capabilities"
+      :api :machineId="selected().id" :paused="disconnected()"
     />
 
     <div :if="missingTmux(selected())" class="callout warn">
@@ -609,7 +613,11 @@
   }
   .fact.warn-text { color: var(--warn); }
   .fact.warn-text svg { color: var(--warn-dot); }
-  .fact.probe { color: var(--ink-3); }
+  .fact.probe { min-width: 0; color: var(--ink-3); }
+  .probe-parts { display: flex; flex-wrap: wrap; align-items: baseline; font-variant-numeric: tabular-nums; }
+  .probe-parts > span + span::before { content: "·"; margin-inline: .35em; }
+  .probe-latency { min-width: 9ch; }
+  .probe-age { min-width: 18ch; }
   .sep { opacity: 0.5; }
   .sessions-heading, .tool-groups {
     display: flex;

@@ -1,4 +1,5 @@
-<script :setup="{ api, machineId }">
+<script :setup="{ api, machineId, paused = false }">
+  const { showToast } = await import("./toast")
   const metrics = [
     { key: "cpu", label: "CPU", color: "#dc8b24" },
     { key: "gpu", label: "GPU", color: "#159a83" },
@@ -9,6 +10,7 @@
   let failed = false
   let current = null
   let attached = false
+  let suspended = false
   let timer = null
   let generation = 0
 
@@ -16,10 +18,13 @@
     clearTimeout(timer)
     const token = ++generation
     const id = machineId
-    current = id
-    sample = null
-    failed = false
-    if (!attached || document.hidden) return
+    if (current !== id) {
+      current = id
+      sample = null
+      failed = false
+    }
+    suspended = paused
+    if (paused || document.hidden) return
     const refresh = async () => {
       try {
         const next = await api.machineResources(id)
@@ -28,18 +33,18 @@
         failed = false
       } catch {
         if (token !== generation) return
-        sample = null
+        if (!failed) showToast(sample ? "Showing the last resource readings. Retrying shortly." :
+          "Resource usage unavailable. Retrying shortly.", { tone: "error", key: "resource-usage" })
         failed = true
       }
       timer = setTimeout(refresh, failed ? 30000 : 10000)
     }
     timer = setTimeout(refresh, 150)
   }
-  $: if (attached && current !== machineId) restart()
+  $: if (attached && (current !== machineId || paused !== suspended)) restart()
   $attached(() => {
-    current = machineId
-    attached = true
     restart()
+    attached = true
     document.addEventListener("visibilitychange", restart)
   })
   $detached(() => {
@@ -50,13 +55,15 @@
   })
 </script>
 
-<section class="resources" aria-label="Resource usage">
+<section class="resources" :class.stale="failed || paused" aria-label="Resource usage"
+  :title="failed || paused ? (sample ? 'Last readings. Retrying shortly.' : 'Resource usage unavailable.') : null">
   <div :each="metric in metrics" :key="metric.key" class="resource" :style="'--metric:' + metric.color">
-    <span>{{ metric.label }}</span>
+    <span :if="metric.key === 'disk'" title="System disk"><span class="full-label">System disk</span><span class="compact-label">Disk</span></span>
+    <span :else>{{ metric.label }}</span>
     <strong>{{ sample?.[metric.key] != null ? sample[metric.key] + "%" : sample || failed ? "—" : "…" }}</strong>
-    <div class="track" aria-hidden="true"><div :style="'width:' + (sample?.[metric.key] ?? 0) + '%'"></div></div>
+    <div class="track" aria-hidden="true"><div :style="'transform:scaleX(' + (sample?.[metric.key] ?? 0) / 100 + ')'"></div></div>
   </div>
-  <small :if="failed">Resource usage unavailable. Retrying shortly.</small>
+  <small class="visually-hidden" role="status">{{ failed || paused ? (sample ? "Showing previous readings." : "Resource usage unavailable.") : "" }}</small>
 </section>
 
 <style>
@@ -69,18 +76,24 @@
     color: var(--ink-2);
   }
   .resource {
+    container-type: inline-size;
     display: grid;
-    grid-template-columns: 1fr auto;
+    grid-template-columns: minmax(0, 1fr) 4.75ch;
     align-items: baseline;
     gap: .5rem .25rem;
     padding: .65rem .75rem;
     border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
     border-radius: var(--radius-md);
   }
-  strong { color: var(--ink); font-variant-numeric: tabular-nums; }
-  small, .track { grid-column: 1 / -1; }
-  .track { height: .3rem; background: var(--surface-subtle); border-radius: 1rem; }
-  .track div { height: 100%; background: var(--metric); border-radius: inherit; }
+  strong { text-align: right; white-space: nowrap; color: var(--ink); font-variant-numeric: tabular-nums; }
+  .stale strong { color: var(--warn); text-decoration: underline dotted; }
+  .track { grid-column: 1 / -1; height: .3rem; background: var(--surface-subtle); border-radius: 1rem; }
+  .track div { transform-origin: left; height: 100%; background: var(--metric); border-radius: inherit; }
+  .compact-label { display: none; }
+  @container (width < 7.5rem) {
+    .full-label { display: none; }
+    .compact-label { display: inline; }
+  }
   @media (max-width: 640px) {
     .resources { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
