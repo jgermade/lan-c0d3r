@@ -160,9 +160,15 @@ export function parseRows(rows: readonly string[], theme: Theme): Piece[][] {
   })
 }
 
-/** Claude marks submitted prompts with a shaded chevron, unlike the live input. */
-export function claudePrompt(pieces: readonly Piece[]): boolean {
-  return !!pieces[0]?.bg && /^❯\s+\S/u.test(pieces.map(piece => piece.text).join(""))
+/** Only recognise the submitted style of each CLI, never a bare input marker. */
+export function submittedPrompt(pieces: readonly Piece[], program: string): boolean {
+  const first = pieces[0]
+  if (!first) return false
+  if (program === "claude" && first.bg && first.text.startsWith("❯"))
+    return /^❯\s+\S/u.test(pieces.map(piece => piece.text).join(""))
+  if (program === "codex" && first.bold && first.dim && first.text.startsWith("›"))
+    return /^›\s+\S/u.test(pieces.map(piece => piece.text).join(""))
+  return false
 }
 
 /** Drops the spaces that end a row: only those with a colour are seen. */

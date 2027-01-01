@@ -9,6 +9,34 @@ function open(cols = 10, rows = 4, options: Partial<EmulatorOptions> = {}) {
   return { emulator, replies, text: () => emulator.lines.map((line) => line.text()) }
 }
 
+describe("OSC 133 history headings", () => {
+  it("waits for execution and keeps only the first row marked through reflow", () => {
+    const { emulator } = open(20, 3)
+    emulator.write("\x1b]13")
+    emulator.write("3;A;aid=1\x07$ \x1b]133;B\x1b\\echo test")
+    expect(emulator.lines[0].submitted).toBe(false)
+    emulator.resize(16, 3)
+    emulator.write("\r\n\x1b]133;C\x07test\r\n\x1b]133;D;0\x07")
+    expect(emulator.lines[0].submitted).toBe(true)
+    emulator.resize(6, 3)
+    const all = [...emulator.scrollback, ...emulator.lines]
+    expect(all.filter(line => line.submitted)).toEqual([all[0]])
+    expect(all[0].text()).toBe("$ echo")
+  })
+
+  it("ignores cancelled and alternate screen prompts and clears erased headings", () => {
+    const { emulator } = open()
+    emulator.write("\x1b]133;A\x07$ x\x1b]133;D\x07\x1b]133;C\x07")
+    expect(emulator.lines[0].submitted).toBe(false)
+    emulator.write("\x1b[?1049h\x1b]133;A\x07foo\x1b]133;C\x07")
+    expect(emulator.lines[0].submitted).toBe(false)
+    emulator.write("\x1b[?1049l\r\x1b]133;A\x07$ y\x1b]133;C\x07")
+    expect(emulator.lines[0].submitted).toBe(true)
+    emulator.write("\x1b[2K")
+    expect(emulator.lines[0].submitted).toBe(false)
+  })
+})
+
 describe("characters", () => {
   // What tmux 3.6a answers for the cursor after each.
   it.each([

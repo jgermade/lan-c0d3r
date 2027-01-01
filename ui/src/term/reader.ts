@@ -36,7 +36,7 @@ export interface ReaderOptions {
   ask?: (request: HistoryRequest) => Promise<HistoryAnswer>
   /** An agent runs here: its arrow keys go through what was written before. */
   agent(): boolean
-  claude(): boolean
+  program(): string
   send(data: string): void
   onReading(reading: boolean): void
   onError(error: Error): void
@@ -298,7 +298,7 @@ export class Reader {
         this.resizeSpace(reading.history.total)
         // The answer has the screen too, from the same moment as the rest.
         this.live.element.hidden = true
-        this.insert(answer.from, this.options.painter.rows(answer.rows, this.options.claude()))
+        this.insert(answer.from, this.options.painter.rows(answer.rows, this.options.program()))
         if (!answer.size || !same) return this.close()
         void this.load(reading)
       })
@@ -325,8 +325,7 @@ export class Reader {
     // mid-answer, so join contiguous fragments even when loaded out of order.
     const next = this.blocks().find(block => Number(block.dataset.from) > from) ?? this.live.element
     const previous = next.previousElementSibling as HTMLElement | null
-    const grouped = this.ask && this.options.claude()
-    let block = grouped && previous && Number(previous.dataset.from) + previous.childElementCount === from
+    let block = previous && Number(previous.dataset.from) + previous.childElementCount === from
       ? previous : null
     for (const row of rows) {
       if (!block || row.classList.contains("scrollback-prompt")) {
@@ -339,7 +338,7 @@ export class Reader {
       block.append(row)
       from++
     }
-    if (grouped && block && Number(next.dataset.from) === from &&
+    if (block && Number(next.dataset.from) === from &&
         !next.firstElementChild?.classList.contains("scrollback-prompt")) {
       block.append(...Array.from(next.children))
       next.remove()
@@ -376,7 +375,7 @@ export class Reader {
         const added = history.accept(answer)
         // Nothing of what was asked: too much output just now. Not in a loop.
         if (!added.length) return
-        for (const { from, rows } of added) this.insert(from, this.options.painter.rows(rows, this.options.claude()))
+        for (const { from, rows } of added) this.insert(from, this.options.painter.rows(rows, this.options.program()))
       }
     } catch (error) {
       if (this.reading === reading) this.options.onError(error as Error)
@@ -391,10 +390,15 @@ export class Reader {
     const last = Math.min(lines.length - emulator.rows, top + 2 * this.pane.height)
     const first = Math.max(0, top - this.pane.height)
     const step = 50
-    const have = new Set(this.blocks().map(({ dataset }) => Number(dataset.from)))
+    // Inserting a chunk can move rows between blocks. Snapshot their ranges
+    // before loading, so a merged chunk is never inserted a second time.
+    const ranges = this.blocks().map(block => ({
+      start: Number(block.dataset.from), count: block.childElementCount,
+    }))
+    const program = this.options.program()
     for (let from = Math.floor(first / step) * step; from < last; from += step) {
-      if (have.has(from)) continue
-      this.insert(from, lines.slice(from, Math.min(from + step, lines.length - emulator.rows)).map((line) => painter.line(line)))
+      if (ranges.some(({ start, count }) => start <= from && from < start + count)) continue
+      this.insert(from, lines.slice(from, Math.min(from + step, lines.length - emulator.rows)).map((line) => painter.historyLine(line, program)))
     }
   }
 

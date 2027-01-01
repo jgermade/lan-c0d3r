@@ -153,6 +153,14 @@ a Claude session can stick. To switch a running Claude session, enter
 `/tui classic` if your version supports it. To keep Claude's fullscreen mode,
 set `CLAUDE_CODE_NO_FLICKER=1` in the profile for new launches.
 
+The built-in Codex profile starts new and resumed conversations with
+`--no-alt-screen` so tmux can keep the output. Custom arguments and running
+processes are left alone. In loaded history, the bold, dim `›` of a submitted
+message stays above its answer. The editable input stays in place.
+
+Direct shells that send OSC 133 prompt and command execution marks can also
+pin command lines while reading history. tmux captures omit these marks.
+
 ## Remote files
 
 Choose **Files** on an online machine with verified SSH to browse its home

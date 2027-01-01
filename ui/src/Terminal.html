@@ -190,7 +190,7 @@
   }, !ephemeral(), (held) => { ctrlHeld = held },
     (open) => { reading = open }, !direct && !windows,
     () => windows ? runner !== "shell" : !!sessionData && sessionData.profile !== null,
-    () => serviceIcon().split("/").pop() === "claude")
+    () => serviceIcon().split("/").pop() || "shell")
     .then((opened) => {
       screen = $raw(opened)
       if (gone) opened.dispose()

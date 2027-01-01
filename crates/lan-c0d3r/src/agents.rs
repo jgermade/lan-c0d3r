@@ -927,6 +927,15 @@ pub fn launch(
             .replace("{machine}", machine)
     }));
 
+    // Keep default Codex conversations in tmux history, including resume.
+    // Leave custom arguments and subcommands under the user's control.
+    if profile.builtin.as_deref() == Some("codex")
+        && profile.program == "codex"
+        && (profile.args.is_empty() || profile.args == ["resume"])
+    {
+        argv.push("--no-alt-screen".into());
+    }
+
     let mut env = Vec::new();
     if let Some(locale) = &capabilities.locale
         && !profile.env.contains_key("LANG")
@@ -1220,6 +1229,22 @@ mod tests {
         assert_eq!(builtin("agy").unwrap().args, ["--remote-control"]);
         assert!(builtin("opencode").unwrap().args.is_empty());
         assert!(builtin("copilot").unwrap().args.is_empty());
+    }
+
+    #[test]
+    fn default_codex_uses_inline_history() {
+        let mut p = profile("codex");
+        p.builtin = Some("codex".into());
+        p.args = builtin("codex").unwrap().args;
+        let argv = |p: &Profile| launch(p, "mini", "main", &mac()).unwrap().argv;
+        assert_eq!(argv(&p).last().unwrap(), "--no-alt-screen");
+        let resume = with_conversation_choice(&p).unwrap();
+        assert!(argv(&resume).ends_with(&["resume".into(), "--no-alt-screen".into()]));
+        p.args.push("exec".into());
+        assert_eq!(argv(&p).last().unwrap(), "exec");
+        p.args.clear();
+        p.builtin = None;
+        assert!(!argv(&p).contains(&"--no-alt-screen".into()));
     }
 
     fn profile(program: &str) -> Profile {

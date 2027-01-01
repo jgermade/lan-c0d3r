@@ -74,7 +74,7 @@ export async function openScreen(
   tmux = false,
   /** Whether an agent runs in it now, and not a shell. */
   agent: () => boolean = () => false,
-  claude: () => boolean = () => false,
+  program: () => string = () => "shell",
 ): Promise<Screen> {
   await import("./term/term.css")
   const mac = /Mac|iPhone|iPad/.test(navigator.platform)
@@ -143,7 +143,7 @@ export async function openScreen(
   })
   let opened = false
   const reader = new Reader({
-    root, emulator, painter, agent, claude,
+    root, emulator, painter, agent, program,
     ask: tmux ? (request) => connection.history(request) : undefined,
     send: (data) => connection.send(data),
     onReading: (reading) => {
