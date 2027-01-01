@@ -3,11 +3,15 @@
   const HistoryChart = await import("./HistoryChart.html")
   const HostIcon = await import("./HostIcon.html")
   const OsIcon = await import("./OsIcon.html")
-  const { trace, traffic } = await import("./host")
+  const { showToast } = await import("./toast")
+  const { traffic } = await import("./host")
   const terminal = () => {
-    if (host) $emit("terminal")
+    if (updated) $emit("terminal")
   }
-  let host = null
+  let host = {
+    hostname: "…", os: "…", arch: "…", kernel: "…", uptime: null,
+    cpu: null, core_usage: [], memory: null, temperature: null, history: [], interfaces: [],
+  }
   let error = ""
   let busy = false
   let timer = null
@@ -21,6 +25,9 @@
       updated = new Date().toLocaleTimeString()
       error = ""
     } catch (failure) {
+      if (!error && !isConnectionMessage(failure.message)) {
+        showToast("Could not refresh host details: " + failure.message, { tone: "error", key: "host-refresh" })
+      }
       error = failure.message
     } finally {
       busy = false
@@ -60,9 +67,9 @@
 <section class="overview" aria-label="Host overview">
   <div class="toolbar">
     <h1><HostIcon name="server" /> Host overview</h1>
-    <span :if="updated && !error" class="state" data-state="up">Online</span>
-    <small :if="updated" class="updated"><HostIcon name="clock" /> Updated {{ updated }}</small>
-    <button class="btn btn-primary btn-sm" type="button" :disabled="!host" @click="terminal"
+    <span class="state" :data-state="error ? 'down' : updated ? 'up' : ''">{{ error ? "Stale" : updated ? "Online" : "…" }}</span>
+    <small class="updated" role="status"><HostIcon name="clock" /> {{ updated ? "Updated " + updated : error ? "Unavailable" : "Reading metrics…" }}</small>
+    <button class="btn btn-primary btn-sm" type="button" :disabled="!updated" @click="terminal"
       title="Open a local shell as lan-c0d3r-host. Disconnecting ends the shell.">
       <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M3 5l5 5-5 5M10 15h7" />
@@ -70,19 +77,17 @@
       Terminal
     </button>
   </div>
-  <p :if="error && !isConnectionMessage(error)" role="alert">Could not refresh host details. {{ error }}</p>
-  <p :elseif="!host" role="status">Reading host metrics…</p>
-  <div :if="host" class="details">
+  <div class="details" :aria-busy="!updated && !error">
     <div class="identity">
       <span class="logo"><OsIcon :kind="kind()" /></span>
       <div>
-        <h2>{{ host.hostname || "Host" }}</h2>
-        <div>{{ host.os }} · {{ host.arch }}</div>
-        <small :if="host.kernel">Kernel {{ host.kernel }}</small>
+        <h2 :title="host.hostname">{{ host.hostname || "Host" }}</h2>
+        <div :title="host.os + ' · ' + host.arch">{{ host.os }} · {{ host.arch }}</div>
+        <small :title="host.kernel">Kernel {{ host.kernel || "—" }}</small>
       </div>
-      <div :if="host.uptime !== null" class="uptime">
+      <div class="uptime">
         <HostIcon name="clock" /> Uptime
-        <strong>{{ uptime(host.uptime) }}</strong>
+        <strong>{{ host.uptime === null ? "—" : uptime(host.uptime) }}</strong>
       </div>
     </div>
     <div class="metrics">
@@ -100,14 +105,15 @@
             </div>
           </div>
         </div>
-        <progress :if="metric.unit === '%' && metric.value !== null" :aria-label="metric.label" :value="metric.value" max="100"></progress>
-        <small>{{ metric.info }}</small>
-        <HistoryChart :if="metric.value !== null || trace(host.history, metric.label.toLowerCase())"
+        <progress :if="metric.unit === '%'" :class.missing="metric.value === null" :aria-label="metric.label" :value="metric.value" max="100"></progress>
+        <small class="metric-info">{{ updated ? metric.info : "—" }}</small>
+        <HistoryChart
           :history="host.history" :label="metric.label" :unit="metric.unit" />
       </div>
     </div>
     <h2><HostIcon name="globe" /> Network interfaces</h2>
-    <p :if="!host.interfaces.length">No network interfaces detected.</p>
+    <p :if="!updated" class="loading-panel">{{ error ? "Unavailable" : "Reading network interfaces…" }}</p>
+    <p :elseif="!host.interfaces.length">No network interfaces detected.</p>
     <div :else class="metrics networks">
       <article :each="link in host.interfaces.map(traffic)" :key="link.name" class="reading network">
         <div class="numbers">
@@ -160,7 +166,13 @@
   small { color: var(--ink-2); font-size: .8125rem; }
   .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .875rem; margin-bottom: 1.25rem; }
   .reading { --series: light-dark(#4967bc, #8caaff); display: flex; flex-direction: column; gap: .5rem; }
-  .updated { margin-left: auto; }
+  .updated { margin-left: auto; min-width: 11rem; }
+  .toolbar .state { min-width: 5rem; }
+  .uptime { min-width: 11.5rem; white-space: nowrap; }
+  .identity > div:first-of-type { flex: 1 1 16rem; min-width: 0; }
+  .identity > div:first-of-type > * { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .metric-info { white-space: nowrap; overflow-x: auto; scrollbar-width: none; }
+  progress.missing { visibility: hidden; }
   .reading { min-width: 0; }
   .reading[data-metric="CPU"] { --series: light-dark(#cc8207, #ffbe51); }
   .reading[data-metric="Temperature"] { --series: light-dark(#cb5745, #ff9885); }
@@ -174,7 +186,7 @@
   .reading small { margin-bottom: auto; }
   .networks { margin: .875rem 0 0; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); }
   .network { overflow-wrap: anywhere; }
-  .addresses { margin-bottom: auto; font: .78rem/1.5 var(--font-mono); }
+  .addresses { height: 3.4em; overflow: auto; margin-bottom: auto; font: .78rem/1.5 var(--font-mono); }
   .mac { color: var(--ink-3); margin-top: .25rem; }
   .rates { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; border-top: 1px solid var(--border); padding-top: .625rem; }
   .rates strong { margin: .25rem 0; font-size: 1rem; }
@@ -214,8 +226,8 @@
     .identity, .reading { padding-block: clamp(.625rem, 4vh - 1.3rem, .75rem); }
     .reading { gap: clamp(.25rem, 5vh - 2.15rem, .5rem); }
     .networks { margin-top: .5rem; }
-    .addresses { display: flex; flex-wrap: wrap; column-gap: 1rem; }
-    .mac { margin: 0 0 0 auto; }
+    .addresses { height: 1.6em; display: flex; white-space: nowrap; column-gap: 1rem; }
+    .mac { flex: none; margin: 0 0 0 auto; }
     .rates { padding-top: .375rem; }
     .rates strong { margin: .125rem 0; }
   }

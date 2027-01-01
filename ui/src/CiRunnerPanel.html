@@ -42,6 +42,7 @@
   let token = ''
   let authMode = 'token'
   let integrations = []
+  let checkingIntegration = false
   let repositories = []
   let loadingRepos = false
   let integrationError = ''
@@ -111,7 +112,7 @@
   // A missed status update does not invalidate the user's draft. Drop any
   // secrets and pending confirmation until the gateway is verified again.
   $: if (!authorized) {
-    closeEditor()
+    if (editing || dialog?.open) closeEditor()
     revoking = false
   } else if (disconnected) {
     revoking = false
@@ -125,6 +126,7 @@
     error = ''; token = ''; trusted = false; owner = ''; repository = ''; projectId = ''; instance = ''; group = '1'; scope = 'repository'; labels = ''
     provider = value
     authMode = 'application'
+    checkingIntegration = true
     integrations=[];repositories=[];integrationError=''
     mode = containerAvailable() ? 'container' : 'native'
     context = contexts().includes(cap()?.docker_context) ? cap().docker_context : contexts().includes('default') ? 'default' : contexts()[0] ?? ''
@@ -141,7 +143,11 @@
           integrations=list
           if (application() && integration()?.connected) authMethod('application')
         }
-      } catch { if(sequence === editorVersion && editing && machine.id===id) { integrationError='Could not load connections. You can still use a manual access token.' } }
+      } catch {
+        if (sequence === editorVersion && application()) integrationError = 'Could not load connections. You can still use a manual access token.'
+      } finally {
+        if (sequence === editorVersion) checkingIntegration = false
+      }
     }
   }
   const update = (id, value) => {
@@ -245,17 +251,19 @@
     <div class="ci-auth" role="group" aria-label="Authentication method">
       <label><input type="radio" name="ci-auth-mode" value="application" :checked="application()" @change="authMethod('application')" /> Connected application <span class="recommended">Recommended</span></label>
       <label><input type="radio" name="ci-auth-mode" value="token" :checked="!application()" @change="authMethod('token')" /> Access token</label>
-      <p :if="application() && !integration()?.connected" class="ci-note">Connect this provider once in <a href="#/integrations" @click="cancel">Settings → Integrations</a>, then return here.</p>
-      <p :if="integrationError" class="notice error">{{integrationError}}</p>
     </div>
     <div class="ci-fields">
-      <GithubRepository :if="application() && integration()?.connected && provider==='github' && scope==='repository'"
-        :repositories :selectedName="owner && repository ? owner + '/' + repository : ''" :machineId="machine.id" :loading="loadingRepos"
-        @pick="chooseRepository($event.detail)" @reload="loadRepositories()" />
-      <label :elseif="application() && integration()?.connected && provider!=='github'" class="field"><span class="label">Private {{provider==='gitlab'?'project':'repository'}}</span>
-        <select class="field-input ci-repo-picker" :aria-label="provider==='gitlab'?'Private project':'Private repository'" required :disabled="loadingRepos" :value="selectedRepository()" @change="chooseRepository($event.target.value)"><option value="">{{loadingRepos?'Loading…':'Choose a private repository'}}</option><option :each="r in repositories" :key="repositoryKey(r)" :value="repositoryKey(r)">{{r.full_name}}</option></select>
-      </label>
-      <label :if="application() && integration()?.connected && provider==='github' && scope==='organization'" class="field"><span class="label">Organization</span><select class="field-input" required :value="owner" @change="owner=$event.target.value"><option value="">Choose account</option><option :each="account in integration().accounts" :key="account" :value="account">{{account}}</option></select></label>
+      <div :if="application()" class="ci-connection">
+        <p :if="checkingIntegration" class="ci-note" role="status">Checking connection…</p>
+        <p :elseif="!integration()?.connected" class="ci-note">Connect this provider once in <a href="#/integrations" @click="cancel">Settings → Integrations</a>, then return here.</p>
+        <GithubRepository :elseif="provider==='github' && scope==='repository'"
+          :repositories :selectedName="owner && repository ? owner + '/' + repository : ''" :machineId="machine.id" :loading="loadingRepos"
+          @pick="chooseRepository($event.detail)" @reload="loadRepositories()" />
+        <label :elseif="provider!=='github'" class="field"><span class="label">Private {{provider==='gitlab'?'project':'repository'}}</span>
+          <select class="field-input ci-repo-picker" :aria-label="provider==='gitlab'?'Private project':'Private repository'" required :disabled="loadingRepos" :value="selectedRepository()" @change="chooseRepository($event.target.value)"><option value="">{{loadingRepos?'Loading…':'Choose a private repository'}}</option><option :each="r in repositories" :key="repositoryKey(r)" :value="repositoryKey(r)">{{r.full_name}}</option></select>
+        </label>
+        <label :elseif="provider==='github' && scope==='organization'" class="field"><span class="label">Organization</span><select class="field-input" required :value="owner" @change="owner=$event.target.value"><option value="">Choose account</option><option :each="account in integration().accounts" :key="account" :value="account">{{account}}</option></select></label>
+      </div>
       <label :if="!application() && (provider==='gitea' || provider==='forgejo')" class="field"><span class="label">{{provider==='forgejo' ? 'Forgejo' : 'Gitea'}} instance (HTTPS)</span><input class="field-input" type="url" autocomplete="off" required :value="instance" @input="instance=$event.target.value" placeholder="https://git.example.com" /><small>Trusted instance origin, no subpath.</small></label>
       <label :if="!application() && provider==='gitlab'" class="field"><span class="label">Private project ID</span><input class="field-input" type="number" min="1" step="1" required :value="projectId" @input="projectId=$event.target.value" placeholder="12345678" /><small>From the GitLab project overview.</small></label>
       <label :if="provider==='github'" class="field"><span class="label">Scope</span><select class="field-input" :value="scope" @change="scope=$event.target.value; if (application()) chooseRepository('')"><option value="repository">Private repository</option><option value="organization">Restricted organization group</option></select></label>
@@ -276,8 +284,10 @@
     <div :if="provider==='forgejo'" class="ci-note"><p>{{ application() ? 'The authorized integration must belong to a dedicated account with access to the intended private repositories.' : 'Use your trusted Forgejo HTTPS origin and an expiring access token with write:repository and repository administration permission.' }} Requires the modern runner registration and job-handle API (Forgejo 15+ with job handles; current release recommended). The gateway creates an ephemeral runner only when a matching job is queued.</p><p :if="mode==='container'">The official Forgejo Runner 13 image runs in the selected Linux Docker context. The manager uses the daemon socket, but jobs receive no socket or host mounts. No native Forgejo binary needed on macOS.</p><div :else><p>Native mode is officially supported on Linux only. Prepare the <a href="https://forgejo.org/docs/latest/admin/actions/installation/binary/" target="_blank" rel="noopener noreferrer">official Forgejo Runner 13.x binary</a> under the dedicated SSH account:</p><code>~/.local/share/lan-c0d3r/ci/forgejo-template/forgejo-runner</code></div><p :if="!nativeAvailable()" class="notice error">Forgejo requires a dedicated non-administrator SSH account.</p></div>
     <label class="ci-trust"><input type="checkbox" :disabled="disconnected" :checked="trusted" @change="trusted=$event.target.checked" /> I trust the workflows in this private scope and will use a dedicated account or isolated container. A runner executes repository code on this machine.</label>
     </fieldset>
-    <p :if="disconnected" class="notice" role="status">Waiting for the gateway. Your draft is still open. Confirm trust again after reconnecting.</p>
-    <p :elseif="error" class="notice error" role="alert">{{error}}</p>
+    <div class="ci-feedback">
+      <p :if="disconnected" class="notice" role="status">Waiting for the gateway. Your draft is still open. Confirm trust again after reconnecting.</p>
+      <p :elseif="error || integrationError" class="notice error" role="alert">{{error || integrationError}}</p>
+    </div>
     <div class="ci-form-actions"><button type="button" class="btn btn-ghost" :disabled="busy || steppingUp" @click="cancel">Cancel</button><button type="submit" class="btn btn-primary" :disabled="busy || steppingUp || !trusted || !availableForActivation()">Enable runner</button></div>
     </form>
     <SubModal :if="steppingUp" title="Authorize CI runner" :titleId="'ci-step-title-' + machine.id" :dismissible="!busy" @close="closeStep">
@@ -317,6 +327,9 @@
 .ci-subtitle { margin:.3rem 0 0; color:var(--ink-2); font-size:.8rem; overflow-wrap:anywhere; }
 .ci-form-body { min-width:0; margin:0; padding:0; border:0; }
 .ci-auth {display:flex;flex-wrap:wrap;gap:.75rem;align-items:center;margin-bottom:1rem;} .ci-auth label {display:flex;gap:.35rem;align-items:center;font-size:.85rem;} .recommended {font-size:.7rem;color:var(--ok);}.ci-auth p{flex-basis:100%;}
+.ci-connection {min-width:0;min-height:6rem;}
+.ci-feedback {height:4rem; overflow:auto;}
+.ci-feedback .notice {margin:0;padding:.4rem;font-size:.8rem;}
 .ci-fields {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.85rem;}
 .ci-fields .field {min-width:0;}.ci-fields .field-input {width:100%;min-width:0;}
 @media (max-width: 35rem) { .ci-form, .ci-form-header { padding:1rem; } .ci-fields { grid-template-columns:minmax(0,1fr); } }

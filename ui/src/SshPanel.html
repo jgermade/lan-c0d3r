@@ -159,7 +159,7 @@
 
 <section class="ssh" aria-label="SSH access">
   <div :inert="autoOpen">
-  <p :if="!enrollment && !error" class="muted">Loading…</p>
+  <p :if="!enrollment && !error" class="loading-panel" role="status">Loading SSH setup…</p>
   <div :if="error && !isConnectionMessage(error)" class="notice error" role="alert">
     <p>{{ error }}</p>
     <p :if="errorHint">{{ errorHint }}</p>
