@@ -133,6 +133,16 @@ Before changing the gateway URL, remove the passkey on its original origin
 using both the passkey and a fresh TOTP code. Resetting TOTP does not
 remove it.
 
+## Machine resource usage
+
+Opening an online machine with verified SSH samples CPU, GPU, memory and
+system disk use. The browser requests a new sample ten seconds after the
+previous one while the page is visible. The disk gauge shows space used on
+`/` or the Windows system drive. An unavailable counter shows a dash.
+GPU readings depend on the driver. Linux uses the busiest available DRM or
+NVIDIA device, macOS reads the accelerator counter and Windows reports the
+highest available GPU engine counter. No agent or elevated access is needed.
+
 ## Scrolling a tmux session
 
 Scroll up with the wheel, a finger or **Shift+PageUp** to read the session's

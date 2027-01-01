@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { ApiError, createApi, fetchHealth, parseHealth, parseMachine, type Fetch } from "./api"
+import { ApiError, createApi, fetchHealth, parseHealth, parseMachine, parseResources, type Fetch } from "./api"
 import { machineJson } from "./fixtures"
 
 const jsonResponse = (body: unknown, status = 200) =>
@@ -290,4 +290,12 @@ describe("passkey display metadata", () => {
     await api.beginPasskey("654321")
     expect(seen[1]?.body).toEqual({ code: "654321" })
   })
+})
+
+it("keeps unavailable metrics distinct from zero and checks percentage bounds", () => {
+  const values = { cpu: 0, gpu: null, memory: 42, disk: 100 }
+  expect(parseResources(values)).toEqual(values)
+  for (const gpu of [-1, 101, undefined, "0", NaN]) {
+    expect(() => parseResources({ ...values, gpu })).toThrow()
+  }
 })

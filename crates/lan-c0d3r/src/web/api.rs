@@ -171,6 +171,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/machines/{id}/wake", post(wake_machine))
         .route("/machines/{id}/check", post(check_machine))
+        .route("/machines/{id}/resources", get(super::resources::get))
         .route("/machines/{id}/sleep", post(sleep_machine))
         .route("/machines/{id}/ssh", get(get_ssh))
         .route("/machines/{id}/ssh/scan", post(scan_host_key))

@@ -1,0 +1,87 @@
+<script :setup="{ api, machineId }">
+  const metrics = [
+    { key: "cpu", label: "CPU", color: "#dc8b24" },
+    { key: "gpu", label: "GPU", color: "#159a83" },
+    { key: "memory", label: "Memory", color: "#5867d9" },
+    { key: "disk", label: "System disk", color: "#9670cc" },
+  ]
+  let sample = null
+  let failed = false
+  let current = null
+  let attached = false
+  let timer = null
+  let generation = 0
+
+  const restart = () => {
+    clearTimeout(timer)
+    const token = ++generation
+    const id = machineId
+    current = id
+    sample = null
+    failed = false
+    if (!attached || document.hidden) return
+    const refresh = async () => {
+      try {
+        const next = await api.machineResources(id)
+        if (token !== generation) return
+        sample = next
+        failed = false
+      } catch {
+        if (token !== generation) return
+        sample = null
+        failed = true
+      }
+      timer = setTimeout(refresh, failed ? 30000 : 10000)
+    }
+    timer = setTimeout(refresh, 150)
+  }
+  $: if (attached && current !== machineId) restart()
+  $attached(() => {
+    current = machineId
+    attached = true
+    restart()
+    document.addEventListener("visibilitychange", restart)
+  })
+  $detached(() => {
+    attached = false
+    generation++
+    clearTimeout(timer)
+    document.removeEventListener("visibilitychange", restart)
+  })
+</script>
+
+<section class="resources" aria-label="Resource usage">
+  <div :each="metric in metrics" :key="metric.key" class="resource" :style="'--metric:' + metric.color">
+    <span>{{ metric.label }}</span>
+    <strong>{{ sample?.[metric.key] != null ? sample[metric.key] + "%" : sample || failed ? "—" : "…" }}</strong>
+    <div class="track" aria-hidden="true"><div :style="'width:' + (sample?.[metric.key] ?? 0) + '%'"></div></div>
+  </div>
+  <small :if="failed">Resource usage unavailable. Retrying shortly.</small>
+</section>
+
+<style>
+  .resources {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+    gap: .5rem;
+    margin-top: 1rem;
+    font-size: .8125rem;
+    color: var(--ink-2);
+  }
+  .resource {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: baseline;
+    gap: .5rem .25rem;
+    padding: .65rem .75rem;
+    border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+    border-radius: var(--radius-md);
+  }
+  strong { color: var(--ink); font-variant-numeric: tabular-nums; }
+  small, .track { grid-column: 1 / -1; }
+  .track { height: .3rem; background: var(--surface-subtle); border-radius: 1rem; }
+  .track div { height: 100%; background: var(--metric); border-radius: inherit; }
+  @media (max-width: 640px) {
+    .resources { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+</style>

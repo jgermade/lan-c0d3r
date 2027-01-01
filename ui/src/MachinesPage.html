@@ -1,4 +1,5 @@
 <script :setup="{ api, machines = [], selectedId = null, loaded = false, loadError = '', apiUnavailable = false, now = Date.now() / 1000, openSessionsFor = null, sessionsByMachine = {}, profiles = [], ciAuthorized = false }">
+  const MachineResources = await import("./MachineResources.html")
   const FilesButton = await import("./FilesButton.html")
   const CiRunnerPanel = await import("./CiRunnerPanel.html")
   // Details for the machine selected in the top bar.
@@ -360,6 +361,11 @@
         </div>
       </div>
     </header>
+
+    <MachineResources
+      :if="!disconnected() && selected().status.state === 'online' && selected().ssh.state === 'ready' && selected().ssh.capabilities"
+      :api :machineId="selected().id"
+    />
 
     <div :if="missingTmux(selected())" class="callout warn">
       <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
