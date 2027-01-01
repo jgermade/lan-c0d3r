@@ -14,7 +14,7 @@
   const Terminal = await import("./Terminal.html")
   const ToolIcon = await import("./ToolIcon.html")
   const { LOCAL_HOST_ID, CONNECTION_ERROR } = await import("./api")
-  const { showToast } = await import("./toast")
+  const { showToast, machineStatusNotice } = await import("./toast")
   const { watchEvents } = await import("./events")
   const { machineColor, platformLabel, statusView, wakeBlocker } = await import("./machines")
   const { DEVICES_HREF, SETTINGS_HREF, TUNNEL_HREF, UPDATES_HREF, directHref, parseRoute, screenHref, sessionsHref, terminalHref } = await import("./routes")
@@ -40,6 +40,9 @@
   let eventsLive = false
   let watching = false
   const statusStale = () => !!loadError
+  const statusNotice = machineStatusNotice()
+  $: statusNotice(!!loadError && !apiUnavailable)
+  $destroyed(() => statusNotice(false))
   const disconnected = () => apiUnavailable || statusStale()
   const sessionStale = (id) => statusStale() || !!sessionsByMachine[id]?.stale
   let now = Date.now() / 1000
@@ -901,7 +904,6 @@
 
     <div class="bar-right">
       <span :if="apiUnavailable" class="version down" role="status" :title="eventsLive ? 'HTTP API unavailable; status events are live' : 'HTTP API unavailable; status cannot be verified'">API unavailable</span>
-      <span :elseif="statusStale()" class="version down" role="status" title="Machine status cannot be verified">Status unknown</span>
       <span :if="eventsLive" class="version" role="status" title="Real-time status events connected">Live</span>
       <span :elseif="!apiUnavailable && loaded && !statusStale()" class="version" title="Status via HTTP polling">Polling</span>
       <a :if="version" class="version" :href="UPDATES_HREF" :title="updateAvailable ? 'Update available' : 'Updates'">

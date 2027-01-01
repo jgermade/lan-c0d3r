@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest"
-import { showConnectionToast } from "./toast"
+import { machineStatusNotice, showConnectionToast } from "./toast"
 
 // The toast uses a small DOM surface; use a minimal event-capable node fixture
 // rather than add a browser/DOM dependency to the existing unit suite.
@@ -12,6 +12,8 @@ class NodeFixture extends EventTarget {
   isConnected = true
   parent?: NodeFixture
   constructor(readonly tag: string) { super() }
+  querySelector(selector: string) { return this.children.find(node => selector === `[data-key="${node.dataset.key}"]`) }
+  classList = { add: (name: string) => { this.className += " " + name } }
   get childElementCount() { return this.children.length }
   setAttribute() {}
   append(...nodes: NodeFixture[]) {
@@ -24,6 +26,7 @@ class NodeFixture extends EventTarget {
 }
 
 afterEach(() => {
+  for (const node of Array.from(document.body.children)) node.remove()
   vi.useRealTimers()
   vi.unstubAllGlobals()
 })
@@ -56,4 +59,32 @@ it("reloads only the current tab on an explicit access recovery action", () => {
   showConnectionToast(true)
   expect(action()).toBeUndefined()
   expect(reload).toHaveBeenCalledOnce()
+})
+
+it("reports prolonged stale machine status once and clears it on recovery", () => {
+  vi.useFakeTimers()
+  const body = new NodeFixture("body")
+  vi.stubGlobal("document", { body, createElement: (tag: string) => new NodeFixture(tag) })
+  const notice = machineStatusNotice()
+  notice(true)
+  notice(false)
+  vi.advanceTimersByTime(1000)
+  expect(body.children).toHaveLength(0)
+  notice(true)
+  vi.advanceTimersByTime(1000)
+  const stack = body.children[0]
+  const first = stack.children[0]
+  expect(first.dataset.key).toBe("machine-status")
+  notice(true)
+  expect(stack.children[0]).toBe(first)
+  notice(false)
+  vi.advanceTimersByTime(300)
+  expect(stack.children).toHaveLength(0)
+  notice(true)
+  vi.advanceTimersByTime(1000)
+  expect(stack.children).toHaveLength(1)
+  vi.advanceTimersByTime(7000)
+  notice(true)
+  vi.advanceTimersByTime(1000)
+  expect(stack.children).toHaveLength(0)
 })
