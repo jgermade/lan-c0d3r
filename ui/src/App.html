@@ -737,7 +737,7 @@
 
   const machineOs = (id) => machineById(id) ? osKind(machineById(id)) : "unknown"
   const mobileName = () => machineName(currentMachine()) || "Machines"
-  const mobileTitle = () => tabFor(active) ? `${mobileName()} - ${tabShortLabel(tabFor(active))}` : mobileName()
+  const mobileTitle = () => tabFor(active) ? `${mobileName()} ${tabShortLabel(tabFor(active))}` : mobileName()
   const sessionGroups = () => {
     const order = machines.map((machine) => machine.id)
     if (tabs.some((tab) => tab.machine === LOCAL_HOST_ID)) order.unshift(LOCAL_HOST_ID)
@@ -763,7 +763,6 @@
       :if="machines.length || tabs.length"
       type="button"
       class="sq-btn mobile-pick"
-      :class.current="active === MACHINES || !!tabFor(active)"
       popovertarget="mobile-tabs-menu"
       :aria-label="`${mobileTitle()} · Choose a machine or session`"
       :title="mobileTitle()"
@@ -773,7 +772,6 @@
         <OsIcon :else :kind="machineOs(currentMachine())" />
       </span>
       <span class="pick-name">{{ mobileName() }}</span>
-      <span :if="tabFor(active)" class="pick-divider" aria-hidden="true">-</span>
       <span :if="tabFor(active)" class="tab-icon" aria-hidden="true">
         <ToolIcon :name="tabServiceIcon(tabFor(active))" />
       </span>
@@ -1448,7 +1446,7 @@
     cursor: pointer;
     transition: background-color 0.12s ease, color 0.12s ease;
   }
-  .sq-btn:hover {
+  .sq-btn:where(:not(.mobile-pick)):hover {
     background: var(--surface-hover);
     color: var(--ink);
   }
@@ -1521,11 +1519,12 @@
   @supports (position-anchor: --x) {
     .mobile-tabs-menu { position-anchor: --tabs-trigger; }
   }
-  .mobile-pick.current {
+  .mobile-pick:has(+ .mobile-tabs-menu:popover-open) {
     background: var(--indigo-soft);
     border-color: var(--indigo-border);
     color: var(--indigo);
   }
+  .m-icon, .mobile-pick .tab-icon, .m-session-row .tab-icon { color: var(--ink); }
   .m-icon {
     position: relative;
     display: grid;
@@ -1774,7 +1773,7 @@
       font-size: .8125rem;
       font-weight: 600;
     }
-    .pick-divider { color: var(--ink-3); }
+    .mobile-pick .tab-icon { margin-left: .375rem; }
     .mobile-pick > svg {
       flex: none;
     }
