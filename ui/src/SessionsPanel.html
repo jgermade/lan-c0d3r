@@ -106,6 +106,17 @@
 <section class="sessions" aria-label="tmux sessions">
   <div class="session-heading">
     <h2>Sessions</h2>
+    <ul class="runners" aria-label="Start a session">
+      <li :each="card in runners()" :key="card.name" class="runner" :data-runner="card.name" :class.missing="!card.found">
+        <button class="details" type="button" :aria-label="card.label + ' details'" :title="card.found ? [card.label, card.detail, card.title].filter(Boolean).join(' · ') : card.title" @click="$emit('tool', card.name)">
+          <span class="symbol"><ToolIcon :name="card.name" :muted="!card.found" /></span>
+        </button>
+        <button :if="canCreate(card)" class="action add" type="button" :title="'New ' + card.label + ' session'"
+          :aria-label="'New ' + card.label + ' session'" :disabled="disabled()" @click="creating = card">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12" /></svg>
+        </button>
+      </li>
+    </ul>
     <button class="btn btn-sm btn-ghost check" type="button" :disabled="gatewayDisconnected || checkDisabled || loading()"
       title="Check that it answers, and what it has installed" @click="$emit('check')">
       <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -118,20 +129,6 @@
     {{ loaded() ? "Machine offline. Showing the last known sessions." : "Machine offline. Wake it to load sessions." }}
   </p>
   <p :elseif="!gatewayDisconnected && error() && !isConnectionMessage(error())" class="notice error" role="alert">{{ error() }}</p>
-  <ul class="runners" aria-label="Start a session">
-    <li :each="card in runners()" :key="card.name" class="runner" :data-runner="card.name" :class.missing="!card.found">
-      <button class="details" type="button" :title="card.title" @click="$emit('tool', card.name)">
-        <span class="symbol"><ToolIcon :name="card.name" :muted="!card.found" /></span>
-        <strong>{{ card.label }}</strong>
-        <small :if="!card.found">Not installed</small>
-        <code :elseif="card.detail">{{ card.detail }}</code>
-      </button>
-      <button :if="canCreate(card)" class="action add" type="button" :title="'New ' + card.label + ' session'"
-        :aria-label="'New ' + card.label + ' session'" :disabled="disabled()" @click="creating = card">
-        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12" /></svg>
-      </button>
-    </li>
-  </ul>
   <ul :if="rows().length" class="list" aria-label="Open sessions">
     <li :each="row in rows()" :key="row.session.name" class="session-row" :data-runner="row.runner">
       <span class="lamp" :class.exited="!unverified() && row.state?.exited" :class.idle="unverified() || (!row.state && !row.session.attached)"
@@ -192,13 +189,13 @@
   .offline { background: var(--surface-subtle); border-color: var(--border); color: var(--ink-2); }
   .sessions { container-type: inline-size; }
   .session-heading {
-    display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .75rem; align-items: center;
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: .75rem; align-items: center;
     border-top: 2px solid var(--machine-color, var(--border)); margin: 1.25rem 0 .75rem; padding-top: 1rem;
   }
   .session-heading h2 { font-size: 1rem; margin: 0; }
   .check { white-space: nowrap; justify-self: end; }
   .runners, .list { display: grid; gap: .5rem; margin: 0; padding: 0; list-style: none; }
-  .runners { grid-template-columns: repeat(6, minmax(0, 1fr)); margin-bottom: .75rem; }
+  .runners { grid-auto-flow: column; grid-auto-columns: minmax(0, 3.75rem); gap: .375rem; }
   .list { grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr)); }
   .runner, .session-row {
     --accent: var(--indigo);
@@ -207,10 +204,9 @@
     align-items: center;
     box-sizing: border-box;
     min-width: 0;
-    height: 3.25rem;
     border-radius: var(--radius-md);
   }
-  .runner { padding-right: .25rem; background: var(--tint); border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--border)); }
+  .runner { height: 2rem; color: var(--accent); background: var(--tint); border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--border)); }
   .runner.missing { background: none; border: 1px dashed var(--border); color: var(--ink-3); }
   [data-runner="agy"] { --accent: light-dark(#008669, #50d7bd); }
   [data-runner="claude"] { --accent: light-dark(#c45227, #ff9266); }
@@ -219,31 +215,19 @@
   [data-runner="copilot"] { --accent: light-dark(#24292f, #d0d7de); }
   button { border: 0; background: none; font: inherit; color: inherit; cursor: pointer; padding: 0; }
   button:disabled { opacity: .45; cursor: not-allowed; }
-  .details {
-    flex: 1;
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    align-content: center;
-    align-items: center;
-    column-gap: .5rem;
-    min-width: 0;
-    height: 100%;
-    padding-left: .625rem;
-    font-size: 1.125rem;
-    text-align: left;
-  }
-  .symbol { display: grid; place-items: center; flex: none; }
-  .details .symbol { grid-row: 1 / span 2; }
-  .action.add { color: var(--accent); }
-  .details strong { font-size: .875rem; letter-spacing: -.015em; }
-  .details code, small { white-space: nowrap; color: var(--ink-3); font-size: .75rem; }
-  .details code, .open-session { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .details:hover:not(:disabled) { color: var(--accent); }
+  .details, .symbol { display: grid; place-items: center; }
+  .details { flex: 1; min-width: 0; height: 100%; font-size: 1rem; border-radius: var(--radius-sm); }
+  .symbol { flex: none; }
+  .runner .add { width: 45%; height: 100%; color: var(--accent); }
+  .runner .add svg { width: .9375rem; height: .9375rem; }
+  .details:hover { background: color-mix(in srgb, var(--accent) 16%, var(--surface)); }
+  small { white-space: nowrap; color: var(--ink-3); font-size: .75rem; }
+  .open-session { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .action { position: relative; display: grid; place-items: center; flex: none; width: 2rem; height: 2rem; border-radius: var(--radius-sm); color: var(--ink-3); }
   .action svg { width: 1.125rem; height: 1.125rem; stroke: currentColor; fill: none; stroke-linecap: round; stroke-width: 1.8; }
   .action.remote-on { color: var(--indigo); background: var(--indigo-soft); }
   .action:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 16%, var(--surface)); color: var(--accent); }
-  .session-row { position: relative; gap: .25rem; padding: 0 .375rem 0 .75rem;
+  .session-row { height: 3.25rem; position: relative; gap: .25rem; padding: 0 .375rem 0 .75rem;
     background: var(--surface); border: 1px solid var(--border); border-left: 3px solid var(--accent); }
   .session-row .symbol { font-size: 1.125rem; margin-right: .375rem; }
 
@@ -275,10 +259,12 @@
   .menu button { display: block; width: 100%; border-radius: var(--radius-sm); padding: .5rem .75rem; font-size: .8125rem; text-align: left; }
   .menu button:hover { background: var(--surface-subtle); }
   .kill { color: var(--bad); }
-  @container (width < 54rem) {
-    .runners { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  @container (width < 34rem) {
+    .session-heading { grid-template-columns: 1fr auto; gap: .5rem; }
+    .runners { grid-column: 1 / -1; grid-row: 2; grid-auto-columns: 1fr; gap: .25rem; }
+    .runner { height: 2.25rem; }
   }
-  @container (width < 28rem) {
-    .runners { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  @container (width < 20.5rem) {
+    .runners { grid-auto-flow: row; grid-template-columns: repeat(3, 1fr); }
   }
 </style>
