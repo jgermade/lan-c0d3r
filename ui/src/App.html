@@ -1765,20 +1765,19 @@
     }
     .mobile-pick {
       display: flex;
+      justify-content: center;
       width: auto;
       min-width: 0;
       flex: 1;
-      padding: 0 .5rem;
+      padding: 0 1.625rem;
       gap: .375rem;
       font-size: .8125rem;
       font-weight: 600;
     }
     .mobile-pick .tab-icon { margin-left: .375rem; }
-    .mobile-pick > svg {
-      flex: none;
-    }
     .mobile-pick .caret {
-      margin-left: auto;
+      position: absolute;
+      right: .5rem;
       width: .75rem;
       height: .75rem;
     }
