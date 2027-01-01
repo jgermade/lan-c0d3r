@@ -150,3 +150,23 @@ export function showConnectionToast(connected: boolean, issue: ConnectionIssue |
     duration: 4000,
   })
 }
+
+/** Ignore brief gaps during event reconnection and notify only once per outage. */
+export function machineStatusNotice() {
+  const key = "machine-status"
+  let stale = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  return (unknown: boolean) => {
+    if (unknown === stale) return
+    stale = unknown
+    if (unknown) {
+      timer = setTimeout(() => {
+        showToast("Machine status unknown. Retrying…", { key, tone: "error" })
+      }, 750)
+    } else {
+      clearTimeout(timer)
+      const toast = stack?.querySelector<HTMLDivElement>(`[data-key="${key}"]`)
+      if (toast) dismissToast(toast)
+    }
+  }
+}

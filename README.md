@@ -146,6 +146,24 @@ by v0.0.28 or earlier keep 2,000 unless your tmux says otherwise. Programs that
 use the full screen, such as `vim` and `less`, leave no history: they receive
 the scroll themselves.
 
+New Claude Code launches in tmux default to the classic renderer so the browser
+can scroll through tmux history. While reading, each shaded `❯` prompt stays
+at the top until the next one reaches it. Only prompts in the loaded rows of
+a Claude session can stick. To switch a running Claude session, enter
+`/tui classic` if your version supports it. To keep Claude's fullscreen mode,
+set `CLAUDE_CODE_NO_FLICKER=1` in the profile for new launches.
+
+The built-in Codex profile starts new and resumed conversations with
+`--no-alt-screen` so tmux can keep the output. Custom arguments and running
+processes are left alone. In loaded history, the bold, dim `›` of a submitted
+message stays above its answer. The editable input stays in place.
+
+Antigravity uses a coloured `>` for input. Only matching lines above the
+live screen can stick, so a draft remains editable.
+
+Direct shells that send OSC 133 prompt and command execution marks can also
+pin command lines while reading history. tmux captures omit these marks.
+
 ## Remote files
 
 Choose **Files** on an online machine with verified SSH to browse its home

@@ -15,6 +15,7 @@ export class Line {
   styles: State[]
   /** It goes on from the line above, which was full. */
   wrapped = false
+  submitted = false
   /** Changes with every change, so that the view draws only what is new. */
   version = 0
 
@@ -90,6 +91,7 @@ export class Emulator {
 
   private readonly options: EmulatorOptions
   private readonly decoder = new TextDecoder()
+  private prompt: Line | null = null
   private rest = ""
   private saved = cursor()
   /** The main screen, while the other one is shown. */
@@ -297,6 +299,19 @@ export class Emulator {
     const separator = text.indexOf(";")
     const code = text.slice(0, separator < 0 ? undefined : separator)
     const value = separator < 0 ? "" : text.slice(separator + 1)
+    // OSC 133 marks the prompt (A) before input. Only command execution
+    // (C) makes it a history heading. A completed command (D) ends the pair.
+    if (code === "133" && !this.alternate) {
+      const mark = value.split(";", 1)[0]
+      if (mark === "A") {
+        this.prompt = this.lines[this.cursor.y]
+        this.prompt.submitted = false
+      } else if (mark === "C" || mark === "D") {
+        if (mark === "C" && this.prompt?.text()) this.prompt.submitted = true
+        this.prompt = null
+      }
+      return
+    }
     if (code === "52") {
       const payload = value.slice(value.indexOf(";") + 1)
       // Reading the clipboard (`?`) is never answered.
@@ -481,6 +496,7 @@ export class Emulator {
 
   private setAlternate(on: boolean): void {
     if (on === this.alternate) return
+    this.prompt = null
     if (on) {
       this.main = { lines: this.lines, saved: this.saved, top: this.top, bottom: this.bottom }
       this.top = 0
@@ -505,6 +521,7 @@ export class Emulator {
   }
 
   private softReset(): void {
+    this.prompt = null
     this.modes.cursorVisible = true
     this.modes.applicationCursor = false
     this.insert = false
@@ -625,6 +642,7 @@ export class Emulator {
   }
 
   private clear(line: Line, from: number, to: number): void {
+    if (from === 0 && to >= this.cols) line.submitted = false
     const style = this.blank()
     for (let x = from; x < Math.min(to, this.cols); x++) this.put(line, x, " ", style)
     this.touch(line)
@@ -786,6 +804,10 @@ export class Emulator {
             line.styles[i] = styles[x + i]
           }
           line.wrapped = x > 0
+          if (x === 0) {
+            line.submitted = all[from].submitted
+            if (this.prompt === all[from]) this.prompt = line
+          }
           if (cursorAt >= x) {
             row = wrapped.length
             column = Math.min(this.cols, cursorAt - x)

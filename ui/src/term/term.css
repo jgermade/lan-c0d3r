@@ -62,6 +62,7 @@
 .scrollback.scrolls.bar { scrollbar-width: thin; scrollbar-color: #64748b transparent; }
 .scrollback-space { position: relative; flex: none; }
 .scrollback-rows { position: absolute; left: 0; right: 0; }
+.scrollback-prompt { position: sticky; top: 0; z-index: 1; }
 .scrollback-live { position: absolute; left: 0; right: 0; bottom: 0; background: #0d121c; }
 /* A program that scrolls by itself: only sideways is the browser's. */
 .term.program, .term.program * { touch-action: pan-x; }

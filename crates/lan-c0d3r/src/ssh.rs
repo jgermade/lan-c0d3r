@@ -287,7 +287,7 @@ pub(crate) async fn connect_password(
     let (result, seen) = handshake(host, port, Some(pinned)).await;
     let (mut handle, local_address) = result.map_err(|error| explain(error, &seen, pinned))?;
     // Require evidence of the exact host-key exchange before sending a secret.
-    if !take(&seen).is_some_and(|key| key.key_data() == pinned.key_data()) {
+    if take(&seen).is_none_or(|key| key.key_data() != pinned.key_data()) {
         return Err(SshError::Protocol("host key was not verified".into()));
     }
     let auth = tokio::time::timeout(

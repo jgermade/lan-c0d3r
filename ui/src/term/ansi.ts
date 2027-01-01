@@ -160,6 +160,21 @@ export function parseRows(rows: readonly string[], theme: Theme): Piece[][] {
   })
 }
 
+/** Only recognise the submitted style of each CLI, never a bare input marker. */
+export function submittedPrompt(pieces: readonly Piece[], program: string, archived: boolean): boolean {
+  const first = pieces[0]
+  if (!first) return false
+  // Antigravity also uses a coloured > in the composer. Only consider
+  // completed scrollback, never the editable part of a tmux snapshot.
+  if (program === "agy" && archived && first.fg && first.text.startsWith(">"))
+    return /^>\s+\S/u.test(pieces.map(piece => piece.text).join(""))
+  if (program === "claude" && first.bg && first.text.startsWith("❯"))
+    return /^❯\s+\S/u.test(pieces.map(piece => piece.text).join(""))
+  if (program === "codex" && first.bold && first.dim && first.text.startsWith("›"))
+    return /^›\s+\S/u.test(pieces.map(piece => piece.text).join(""))
+  return false
+}
+
 /** Drops the spaces that end a row: only those with a colour are seen. */
 export function trimEnd(pieces: Piece[]): void {
   for (let last = pieces.at(-1); last && !last.bg && !last.underline && !last.strike; last = pieces.at(-1)) {

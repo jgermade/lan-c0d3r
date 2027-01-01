@@ -87,6 +87,9 @@ const POSIX_SHELLS: [&str; 6] = ["sh", "bash", "zsh", "ksh", "dash", "mksh"];
 /// tmux 3.4 under load), and that output is the error message the user needs.
 /// (`code`, since zsh reserves `status`.)
 const EXPAND_CONFIG: &str = r#"case "${CLAUDE_CONFIG_DIR:-}" in "~/"*) CLAUDE_CONFIG_DIR="$HOME/${CLAUDE_CONFIG_DIR#"~/"}"; export CLAUDE_CONFIG_DIR ;; esac;"#;
+// Claude's fullscreen renderer consumes wheel events and bypasses tmux history.
+// Keep the choice local to this launch and honor explicit renderer overrides.
+const CLAUDE_SCROLL: &str = r#"if [ -z "${CLAUDE_CODE_NO_FLICKER+x}" ] && [ -z "${CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN+x}" ]; then export CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1; fi;"#;
 const RUN_AGENT: &str = r#""$0" "$@"; code=$?; sleep 1; exit "$code""#;
 
 // Keep Claude's input off disk and out of argv. Only the two numeric quota
@@ -897,7 +900,9 @@ pub fn launch(
         ),
         _ => (Vec::new(), Awake::No),
     };
-    let capture = profile.program.rsplit('/').next() == Some("claude")
+    let claude = profile.program.rsplit('/').next() == Some("claude");
+    let scroll = if claude { CLAUDE_SCROLL } else { "" };
+    let capture = claude
         && !profile
             .args
             .iter()
@@ -911,7 +916,7 @@ pub fn launch(
         shell.to_string(),
         "-l".into(),
         "-c".into(),
-        format!("{EXPAND_CONFIG} {setup} {RUN_AGENT}"),
+        format!("{EXPAND_CONFIG} {scroll} {setup} {RUN_AGENT}"),
         program,
     ]);
     if capture {
@@ -921,6 +926,15 @@ pub fn launch(
         arg.replace("{session}", session)
             .replace("{machine}", machine)
     }));
+
+    // Keep default Codex conversations in tmux history, including resume.
+    // Leave custom arguments and subcommands under the user's control.
+    if profile.builtin.as_deref() == Some("codex")
+        && profile.program == "codex"
+        && (profile.args.is_empty() || profile.args == ["resume"])
+    {
+        argv.push("--no-alt-screen".into());
+    }
 
     let mut env = Vec::new();
     if let Some(locale) = &capabilities.locale
@@ -1217,6 +1231,22 @@ mod tests {
         assert!(builtin("copilot").unwrap().args.is_empty());
     }
 
+    #[test]
+    fn default_codex_uses_inline_history() {
+        let mut p = profile("codex");
+        p.builtin = Some("codex".into());
+        p.args = builtin("codex").unwrap().args;
+        let argv = |p: &Profile| launch(p, "mini", "main", &mac()).unwrap().argv;
+        assert_eq!(argv(&p).last().unwrap(), "--no-alt-screen");
+        let resume = with_conversation_choice(&p).unwrap();
+        assert!(argv(&resume).ends_with(&["resume".into(), "--no-alt-screen".into()]));
+        p.args.push("exec".into());
+        assert_eq!(argv(&p).last().unwrap(), "exec");
+        p.args.clear();
+        p.builtin = None;
+        assert!(!argv(&p).contains(&"--no-alt-screen".into()));
+    }
+
     fn profile(program: &str) -> Profile {
         let fields = builtin("claude").unwrap();
         Profile {
@@ -1270,7 +1300,10 @@ mod tests {
                 "/bin/zsh",
                 "-l",
                 "-c",
-                &format!("{EXPAND_CONFIG} {} {RUN_AGENT}", one_line(CLAUDE_SETUP)),
+                &format!(
+                    "{EXPAND_CONFIG} {CLAUDE_SCROLL} {} {RUN_AGENT}",
+                    one_line(CLAUDE_SETUP)
+                ),
                 "/Users/coder/.local/bin/claude",
                 &status_settings(),
                 "--remote-control",
@@ -1278,6 +1311,15 @@ mod tests {
             ]
         );
         assert_eq!(launch.awake, Awake::Full);
+    }
+
+    #[test]
+    fn classic_scrolling_is_specific_to_claude_and_independent_of_status_settings() {
+        let mut custom = profile("/opt/bin/claude");
+        custom.args = vec!["--settings".into(), "{}".into()];
+        let launch_for = |p: &Profile| launch(p, "mini", "main", &mac()).unwrap().argv;
+        assert!(launch_for(&custom)[5].contains(CLAUDE_SCROLL));
+        assert!(!launch_for(&profile("/opt/bin/other"))[5].contains(CLAUDE_SCROLL));
     }
 
     #[test]

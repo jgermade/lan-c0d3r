@@ -14,7 +14,7 @@
   const Terminal = await import("./Terminal.html")
   const ToolIcon = await import("./ToolIcon.html")
   const { LOCAL_HOST_ID, CONNECTION_ERROR } = await import("./api")
-  const { showToast } = await import("./toast")
+  const { showToast, machineStatusNotice } = await import("./toast")
   const { watchEvents } = await import("./events")
   const { machineColor, platformLabel, statusView, wakeBlocker } = await import("./machines")
   const { DEVICES_HREF, SETTINGS_HREF, TUNNEL_HREF, UPDATES_HREF, directHref, parseRoute, screenHref, sessionsHref, terminalHref } = await import("./routes")
@@ -40,6 +40,9 @@
   let eventsLive = false
   let watching = false
   const statusStale = () => !!loadError
+  const statusNotice = machineStatusNotice()
+  $: statusNotice(!!loadError && !apiUnavailable)
+  $destroyed(() => statusNotice(false))
   const disconnected = () => apiUnavailable || statusStale()
   const sessionStale = (id) => statusStale() || !!sessionsByMachine[id]?.stale
   let now = Date.now() / 1000
@@ -737,7 +740,7 @@
 
   const machineOs = (id) => machineById(id) ? osKind(machineById(id)) : "unknown"
   const mobileName = () => machineName(currentMachine()) || "Machines"
-  const mobileTitle = () => tabFor(active) ? `${mobileName()} - ${tabShortLabel(tabFor(active))}` : mobileName()
+  const mobileTitle = () => tabFor(active) ? `${mobileName()} ${tabShortLabel(tabFor(active))}` : mobileName()
   const sessionGroups = () => {
     const order = machines.map((machine) => machine.id)
     if (tabs.some((tab) => tab.machine === LOCAL_HOST_ID)) order.unshift(LOCAL_HOST_ID)
@@ -763,7 +766,6 @@
       :if="machines.length || tabs.length"
       type="button"
       class="sq-btn mobile-pick"
-      :class.current="active === MACHINES || !!tabFor(active)"
       popovertarget="mobile-tabs-menu"
       :aria-label="`${mobileTitle()} · Choose a machine or session`"
       :title="mobileTitle()"
@@ -773,7 +775,6 @@
         <OsIcon :else :kind="machineOs(currentMachine())" />
       </span>
       <span class="pick-name">{{ mobileName() }}</span>
-      <span :if="tabFor(active)" class="pick-divider" aria-hidden="true">-</span>
       <span :if="tabFor(active)" class="tab-icon" aria-hidden="true">
         <ToolIcon :name="tabServiceIcon(tabFor(active))" />
       </span>
@@ -903,7 +904,6 @@
 
     <div class="bar-right">
       <span :if="apiUnavailable" class="version down" role="status" :title="eventsLive ? 'HTTP API unavailable; status events are live' : 'HTTP API unavailable; status cannot be verified'">API unavailable</span>
-      <span :elseif="statusStale()" class="version down" role="status" title="Machine status cannot be verified">Status unknown</span>
       <span :if="eventsLive" class="version" role="status" title="Real-time status events connected">Live</span>
       <span :elseif="!apiUnavailable && loaded && !statusStale()" class="version" title="Status via HTTP polling">Polling</span>
       <a :if="version" class="version" :href="UPDATES_HREF" :title="updateAvailable ? 'Update available' : 'Updates'">
@@ -1448,7 +1448,7 @@
     cursor: pointer;
     transition: background-color 0.12s ease, color 0.12s ease;
   }
-  .sq-btn:hover {
+  .sq-btn:where(:not(.mobile-pick)):hover {
     background: var(--surface-hover);
     color: var(--ink);
   }
@@ -1521,11 +1521,12 @@
   @supports (position-anchor: --x) {
     .mobile-tabs-menu { position-anchor: --tabs-trigger; }
   }
-  .mobile-pick.current {
+  .mobile-pick:has(+ .mobile-tabs-menu:popover-open) {
     background: var(--indigo-soft);
     border-color: var(--indigo-border);
     color: var(--indigo);
   }
+  .m-icon, .mobile-pick .tab-icon, .m-session-row .tab-icon { color: var(--ink); }
   .m-icon {
     position: relative;
     display: grid;
@@ -1766,20 +1767,19 @@
     }
     .mobile-pick {
       display: flex;
+      justify-content: center;
       width: auto;
       min-width: 0;
       flex: 1;
-      padding: 0 .5rem;
+      padding: 0 1.625rem;
       gap: .375rem;
       font-size: .8125rem;
       font-weight: 600;
     }
-    .pick-divider { color: var(--ink-3); }
-    .mobile-pick > svg {
-      flex: none;
-    }
+    .mobile-pick .tab-icon { margin-left: .375rem; }
     .mobile-pick .caret {
-      margin-left: auto;
+      position: absolute;
+      right: .5rem;
       width: .75rem;
       height: .75rem;
     }
