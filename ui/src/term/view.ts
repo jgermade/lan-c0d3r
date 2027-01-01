@@ -103,17 +103,17 @@ export class Painter {
   }
 
   /** Rows as tmux gives them. */
-  rows(rows: readonly string[], program: string): HTMLElement[] {
-    return parseRows(rows, this.theme).map(pieces => this.historyRow(pieces, program))
+  rows(rows: readonly string[], program: string, archivedRows: number): HTMLElement[] {
+    return parseRows(rows, this.theme).map((pieces, index) => this.historyRow(pieces, program, index < archivedRows))
   }
 
   historyLine(line: Line, program: string): HTMLElement {
-    return this.historyRow(linePieces(line, this.theme), program, line.submitted)
+    return this.historyRow(linePieces(line, this.theme), program, true, line.submitted)
   }
 
-  private historyRow(pieces: Piece[], program: string, submitted = false): HTMLElement {
+  private historyRow(pieces: Piece[], program: string, archived: boolean, submitted = false): HTMLElement {
     const row = this.row(pieces)
-    if ((program === "shell" && submitted) || submittedPrompt(pieces, program)) {
+    if ((program === "shell" && submitted) || submittedPrompt(pieces, program, archived)) {
       row.classList.add("scrollback-prompt")
       row.style.backgroundColor = pieces[0]?.bg ?? this.theme.background
     }

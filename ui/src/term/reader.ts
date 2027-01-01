@@ -298,7 +298,7 @@ export class Reader {
         this.resizeSpace(reading.history.total)
         // The answer has the screen too, from the same moment as the rest.
         this.live.element.hidden = true
-        this.insert(answer.from, this.options.painter.rows(answer.rows, this.options.program()))
+        this.insert(answer.from, this.options.painter.rows(answer.rows, this.options.program(), answer.size - answer.from))
         if (!answer.size || !same) return this.close()
         void this.load(reading)
       })
@@ -375,7 +375,7 @@ export class Reader {
         const added = history.accept(answer)
         // Nothing of what was asked: too much output just now. Not in a loop.
         if (!added.length) return
-        for (const { from, rows } of added) this.insert(from, this.options.painter.rows(rows, this.options.program()))
+        for (const { from, rows } of added) this.insert(from, this.options.painter.rows(rows, this.options.program(), history.screen - from))
       }
     } catch (error) {
       if (this.reading === reading) this.options.onError(error as Error)

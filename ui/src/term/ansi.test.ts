@@ -7,15 +7,21 @@ const parse = (...rows: string[]) => parseRows(rows, theme)
 describe("rows from tmux", () => {
   it("recognizes submitted Claude prompts across styles, excluding input and ordinary text", () => {
     const prompt = "\x1b[38;5;248m\x1b[48;5;236m❯ \x1b[38;5;231mOpen PR"
-    expect(parse(prompt, "answer", "❯   ", "\x1b[0m❯ draft").map(row => submittedPrompt(row, "claude")))
+    expect(parse(prompt, "answer", "❯   ", "\x1b[0m❯ draft").map(row => submittedPrompt(row, "claude", true)))
       .toEqual([true, false, false, false])
   })
   it("distinguishes Codex history from its composer and other programs", () => {
     const rows = parse("\x1b[1;2m› \x1b[0mOpen PR", "\x1b[1m›\x1b[0m draft",
       "\x1b[2m• \x1b[0mAnswer", "› quoted", "\x1b[1;2m› \x1b[0m")
-    expect(rows.map(row => submittedPrompt(row, "codex"))).toEqual([true, false, false, false, false])
-    expect(submittedPrompt(rows[0], "shell")).toBe(false)
-    expect(submittedPrompt(rows[0], "claude")).toBe(false)
+    expect(rows.map(row => submittedPrompt(row, "codex", true))).toEqual([true, false, false, false, false])
+    expect(submittedPrompt(rows[0], "shell", true)).toBe(false)
+    expect(submittedPrompt(rows[0], "claude", true)).toBe(false)
+  })
+  it("only pins coloured Antigravity messages above the live screen", () => {
+    const rows = parse("\x1b[34m> /remote-control\x1b[0m", "> quote", "\x1b[34m> ", "  > nested")
+    expect(rows.map(row => submittedPrompt(row, "agy", true))).toEqual([true, false, false, false])
+    expect(submittedPrompt(rows[0], "agy", false)).toBe(false)
+    expect(submittedPrompt(rows[0], "shell", true)).toBe(false)
   })
   it("reads colours and attributes, which go on in the next row", () => {
     const [first, second] = parse("a\x1b[31mb\x1b[1mc", "d\x1b[0me")

@@ -158,6 +158,9 @@ The built-in Codex profile starts new and resumed conversations with
 processes are left alone. In loaded history, the bold, dim `›` of a submitted
 message stays above its answer. The editable input stays in place.
 
+Antigravity uses a coloured `>` for input. Only matching lines above the
+live screen can stick, so a draft remains editable.
+
 Direct shells that send OSC 133 prompt and command execution marks can also
 pin command lines while reading history. tmux captures omit these marks.
 
