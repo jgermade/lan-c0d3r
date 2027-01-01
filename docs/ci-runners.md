@@ -35,7 +35,13 @@ instruction to replay any runner action.
   through your device-bound callback are accepted. Repository administration
   (write), organization self-hosted runners (write) and metadata (read)
   are requested, with webhooks disabled. The gateway mints scoped
-  installation tokens as needed. [GitHub runner API](https://docs.github.com/en/rest/actions/self-hosted-runners).
+  installation tokens as needed. In **Private repository**, type part of
+  the owner or repository name and select a suggestion. The list includes
+  private repositories granted to the connected installations. Public and
+  internal repositories are excluded. If a repository is missing, choose
+  **Check app access**, review the installation on its owner account and
+  choose **Reload** in the dialog after updating access.
+  [GitHub runner API](https://docs.github.com/en/rest/actions/self-hosted-runners).
 - **GitLab:** create a confidential [OAuth application](https://docs.gitlab.com/integration/oauth_provider/)
   on gitlab.com with the redirect URI displayed by the gateway. Select only
   `read_api`, `create_runner` and `manage_runner`. Enter the application ID

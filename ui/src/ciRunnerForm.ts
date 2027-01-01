@@ -51,3 +51,12 @@ export function prepareCiRunner(draft: CiRunnerDraft): Omit<CiRunnerRequest, "co
     trusted_workflows: true,
   }
 }
+
+/** Search the entire installation list before limiting the visible suggestions. */
+export function matchingRepositories(rows: readonly { full_name: string }[], query: string): string[] {
+  const words = query.trim().toLowerCase().split(/\s+/)
+  return rows.map(row => row.full_name).filter(name => {
+    const lower = name.toLowerCase()
+    return words.every(word => lower.includes(word))
+  })
+}

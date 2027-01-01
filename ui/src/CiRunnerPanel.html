@@ -2,6 +2,7 @@
   const { normalizeCode } = await import("./auth")
   const { prepareCiRunner } = await import("./ciRunnerForm")
   const { confirmDialog, wireLightDismiss } = await import("./dialog")
+  const GithubRepository = await import("./GithubRepository.html")
   const CodeModal = await import("./CodeModal.html")
   const CodeForm = await import("./CodeForm.html")
   const SubModal = await import("./SubModal.html")
@@ -53,23 +54,39 @@
     owner=repo.owner;repository=repo.repository;projectId=repo.project_id===null?'':String(repo.project_id)
   }
   const selectedRepository = () => provider==='gitlab' ? projectId : owner && repository ? owner+'/'+repository : ''
-  const authMethod = async value => {
+  let editorVersion = 0
+  let repoRequest = 0
+  const loadRepositories = async () => {
+    const sequence = ++repoRequest
+    loadingRepos = true
+    integrationError = ''
+    try {
+      const rows = await api.integrationRepositories(provider)
+      if (sequence !== repoRequest) return
+      repositories = rows
+      if (selectedRepository() && !rows.some(row => repositoryKey(row) === selectedRepository())) chooseRepository('')
+    } catch (failure) {
+      if (sequence === repoRequest) integrationError = failure.message
+    } finally {
+      if (sequence === repoRequest) loadingRepos = false
+    }
+  }
+  const authMethod = value => {
+    repoRequest++
+    loadingRepos = false
     authMode=value;token='';integrationError='';owner='';repository='';projectId='';repositories=[]
     if (!application() || !integration()?.connected) return
     if (provider==='gitea' || provider==='forgejo') instance=integration().instance || ''
-    const expected=provider
-    loadingRepos=true
-    try {
-      const rows=await api.integrationRepositories(provider)
-      if (editing && provider===expected && application()) repositories=rows
-    } catch (failure) { if (editing && provider===expected && application()) integrationError=failure.message }
-    finally { loadingRepos=false }
+    loadRepositories()
   }
   let trusted = false
   let bound = machine.id
   let dialog = null
 
   const clearEditor = () => {
+    editorVersion++
+    repoRequest++
+    loadingRepos = false
     editing = false
     steppingUp = false
     token = ''; error = ''; trusted = false; repositories=[]; integrationError='';authMode='token' 
@@ -117,13 +134,14 @@
     if (editing && machine.id === id && ready() && !active() && dialog?.isConnected && !dialog.open) dialog.showModal()
     else if (!dialog?.open) clearEditor()
     if (editing && machine.id===id) {
+      const sequence = ++editorVersion
       try {
         const list=await api.listIntegrations()
-        if (editing && machine.id===id && provider===value) {
+        if (sequence === editorVersion && editing && machine.id===id && provider===value) {
           integrations=list
           if (application() && integration()?.connected) authMethod('application')
         }
-      } catch { if(editing && machine.id===id) { integrationError='Could not load connections. You can still use a manual access token.' } }
+      } catch { if(sequence === editorVersion && editing && machine.id===id) { integrationError='Could not load connections. You can still use a manual access token.' } }
     }
   }
   const update = (id, value) => {
@@ -231,13 +249,16 @@
       <p :if="integrationError" class="notice error">{{integrationError}}</p>
     </div>
     <div class="ci-fields">
-      <label :if="application() && integration()?.connected && !(provider==='github' && scope==='organization')" class="field"><span class="label">Private {{provider==='gitlab'?'project':'repository'}}</span>
+      <GithubRepository :if="application() && integration()?.connected && provider==='github' && scope==='repository'"
+        :repositories :selectedName="owner && repository ? owner + '/' + repository : ''" :machineId="machine.id" :loading="loadingRepos"
+        @pick="chooseRepository($event.detail)" @reload="loadRepositories()" />
+      <label :elseif="application() && integration()?.connected && provider!=='github'" class="field"><span class="label">Private {{provider==='gitlab'?'project':'repository'}}</span>
         <select class="field-input ci-repo-picker" :aria-label="provider==='gitlab'?'Private project':'Private repository'" required :disabled="loadingRepos" :value="selectedRepository()" @change="chooseRepository($event.target.value)"><option value="">{{loadingRepos?'Loading…':'Choose a private repository'}}</option><option :each="r in repositories" :key="repositoryKey(r)" :value="repositoryKey(r)">{{r.full_name}}</option></select>
       </label>
       <label :if="application() && integration()?.connected && provider==='github' && scope==='organization'" class="field"><span class="label">Organization</span><select class="field-input" required :value="owner" @change="owner=$event.target.value"><option value="">Choose account</option><option :each="account in integration().accounts" :key="account" :value="account">{{account}}</option></select></label>
       <label :if="!application() && (provider==='gitea' || provider==='forgejo')" class="field"><span class="label">{{provider==='forgejo' ? 'Forgejo' : 'Gitea'}} instance (HTTPS)</span><input class="field-input" type="url" autocomplete="off" required :value="instance" @input="instance=$event.target.value" placeholder="https://git.example.com" /><small>Trusted instance origin, no subpath.</small></label>
       <label :if="!application() && provider==='gitlab'" class="field"><span class="label">Private project ID</span><input class="field-input" type="number" min="1" step="1" required :value="projectId" @input="projectId=$event.target.value" placeholder="12345678" /><small>From the GitLab project overview.</small></label>
-      <label :if="provider==='github'" class="field"><span class="label">Scope</span><select class="field-input" :value="scope" @change="scope=$event.target.value"><option value="repository">Private repository</option><option value="organization">Restricted organization group</option></select></label>
+      <label :if="provider==='github'" class="field"><span class="label">Scope</span><select class="field-input" :value="scope" @change="scope=$event.target.value; if (application()) chooseRepository('')"><option value="repository">Private repository</option><option value="organization">Restricted organization group</option></select></label>
       <label :if="!application() && provider!=='gitlab'" class="field"><span class="label">{{provider==='forgejo' ? 'Forgejo owner' : provider==='gitea' ? 'Gitea owner' : 'GitHub owner'}}</span><input class="field-input" autocomplete="off" required :value="owner" @input="owner=$event.target.value" placeholder="my-org" /></label>
       <label :if="!application() && (provider==='gitea' || provider==='forgejo' || (provider==='github' && scope==='repository'))" class="field"><span class="label">Repository</span><input class="field-input" autocomplete="off" required :value="repository" @input="repository=$event.target.value" placeholder="my-project" /></label>
       <label :if="provider==='github' && scope==='organization'" class="field"><span class="label">Runner group ID</span><input class="field-input" type="number" min="1" required :value="group" @input="group=$event.target.value" /><small>Group must be restricted to selected private repositories.</small></label>
