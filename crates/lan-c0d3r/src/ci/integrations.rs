@@ -517,7 +517,21 @@ impl Integrations {
                 );
             }
             let state = Self::pending(&mut cache, device, origin.clone(), Step::Manifest)?;
-            let manifest = json!({"name":format!("lan-c0d3r ({})",&state[..8]),"url":origin,"redirect_url":callback(&origin),"setup_url":callback(&origin),"public":start.public_app,"hook_attributes":{"active":false},"default_permissions":{"administration":"write","organization_self_hosted_runners":"write","metadata":"read"},"default_events":[]});
+            // GitHub requires a URL inside hook_attributes even with delivery disabled.
+            let manifest = json!({
+                "name": format!("lan-c0d3r ({})", &state[..8]),
+                "url": origin,
+                "redirect_url": callback(&origin),
+                "setup_url": callback(&origin),
+                "public": start.public_app,
+                "hook_attributes": {"active": false, "url": origin},
+                "default_permissions": {
+                    "administration": "write",
+                    "organization_self_hosted_runners": "write",
+                    "metadata": "read"
+                },
+                "default_events": []
+            });
             return Ok(
                 json!({"url":format!("https://github.com/settings/apps/new?state={state}"),"manifest":manifest}),
             );
@@ -1132,7 +1146,12 @@ mod tests {
             .to_string();
         assert_eq!(url.origin().ascii_serialization(), "https://github.com");
         assert_eq!(start["manifest"]["public"], false);
-        assert_eq!(start["manifest"]["hook_attributes"]["active"], false);
+        assert_eq!(start["manifest"]["url"], "https://gateway.example");
+        assert_eq!(
+            start["manifest"]["hook_attributes"],
+            json!({"active": false, "url": "https://gateway.example"})
+        );
+        assert_eq!(start["manifest"]["default_events"], json!([]));
         assert_eq!(
             start["manifest"]["redirect_url"],
             "https://gateway.example/ci-integration-callback"
