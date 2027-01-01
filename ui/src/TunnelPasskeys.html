@@ -15,6 +15,8 @@
   // Whether this browser's session is bound to the device (DBSC).
   let binding = null
   const BINDINGS = {
+    pending: { label: "…", tone: "", text: "Checking device binding…" },
+    unknown: { label: "Unknown", tone: "", text: "Device binding is unavailable." },
     bound: { label: "Bound to the device", tone: "ok", text: "It uses DBSC: its cookies do not work on another device." },
     unbound: { label: "Not bound", tone: "warn", text: "It does not use DBSC: this browser has not bound it to the device." },
     code: { label: "Not bound", tone: "", text: "It does not use DBSC: only sessions signed in with a tunnel passkey can." },
@@ -39,8 +41,8 @@
     try {
       binding = currentBinding(await api.listDevices())
     } catch {
-      // Not worth an error of its own: nothing is said rather than a guess.
-      binding = null
+      // Keep the session row in place without claiming a verified binding.
+      binding = "unknown"
     }
     if (binding === "unbound" && tries > 0 && !gone) recheck = setTimeout(() => loadBinding(tries - 1), 3000)
   }
@@ -125,6 +127,7 @@
     <button :if="view && view.can_register && !problem" type="button" class="btn btn-primary" @click="askToRegister">Add passkey</button>
   </header>
   <p :if="error && !isConnectionMessage(error)" class="notice error" role="alert">{{ error }}</p>
+  <p :if="!view && !error" class="loading-panel" role="status">Loading passkeys…</p>
   <div :if="view">
     <ul :if="view.passkeys.length" class="list" aria-label="Tunnel passkeys">
       <li :each="passkey in view.passkeys" :key="passkey.id" class="item">
@@ -143,9 +146,9 @@
       <p>Sign in with one now to check that it works. This page then opens again.</p>
       <button type="button" class="btn" :disabled="trying" @click="tryIt">{{ trying ? "Waiting for the passkey…" : "Sign in with a passkey" }}</button>
     </div>
-    <div :if="binding" class="try session" role="status">
-      <span>This session<small>{{ BINDINGS[binding].text }}</small></span>
-      <span class="pill" :class="BINDINGS[binding].tone">{{ BINDINGS[binding].label }}</span>
+    <div class="try session" role="status">
+      <span>This session<small>{{ BINDINGS[binding || 'pending'].text }}</small></span>
+      <span class="pill" :class="BINDINGS[binding || 'pending'].tone">{{ BINDINGS[binding || 'pending'].label }}</span>
     </div>
     <label :if="view.origin" class="try">
       <span>Stay signed in without use for<small>For browsers that cannot bind the session to the device. Bound sessions last 24 hours. Seven days at most, in any case.</small></span>
@@ -171,7 +174,8 @@
   .empty {padding:1rem;border:1px dashed var(--border);border-radius:var(--radius-lg);}
   .try {display:flex;align-items:center;justify-content:space-between;gap:.75rem;}
   .try button {flex:none;}
-  .session .pill {flex:none;}
+  .session .pill {flex:none;min-width:11rem;justify-content:center;}
+  .session small {min-height:3lh;}
   .session, label.try {margin-top:1rem;padding-top:1rem;border-top:1px solid var(--border);font-size:.875rem;}
   .try small {display:block;margin-top:.2rem;font-size:.75rem;line-height:1.5;color:var(--ink-2);}
   .try select {flex:none;width:auto;}

@@ -114,7 +114,7 @@
   }
 </script>
 
-<div :if="summary().fiveHour !== null || summary().weekly !== null" class="usage-menu">
+<div class="usage-menu">
   <button
     type="button"
     class="toggle"
@@ -136,6 +136,7 @@
       <span class="fill" :data-tone="tone(summary().weekly)" :style="`width: ${summary().weekly}%`"></span>
     </span>
     <span class="pct-pair">
+      <span :if="summary().fiveHour === null && summary().weekly === null" class="pct-chip">{{ busy ? "…" : "—" }}</span>
       <span :if="summary().fiveHour !== null" class="pct-chip" :data-tone="tone(summary().fiveHour)">{{ summary().fiveHour }}%</span>
       <span :if="summary().fiveHour !== null && summary().weekly !== null" class="pct-sep" aria-hidden="true">/</span>
       <span :if="summary().weekly !== null" class="pct-chip" :data-tone="tone(summary().weekly)">{{ summary().weekly }}%</span>
@@ -156,8 +157,8 @@
     </div>
 
     <p :if="error && !isConnectionMessage(error)" class="bad" role="alert">{{ error }}</p>
-    <p :elseif="busy && !usage" class="muted">Checking quota…</p>
-    <p :elseif="usage && !usage.groups.length" class="muted">No quota data returned.</p>
+    <p :elseif="!usage && busy" class="muted">Checking quota…</p>
+    <p :elseif="!usage || !usage.groups.length" class="muted">No quota data returned.</p>
 
     <div :if="usage && usage.groups.length" class="groups">
       <div :each="group in usage.groups" :key="group.name" class="group">
@@ -209,6 +210,8 @@
   }
   .pct-pair {
     display: inline-flex;
+    min-width: 4.375rem;
+    justify-content: center;
     align-items: baseline;
     gap: 0.25rem;
   }

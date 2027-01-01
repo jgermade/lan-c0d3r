@@ -58,7 +58,7 @@
     <div><h2 class="settings-heading">Host terminal passkey</h2><p>Require biometric verification, a PIN or a security key each time someone opens the host terminal.</p></div>
     <button :if="!loading && !error && !origin && !problem && signedIn" type="button" class="btn btn-primary" @click="ask">Register passkey</button>
   </header>
-  <p :if="loading">Checking registration…</p>
+  <p :if="loading" class="loading-panel" role="status">Checking registration…</p>
   <p :elseif="error && !isConnectionMessage(error)" role="alert">{{ error }}</p>
   <div :elseif="!error">
     <ul class="credential-list" :if="origin" aria-label="Registered passkeys">

@@ -7,6 +7,7 @@
   const { REPLACE_QR, viaLabel, when } = await import("./auth")
 
   let devices = []
+  let loaded = false
   let current = null
   let loadError = ""
   let revoking = null
@@ -22,10 +23,12 @@
       .listDevices()
       .then((list) => {
         devices = list.devices
+        loaded = true
         current = list.current
         loadError = ""
       })
       .catch((error) => {
+        if (loaded && !isConnectionMessage(error.message)) say(error.message, true)
         loadError = error.message
       })
   refresh()
@@ -85,9 +88,10 @@
     </div>
   </div>
 
-  <p :if="loadError && !isConnectionMessage(loadError)" class="notice error" role="alert">Could not load the devices: {{ loadError }}</p>
+  <p :if="!loaded && loadError && !isConnectionMessage(loadError)" class="notice error" role="alert">Could not load the devices: {{ loadError }}</p>
 
-  <ul class="devices">
+  <p :if="!loaded && !loadError" class="loading-panel" role="status">Loading devices…</p>
+  <ul :if="loaded" class="devices">
     <li :each="device in devices" :key="device.id" class="device">
       <div class="device-main">
         <div class="head">
@@ -147,7 +151,9 @@
     letter-spacing: -0.015em;
     margin: 2rem 0 0.75rem;
   }
+  .devices, .loading-panel, .notice.error { height: clamp(10rem, 26dvh, 16rem); overflow: auto; margin: 0; }
   .devices {
+    align-content: start;
     list-style: none;
     margin: 0;
     padding: 0;

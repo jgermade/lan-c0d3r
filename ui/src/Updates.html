@@ -87,6 +87,7 @@
     </div>
     <button class="btn" :disabled="busy || !!waiting || confirm" @click="run(() => api.checkUpdates())">{{ busy && !waiting ? "Checking…" : "Check now" }}</button>
   </header>
+  <p :if="!info && !error" class="loading-panel" role="status">Loading updates…</p>
   <p :if="(error && !isConnectionMessage(error)) || info?.error" class="notice error" role="alert">{{ isConnectionMessage(error) ? info?.error : error || info?.error }}</p>
   <p :if="info?.job" role="status" class="notice">v{{ info.job.target }} · {{ phases[info.job.phase] }}</p>
   <div :if="info?.release && !waiting" class="release">

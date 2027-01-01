@@ -60,7 +60,7 @@
   <div :each="metric in metrics" :key="metric.key" class="resource" :style="'--metric:' + metric.color">
     <span :if="metric.key === 'disk'" title="System disk"><span class="full-label">System disk</span><span class="compact-label">Disk</span></span>
     <span :else>{{ metric.label }}</span>
-    <strong>{{ sample?.[metric.key] != null ? sample[metric.key] + "%" : sample || failed ? "—" : "…" }}</strong>
+    <strong>{{ sample?.[metric.key] != null ? sample[metric.key] + "%" : sample || paused || failed ? "—" : "…" }}</strong>
     <div class="track" aria-hidden="true"><div :style="'transform:scaleX(' + (sample?.[metric.key] ?? 0) / 100 + ')'"></div></div>
   </div>
   <small class="visually-hidden" role="status">{{ failed || paused ? (sample ? "Showing previous readings." : "Resource usage unavailable.") : "" }}</small>

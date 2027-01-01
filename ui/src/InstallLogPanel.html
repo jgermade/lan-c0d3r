@@ -119,11 +119,10 @@
     </div>
   </div>
 
-  <p :if="!install && !loadError" class="muted">Loading log…</p>
-  <p :if="install" class="command-line"><code>$ {{ install.command }}</code></p>
+  <p class="command-line"><code>{{ install ? "$ " + install.command : "—" }}</code></p>
   <p :if="install?.truncated" class="muted">Earlier output was trimmed.</p>
 
-  <pre :if="install" class="code-well output" :class.waiting="!install.log" aria-live="off">{{ outputText() }}</pre>
+  <pre class="code-well output" :class.waiting="!install?.log" aria-live="off">{{ install ? outputText() : loadError ? "Unavailable" : "Loading log…" }}</pre>
 
   <p :if="install?.error" class="notice error err" role="alert">{{ install.error }}</p>
   <p :if="loadError && !isConnectionMessage(loadError)" class="notice error err" role="alert">Could not load the installation log: {{ loadError }}</p>
@@ -173,7 +172,7 @@
   }
   .output {
     margin-top: 0.5rem;
-    max-height: 18rem;
+    height: min(18rem, 35dvh);
     overflow: auto;
   }
   .output.waiting {

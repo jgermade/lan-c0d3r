@@ -101,9 +101,15 @@ describe("statuses", () => {
     expect(after.map(part => part.text)).toEqual(["ssh", "125 ms", "checked 11 s ago"])
   })
 
+  it("reserves the probe line while waiting for the first wake check", () => {
+    const pending = status({ state: "offline", waking: true })
+    expect(statusParts(pending, 100)).toEqual([{ kind: "detail", text: "Awaiting first check…" }])
+    expect(statusParts(pending, 100, false)).toEqual([{ kind: "detail", text: "Not verified" }])
+    expect(statusDetail({ ...pending, checked_at: 100 }, 100)).toBe("checked just now")
+  })
+
   it("describe the last probe", () => {
     const now = 1_000
-    expect(statusDetail(status({}), now)).toBe("")
     expect(
       statusDetail(status({ state: "online", checked_at: now - 2, ssh_banner: "SSH-2.0-OpenSSH_9.6", latency_ms: 3 }), now),
     ).toBe("SSH-2.0-OpenSSH_9.6 · 3 ms · checked just now")

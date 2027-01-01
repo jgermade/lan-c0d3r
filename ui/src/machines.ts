@@ -163,7 +163,10 @@ export function statusParts(status: MachineStatus, nowSeconds: number, verified 
     parts.push({ kind: "detail", text })
     return parts
   }
-  if (status.checked_at === null) return parts
+  if (status.checked_at === null) {
+    parts.push({ kind: "detail", text: "Awaiting first check…" })
+    return parts
+  }
   if (status.state === "online") {
     if (status.ssh_banner) parts.push({ kind: "detail", text: status.ssh_banner })
     if (status.latency_ms !== null) parts.push({ kind: "latency", text: `${status.latency_ms} ms` })

@@ -25,6 +25,10 @@
   const runners = () => layout().runners
   const rows = () => layout().rows
   const nameOf = (row) => runners().find((card) => card.name === row.runner)?.label ?? "Other"
+  const { showToast } = await import("./toast")
+  $: if (!gatewayDisconnected && error() && !isConnectionMessage(error())) {
+    showToast(error(), { tone: "error", key: "session-error-" + machine.id })
+  }
   const offline = () => machine.status.state === "offline"
   const unverified = () => statusUnverified || !!state?.stale || offline()
   const unavailable = () => gatewayDisconnected || offline()
@@ -125,10 +129,6 @@
       {{ checking || loading() ? "Checking…" : "Check now" }}
     </button>
   </div>
-  <p :if="!gatewayDisconnected && offline()" class="notice offline" role="status">
-    {{ loaded() ? "Machine offline. Showing the last known sessions." : "Machine offline. Wake it to load sessions." }}
-  </p>
-  <p :elseif="!gatewayDisconnected && error() && !isConnectionMessage(error())" class="notice error" role="alert">{{ error() }}</p>
   <ul :if="rows().length" class="list" aria-label="Open sessions">
     <li :each="row in rows()" :key="row.session.name" class="session-row" :data-runner="row.runner">
       <span class="lamp" :class.exited="!unverified() && row.state?.exited" :class.idle="unverified() || (!row.state && !row.session.attached)"
@@ -170,7 +170,7 @@
       </div>
     </li>
   </ul>
-  <p :else class="empty">{{ unverified() ? "Unverified" : loading() ? "Loading…" : offline() ? "Offline" : loaded() ? "No open sessions" : "Unavailable" }}</p>
+  <p :else class="empty" role="status">{{ offline() ? "Wake to load sessions" : unverified() ? "Unverified" : loading() ? "Loading…" : loaded() ? "No open sessions" : "Unavailable" }}</p>
 
   <NewSessionModal
     :if="creating"
@@ -186,17 +186,23 @@
 </section>
 
 <style scoped>
-  .offline { background: var(--surface-subtle); border-color: var(--border); color: var(--ink-2); }
   .sessions { container-type: inline-size; }
   .session-heading {
     display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: .75rem; align-items: center;
     border-top: 2px solid var(--machine-color, var(--border)); margin: 1.25rem 0 .75rem; padding-top: 1rem;
   }
   .session-heading h2 { font-size: 1rem; margin: 0; }
-  .check { white-space: nowrap; justify-self: end; }
+  .check { min-width: 7rem; white-space: nowrap; justify-self: end; }
   .runners, .list { display: grid; gap: .5rem; margin: 0; padding: 0; list-style: none; }
   .runners { grid-auto-flow: column; grid-auto-columns: minmax(0, 3.75rem); gap: .375rem; }
-  .list { grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr)); }
+  /* Keep the CI controls anchored even when a reconnect returns several rows. */
+  .list, .empty { height: 7rem; }
+  .list {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr));
+    align-content: start;
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+  }
   .runner, .session-row {
     --accent: var(--indigo);
     --tint: color-mix(in srgb, var(--accent) 9%, var(--surface));
@@ -242,7 +248,7 @@
   .open-session[aria-disabled="true"] { color: var(--ink-3); }
   .time, .exited-text { padding: 0; white-space: nowrap; font-size: .6875rem; }
   .exited-text { color: var(--warn); }
-  .empty { margin: 0; padding: 1rem; text-align: center; font-size: .8125rem; color: var(--ink-3);
+  .empty { display: grid; place-items: center; margin: 0; padding: .25rem; text-align: center; font-size: .8125rem; color: var(--ink-3);
     border: 1px dashed var(--border); border-radius: var(--radius-md); }
   .menu {
     margin: auto;

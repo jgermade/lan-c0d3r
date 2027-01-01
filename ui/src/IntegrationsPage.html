@@ -11,6 +11,7 @@
     {id:"forgejo",name:"Forgejo Actions",description:"Authorize this gateway using Forgejo 16+ Generic JWT integration. No personal OAuth grant or static management token is needed."},
   ]
   let connections = []
+  let loaded = false
   let editing = null
   let busy = false
   let error = ""
@@ -26,7 +27,14 @@
   const callback = window.location.origin + "/ci-integration-callback"
   const load = async () => {
     error = ""
-    try { connections = await api.listIntegrations() } catch (failure) { error = failure.status===0 && api.onConnectionChange ? "" : failure.message }
+    try {
+      connections = await api.listIntegrations()
+      loaded = true
+    } catch (failure) {
+      if (failure.status === 0 && api.onConnectionChange) return
+      if (loaded) showToast(failure.message, { tone: "error", key: "integration-refresh" })
+      else error = failure.message
+    }
   }
   load()
   if (api.onConnectionChange) $destroyed(api.onConnectionChange(connected=>{if(connected)load()}))
@@ -116,24 +124,27 @@
   <h2 class="settings-heading">CI integrations</h2>
   <p class="muted">Connect an application once, then select a private repository when configuring a runner. Manual access tokens remain available on each machine.</p>
   <p :if="error" class="notice error" role="alert">{{error}}</p>
-  <article :each="p in providers" :key="p.id" class="integration">
-    <div>
-      <h3>{{p.name}} <span :if="connected(p.id)?.connected" class="connected">Connected</span></h3>
-      <p>{{p.description}}</p>
-      <p :if="p.id==='github' && connected(p.id)?.prepared && !connected(p.id)?.connected">App created; installation pending.</p>
-      <p :if="connected(p.id)?.accounts?.length">Accounts: {{connected(p.id).accounts.join(", ")}}</p>
-      <p :if="connected(p.id)?.instance">{{connected(p.id).instance}}</p>
-    </div>
-    <div class="actions">
-      <button :if="(!connected(p.id)?.connected && !connected(p.id)?.issuer) || p.id==='github' " type="button" class="btn" :disabled="busy" @click="choose(p)">{{connected(p.id)?.connected ? "Install / manage repositories" : "Connect application"}}</button>
-      <button  :if="connected(p.id)?.connected || connected(p.id)?.prepared || connected(p.id)?.issuer" type="button" class="btn btn-ghost btn-danger" @click="remove(p)">Disconnect</button>
-      <span class="muted">Manual token available on machines</span>
-    </div>
-    <div :if="p.id==='forgejo' && connected(p.id)?.issuer && !connected(p.id)?.connected" class="actions">
-      <span class="muted">Authorization pending.</span>
-      <button type="button" class="btn" :disabled="busy" @click="choose(p)">Complete setup</button>
-    </div>
-  </article>
+  <p :if="!loaded && !error" class="loading-panel" role="status">Loading integrations…</p>
+  <div :if="loaded" class="providers">
+    <article :each="p in providers" :key="p.id" class="integration">
+      <div>
+        <h3>{{p.name}} <span :if="connected(p.id)?.connected" class="connected">Connected</span></h3>
+        <p>{{p.description}}</p>
+        <p :if="p.id==='github' && connected(p.id)?.prepared && !connected(p.id)?.connected">App created; installation pending.</p>
+        <p :if="connected(p.id)?.accounts?.length">Accounts: {{connected(p.id).accounts.join(", ")}}</p>
+        <p :if="connected(p.id)?.instance">{{connected(p.id).instance}}</p>
+      </div>
+      <div class="actions">
+        <button :if="(!connected(p.id)?.connected && !connected(p.id)?.issuer) || p.id==='github' " type="button" class="btn" :disabled="busy" @click="choose(p)">{{connected(p.id)?.connected ? "Install / manage repositories" : "Connect application"}}</button>
+        <button  :if="connected(p.id)?.connected || connected(p.id)?.prepared || connected(p.id)?.issuer" type="button" class="btn btn-ghost btn-danger" @click="remove(p)">Disconnect</button>
+        <span class="muted">Manual token available on machines</span>
+      </div>
+      <div :if="p.id==='forgejo' && connected(p.id)?.issuer && !connected(p.id)?.connected" class="actions">
+        <span class="muted">Authorization pending.</span>
+        <button type="button" class="btn" :disabled="busy" @click="choose(p)">Complete setup</button>
+      </div>
+    </article>
+  </div>
   <dialog class="lc-modal wide integration-dialog" :closedby="busy ? 'none' : 'any'" aria-labelledby="integration-title" @cancel="onCancel" @close="onClose">
     <header class="integration-header">
       <h1 id="integration-title">{{completing ? "Authorize Forgejo Actions" : "Connect " + (editing?.name || "application")}}</h1>
@@ -180,7 +191,7 @@
   </dialog>
 </section>
 <style scoped>
-.integrations {display:grid; gap:.75rem;max-width:48rem;}
+.integrations, .providers {display:grid; gap:.75rem;max-width:48rem;}
 h2,h3,p{margin:0;} h3{font-size:.95rem;}
 .integration{border:1px solid var(--border);border-radius:var(--radius-lg);padding:1rem;display:grid;gap:.75rem;}
 .integration p{font-size:.83rem;color:var(--ink-2);line-height:1.55;margin:.4rem 0;}

@@ -24,6 +24,7 @@
         loadError = ""
       })
       .catch((error) => {
+        if (loaded && !isConnectionMessage(error.message)) say(error.message, true)
         loadError = error.message
       })
   refresh()
@@ -119,8 +120,9 @@
     @cancel="editing = null"
   />
 
-  <p :if="loadError && !isConnectionMessage(loadError)" class="notice error" role="alert">Could not load the profiles: {{ loadError }}</p>
+  <p :if="!loaded && loadError && !isConnectionMessage(loadError)" class="notice error" role="alert">Could not load the profiles: {{ loadError }}</p>
 
+  <p :if="!loaded && !loadError" class="loading-panel" role="status">Loading profiles…</p>
   <ul class="profiles">
     <li :each="profile in profiles" :key="profile.id" class="profile">
       <div class="head">

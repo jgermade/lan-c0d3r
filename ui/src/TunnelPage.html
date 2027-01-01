@@ -48,6 +48,7 @@
       show(await api.getTunnel())
       loadError = ""
     } catch (error) {
+      if (view && !loadError && !isConnectionMessage(error.message)) say(error.message, true)
       loadError = error.message
     } finally {
       loading = false
@@ -273,8 +274,8 @@
     with a key pair of its own, so nothing on the LAN is opened to the Internet.
   </p>
 
-  <p :if="loadError && !isConnectionMessage(loadError)" class="notice error" role="alert">Could not load the tunnel: {{ loadError }}</p>
-  <p :if="!view && !loadError" class="muted">Loading…</p>
+  <p :if="!view && loadError && !isConnectionMessage(loadError)" class="notice error" role="alert">Could not load the tunnel: {{ loadError }}</p>
+  <p :if="!view && !loadError" class="loading-panel" role="status">Loading tunnel…</p>
 
   <div :if="view && view.settings" class="panel">
     <div class="head">
@@ -282,7 +283,7 @@
       <strong>{{ state.title }}</strong>
       <a class="url" :href="view.settings.url" target="_blank" rel="noopener noreferrer">{{ view.settings.url }}</a>
     </div>
-    <p :if="state.detail" class="detail">{{ state.detail }}</p>
+    <p class="detail">{{ state.detail || "—" }}</p>
     <p :if="view.status.state === 'host_key_changed'" class="small">
       Pinned <code>{{ view.settings.host_key }}</code>, shown <code>{{ view.status.offered }}</code>.
     </p>
@@ -561,6 +562,8 @@
     overflow-wrap: anywhere;
   }
   .detail {
+    height: 3lh;
+    overflow: auto;
     margin-top: 0.5rem !important;
     color: var(--ink-2);
   }

@@ -1377,3 +1377,23 @@ dialog.lc-modal[open]::backdrop {
   text-transform: uppercase;
   color: var(--ink-3);
 }
+
+/* Keep the first content area occupied while a page waits for its initial snapshot. */
+.loading-panel {
+  min-height: 8rem;
+  padding: 1rem;
+  color: var(--ink-3);
+  font-size: .875rem;
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+}
+.loading-panel::after {
+  content: "";
+  display: block;
+  width: 65%;
+  height: .75rem;
+  margin-top: 1rem;
+  border-radius: var(--radius-sm);
+  background: var(--border);
+  box-shadow: 0 1.5rem var(--border);
+}
